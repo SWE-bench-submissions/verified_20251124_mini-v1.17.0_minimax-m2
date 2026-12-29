@@ -1,0 +1,786 @@
+diff --git a/lib/matplotlib/axes/_base.py b/lib/matplotlib/axes/_base.py
+index 802fd3c997..503a91d1fc 100644
+--- a/lib/matplotlib/axes/_base.py
++++ b/lib/matplotlib/axes/_base.py
+@@ -1218,6 +1218,32 @@ class _AxesBase(martist.Artist):
+             except TypeError:
+                 pass
+ 
++        # Re-apply label hiding for subplots with shared axes
++        if hasattr(self, "get_subplotspec") and (
++            self._sharex is not None or self._sharey is not None or 
++            (hasattr(self._shared_axes, "get") and (
++                self._shared_axes.get("x") is not None or 
++                self._shared_axes.get("y") is not None
++            ))
++        ):
++            try:
++                if hasattr(self, "_label_outer_xaxis"):
++                    self._label_outer_xaxis()
++                if hasattr(self, "_label_outer_yaxis"):
++                    self._label_outer_yaxis()
++            except AttributeError:
++                # subplotspec not yet set during initialization
++                pass
++        if (self._sharex is not None or self._sharey is not None) and hasattr(self, "get_subplotspec"):
++            try:
++                if hasattr(self, "_label_outer_xaxis"):
++                    self._label_outer_xaxis()
++                if hasattr(self, "_label_outer_yaxis"):
++                    self._label_outer_yaxis()
++            except AttributeError:
++                # subplotspec not yet set during initialization
++                pass
++
+         # update the minor locator for x and y axis based on rcParams
+         if mpl.rcParams['xtick.minor.visible']:
+             self.xaxis.set_minor_locator(mticker.AutoMinorLocator())
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5934b3c480
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Reproduce the bug
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++for ax in axes.flatten():
++    ax.clear()
++    ax.plot(x, y)
++
++# Save the figure to check the issue
++plt.savefig('/testbed/reproduce_issue_output.png', dpi=150, bbox_inches='tight')
++print("Reproduced issue and saved to reproduce_issue_output.png")
++
++# Let's also check the tick visibility for each axis
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  x-axis tick labels visible: {ax.get_xticklabels()}")
++    print(f"  y-axis tick labels visible: {ax.get_yticklabels()}")
+diff --git a/reproduce_issue_output.png b/reproduce_issue_output.png
+new file mode 100644
+index 0000000000..d3aa693148
+Binary files /dev/null and b/reproduce_issue_output.png differ
+diff --git a/test_better.py b/test_better.py
+new file mode 100644
+index 0000000000..8d1bbeeef2
+--- /dev/null
++++ b/test_better.py
+@@ -0,0 +1,34 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the issue with clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    ax.plot(x, y)  # Plot first to create tick labels
++    print(f"Axis {i}:")
++    print(f"  x tick labels count: {len([t for t in ax.get_xticklabels() if t.get_text()])}")
++    print(f"  y tick labels count: {len([t for t in ax.get_yticklabels() if t.get_text()])}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    ax.plot(x, y)  # Plot again to create tick labels
++    print(f"Axis {i}:")
++    print(f"  x tick labels count: {len([t for t in ax.get_xticklabels() if t.get_text()])}")
++    print(f"  y tick labels count: {len([t for t in ax.get_yticklabels() if t.get_text()])}")
++
++# Let's also check the visibility of the tick labels
++print("\nTick label visibility:")
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  x tick label bottom visible: {ax.xaxis._major_tick_kw.get('label1On', 'not set')}")
++    print(f"  x tick label top visible: {ax.xaxis._major_tick_kw.get('label2On', 'not set')}")
++    print(f"  y tick label left visible: {ax.yaxis._major_tick_kw.get('label1On', 'not set')}")
++    print(f"  y tick label right visible: {ax.yaxis._major_tick_kw.get('label2On', 'not set')}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3eb19ab9ea
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,29 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the issue with clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    ax.plot(x, y)  # Plot first to create tick labels
++    print(f"Axis {i}:")
++    print(f"  x tick labels: {[t.get_text() for t in ax.get_xticklabels() if t.get_text()]}")
++    print(f"  y tick labels: {[t.get_text() for t in ax.get_yticklabels() if t.get_text()]}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    ax.plot(x, y)  # Plot again to create tick labels
++    print(f"Axis {i}:")
++    print(f"  x tick labels: {[t.get_text() for t in ax.get_xticklabels() if t.get_text()]}")
++    print(f"  y tick labels: {[t.get_text() for t in ax.get_yticklabels() if t.get_text()]}")
++
++# Save the figure to see the visual difference
++plt.savefig('/testbed/test_comprehensive_output.png', dpi=150, bbox_inches='tight')
++print("\nSaved figure to test_comprehensive_output.png")
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 0000000000..b2c919d26d
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,109 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++def test_shared_axes_clear():
++    """Test that clear() preserves shared axes tick label visibility."""
++    print("Testing shared axes with clear()...")
++    
++    # Test 1: 2x2 grid with sharex=True, sharey=True
++    fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++    x = np.arange(0.0, 2*np.pi, 0.01)
++    y = np.sin(x)
++    
++    # Plot before clear
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    
++    print("Before clear():")
++    expected_pattern = [
++        ([], []),      # top-left: no x labels (not bottom), y labels (first col)
++        ([], []),      # top-right: no x labels (not bottom), no y labels (not first col)
++        ([], ['−1.5', '−1.0', '−0.5', '0.0', '0.5', '1.0', '1.5']),  # bottom-left: x labels (bottom), y labels (first col)
++        ([], [])       # bottom-right: x labels (bottom), no y labels (not first col)
++    ]
++    
++    for i, ax in enumerate(axes.flatten()):
++        x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++        y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++        print(f"  Axis {i}: x_labels={len(x_labels)}, y_labels={len(y_labels)}")
++    
++    # Clear and re-plot
++    for ax in axes.flatten():
++        ax.clear()
++    
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    
++    print("After clear():")
++    for i, ax in enumerate(axes.flatten()):
++        x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++        y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++        print(f"  Axis {i}: x_labels={len(x_labels)}, y_labels={len(y_labels)}")
++        
++        # Check that the pattern is preserved
++        if i == 0:  # top-left
++            assert len(x_labels) == 0, f"Top-left should have no x labels, got {len(x_labels)}"
++            assert len(y_labels) > 0, f"Top-left should have y labels, got {len(y_labels)}"
++        elif i == 1:  # top-right
++            assert len(x_labels) == 0, f"Top-right should have no x labels, got {len(x_labels)}"
++            assert len(y_labels) == 0, f"Top-right should have no y labels, got {len(y_labels)}"
++        elif i == 2:  # bottom-left
++            assert len(x_labels) > 0, f"Bottom-left should have x labels, got {len(x_labels)}"
++            assert len(y_labels) > 0, f"Bottom-left should have y labels, got {len(y_labels)}"
++        elif i == 3:  # bottom-right
++            assert len(x_labels) > 0, f"Bottom-right should have x labels, got {len(x_labels)}"
++            assert len(y_labels) == 0, f"Bottom-right should have no y labels, got {len(y_labels)}"
++    
++    plt.close(fig)
++    print("✓ Test passed!")
++    
++    # Test 2: Single axis (no sharing)
++    fig, ax = plt.subplots()
++    ax.clear()
++    ax.plot(x, y)
++    x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++    y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++    assert len(x_labels) > 0, "Single axis should have x labels"
++    assert len(y_labels) > 0, "Single axis should have y labels"
++    plt.close(fig)
++    print("✓ Single axis test passed!")
++    
++    # Test 3: Non-subplot axes with sharing
++    fig = plt.figure()
++    ax1 = fig.add_subplot(2, 1, 1)
++    ax2 = fig.add_subplot(2, 1, 2, sharex=ax1)
++    
++    ax1.plot(x, y)
++    ax2.plot(x, y)
++    
++    print("Before clear (non-subplot):")
++    print(f"  ax1: x_labels={len([t for t in ax1.get_xticklabels() if t.get_text()])}, y_labels={len([t for t in ax1.get_yticklabels() if t.get_text()])}")
++    print(f"  ax2: x_labels={len([t for t in ax2.get_xticklabels() if t.get_text()])}, y_labels={len([t for t in ax2.get_yticklabels() if t.get_text()])}")
++    
++    ax1.clear()
++    ax2.clear()
++    
++    ax1.plot(x, y)
++    ax2.plot(x, y)
++    
++    print("After clear (non-subplot):")
++    ax1_x_labels = [t.get_text() for t in ax1.get_xticklabels() if t.get_text()]
++    ax1_y_labels = [t.get_text() for t in ax1.get_yticklabels() if t.get_text()]
++    ax2_x_labels = [t.get_text() for t in ax2.get_xticklabels() if t.get_text()]
++    ax2_y_labels = [t.get_text() for t in ax2.get_yticklabels() if t.get_text()]
++    
++    print(f"  ax1: x_labels={len(ax1_x_labels)}, y_labels={len(ax1_y_labels)}")
++    print(f"  ax2: x_labels={len(ax2_x_labels)}, y_labels={len(ax2_y_labels)}")
++    
++    # For non-subplot shared axes, both should have labels since there's no grid positioning
++    assert len(ax1_x_labels) > 0, "ax1 should have x labels"
++    assert len(ax1_y_labels) > 0, "ax1 should have y labels"
++    assert len(ax2_x_labels) == 0, "ax2 should have no x labels (shared)"
++    assert len(ax2_y_labels) > 0, "ax2 should have y labels"
++    
++    plt.close(fig)
++    print("✓ Non-subplot shared axes test passed!")
++
++if __name__ == "__main__":
++    test_shared_axes_clear()
++    print("\n🎉 All tests passed! The fix works correctly.")
+diff --git a/test_comprehensive_fix2.py b/test_comprehensive_fix2.py
+new file mode 100644
+index 0000000000..eb4ead1df5
+--- /dev/null
++++ b/test_comprehensive_fix2.py
+@@ -0,0 +1,73 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++def test_shared_axes_clear():
++    """Test that clear() preserves shared axes tick label visibility."""
++    print("Testing shared axes with clear()...")
++    
++    # Test 1: 2x2 grid with sharex=True, sharey=True
++    fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++    x = np.arange(0.0, 2*np.pi, 0.01)
++    y = np.sin(x)
++    
++    # Plot before clear
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    
++    # Force draw to generate tick labels
++    fig.canvas.draw()
++    
++    print("Before clear():")
++    for i, ax in enumerate(axes.flatten()):
++        x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++        y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++        print(f"  Axis {i}: x_labels={len(x_labels)}, y_labels={len(y_labels)}")
++    
++    # Clear and re-plot
++    for ax in axes.flatten():
++        ax.clear()
++    
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    
++    # Force draw again
++    fig.canvas.draw()
++    
++    print("After clear():")
++    for i, ax in enumerate(axes.flatten()):
++        x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++        y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++        print(f"  Axis {i}: x_labels={len(x_labels)}, y_labels={len(y_labels)}")
++        
++        # Check that the pattern is preserved
++        if i == 0:  # top-left
++            assert len(x_labels) == 0, f"Top-left should have no x labels, got {len(x_labels)}"
++            assert len(y_labels) > 0, f"Top-left should have y labels, got {len(y_labels)}"
++        elif i == 1:  # top-right
++            assert len(x_labels) == 0, f"Top-right should have no x labels, got {len(x_labels)}"
++            assert len(y_labels) == 0, f"Top-right should have no y labels, got {len(y_labels)}"
++        elif i == 2:  # bottom-left
++            assert len(x_labels) > 0, f"Bottom-left should have x labels, got {len(x_labels)}"
++            assert len(y_labels) > 0, f"Bottom-left should have y labels, got {len(y_labels)}"
++        elif i == 3:  # bottom-right
++            assert len(x_labels) > 0, f"Bottom-right should have x labels, got {len(x_labels)}"
++            assert len(y_labels) == 0, f"Bottom-right should have no y labels, got {len(y_labels)}"
++    
++    plt.close(fig)
++    print("✓ Test passed!")
++    
++    # Test 2: Single axis (no sharing)
++    fig, ax = plt.subplots()
++    ax.clear()
++    ax.plot(x, y)
++    fig.canvas.draw()
++    x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++    y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++    assert len(x_labels) > 0, "Single axis should have x labels"
++    assert len(y_labels) > 0, "Single axis should have y labels"
++    plt.close(fig)
++    print("✓ Single axis test passed!")
++
++if __name__ == "__main__":
++    test_shared_axes_clear()
++    print("\n🎉 All tests passed! The fix works correctly.")
+diff --git a/test_comprehensive_output.png b/test_comprehensive_output.png
+new file mode 100644
+index 0000000000..739586f808
+Binary files /dev/null and b/test_comprehensive_output.png differ
+diff --git a/test_debug.py b/test_debug.py
+new file mode 100644
+index 0000000000..eb91099c0e
+--- /dev/null
++++ b/test_debug.py
+@@ -0,0 +1,45 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Debug the issue
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++# Plot before clear
++for ax in axes.flatten():
++    ax.plot(x, y)
++
++fig.canvas.draw()
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++    y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++    print(f"  Axis {i}: x_labels={len(x_labels)}, y_labels={len(y_labels)}")
++    print(f"    x axis tick label visibility: bottom={ax.xaxis._major_tick_kw.get('label1On')}, top={ax.xaxis._major_tick_kw.get('label2On')}")
++    print(f"    y axis tick label visibility: left={ax.yaxis._major_tick_kw.get('label1On')}, right={ax.yaxis._major_tick_kw.get('label2On')}")
++
++# Clear and re-plot
++for ax in axes.flatten():
++    ax.clear()
++
++for ax in axes.flatten():
++    ax.plot(x, y)
++
++# Check immediately after clear and plot, but before draw
++print("\nAfter clear() and plot(), before draw():")
++for i, ax in enumerate(axes.flatten()):
++    print(f"  Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++    print(f"    x axis tick label visibility: bottom={ax.xaxis._major_tick_kw.get('label1On')}, top={ax.xaxis._major_tick_kw.get('label2On')}")
++    print(f"    y axis tick label visibility: left={ax.yaxis._major_tick_kw.get('label1On')}, right={ax.yaxis._major_tick_kw.get('label2On')}")
++
++fig.canvas.draw()
++
++print("\nAfter draw():")
++for i, ax in enumerate(axes.flatten()):
++    x_labels = [t.get_text() for t in ax.get_xticklabels() if t.get_text()]
++    y_labels = [t.get_text() for t in ax.get_yticklabels() if t.get_text()]
++    print(f"  Axis {i}: x_labels={len(x_labels)}, y_labels={len(y_labels)}")
++    print(f"    x axis tick label visibility: bottom={ax.xaxis._major_tick_kw.get('label1On')}, top={ax.xaxis._major_tick_kw.get('label2On')}")
++    print(f"    y axis tick label visibility: left={ax.yaxis._major_tick_kw.get('label1On')}, right={ax.yaxis._major_tick_kw.get('label2On')}")
+diff --git a/test_debug2.py b/test_debug2.py
+new file mode 100644
+index 0000000000..8aa0690165
+--- /dev/null
++++ b/test_debug2.py
+@@ -0,0 +1,34 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Debug the sharing issue
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Initial state:")
++for i, ax in enumerate(axes.flatten()):
++    print(f"  Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++
++# Plot before clear
++for ax in axes.flatten():
++    ax.plot(x, y)
++
++print("\nAfter plotting:")
++for i, ax in enumerate(axes.flatten()):
++    print(f"  Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++
++# Clear and re-plot
++for ax in axes.flatten():
++    ax.clear()
++
++print("\nAfter clear():")
++for i, ax in enumerate(axes.flatten()):
++    print(f"  Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++
++for ax in axes.flatten():
++    ax.plot(x, y)
++
++print("\nAfter re-plotting:")
++for i, ax in enumerate(axes.flatten()):
++    print(f"  Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..78b44ce7a2
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,112 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++def test_edge_cases():
++    """Test edge cases for the shared axes clear fix."""
++    print("Testing edge cases...")
++    
++    # Test 1: Different sharing configurations
++    print("\n1. Testing different sharing configurations:")
++    
++    # sharex only
++    fig, axes = plt.subplots(2, 2, sharex=True)
++    x = np.arange(0.0, 2*np.pi, 0.01)
++    y = np.sin(x)
++    
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    before_x_counts = [len([t for t in ax.get_xticklabels() if t.get_text()]) for ax in axes.flatten()]
++    
++    for ax in axes.flatten():
++        ax.clear()
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    after_x_counts = [len([t for t in ax.get_xticklabels() if t.get_text()]) for ax in axes.flatten()]
++    
++    print(f"  Before clear x_counts: {before_x_counts}")
++    print(f"  After clear x_counts: {after_x_counts}")
++    assert before_x_counts == after_x_counts, "sharex only test failed"
++    plt.close(fig)
++    
++    # sharey only
++    fig, axes = plt.subplots(2, 2, sharey=True)
++    
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    before_y_counts = [len([t for t in ax.get_yticklabels() if t.get_text()]) for ax in axes.flatten()]
++    
++    for ax in axes.flatten():
++        ax.clear()
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    after_y_counts = [len([t for t in ax.get_yticklabels() if t.get_text()]) for ax in axes.flatten()]
++    
++    print(f"  Before clear y_counts: {before_y_counts}")
++    print(f"  After clear y_counts: {after_y_counts}")
++    assert before_y_counts == after_y_counts, "sharey only test failed"
++    plt.close(fig)
++    
++    # Test 2: Single row/column sharing
++    print("\n2. Testing single row/column sharing:")
++    
++    # Single row
++    fig, axes = plt.subplots(1, 3, sharex=True, sharey=True)
++    
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    before_counts = [[len([t for t in ax.get_xticklabels() if t.get_text()]), 
++                     len([t for t in ax.get_yticklabels() if t.get_text()])] for ax in axes.flatten()]
++    
++    for ax in axes.flatten():
++        ax.clear()
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    after_counts = [[len([t for t in ax.get_xticklabels() if t.get_text()]), 
++                    len([t for t in ax.get_yticklabels() if t.get_text()])] for ax in axes.flatten()]
++    
++    print(f"  Before clear counts: {before_counts}")
++    print(f"  After clear counts: {after_counts}")
++    assert before_counts == after_counts, "single row test failed"
++    plt.close(fig)
++    
++    # Single column
++    fig, axes = plt.subplots(3, 1, sharex=True, sharey=True)
++    
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    before_counts = [[len([t for t in ax.get_xticklabels() if t.get_text()]), 
++                     len([t for t in ax.get_yticklabels() if t.get_text()])] for ax in axes.flatten()]
++    
++    for ax in axes.flatten():
++        ax.clear()
++    for ax in axes.flatten():
++        ax.plot(x, y)
++    fig.canvas.draw()
++    
++    after_counts = [[len([t for t in ax.get_xticklabels() if t.get_text()]), 
++                    len([t for t in ax.get_yticklabels() if t.get_text()])] for ax in axes.flatten()]
++    
++    print(f"  Before clear counts: {before_counts}")
++    print(f"  After clear counts: {after_counts}")
++    assert before_counts == after_counts, "single column test failed"
++    plt.close(fig)
++    
++    print("\n✓ All edge case tests passed!")
++
++if __name__ == "__main__":
++    test_edge_cases()
++    print("\n🎉 All edge case tests passed! The fix is robust.")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..7b8aeb55f6
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,29 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the fix for clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    ax.plot(x, y)  # Plot first to create tick labels
++    print(f"Axis {i}:")
++    print(f"  x tick labels count: {len([t for t in ax.get_xticklabels() if t.get_text()])}")
++    print(f"  y tick labels count: {len([t for t in ax.get_yticklabels() if t.get_text()])}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    ax.plot(x, y)  # Plot again to create tick labels
++    print(f"Axis {i}:")
++    print(f"  x tick labels count: {len([t for t in ax.get_xticklabels() if t.get_text()])}")
++    print(f"  y tick labels count: {len([t for t in ax.get_yticklabels() if t.get_text()])}")
++
++# Save the figure to see if the fix works
++plt.savefig('/testbed/test_fix_output.png', dpi=150, bbox_inches='tight')
++print("\nSaved figure to test_fix_output.png")
+diff --git a/test_fix_output.png b/test_fix_output.png
+new file mode 100644
+index 0000000000..392d32ae65
+Binary files /dev/null and b/test_fix_output.png differ
+diff --git a/test_shared_groups.py b/test_shared_groups.py
+new file mode 100644
+index 0000000000..0478367efb
+--- /dev/null
++++ b/test_shared_groups.py
+@@ -0,0 +1,17 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Debug the shared groups
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Shared axes groups:")
++for i, ax in enumerate(axes.flatten()):
++    print(f"  Axis {i}:")
++    print(f"    _shared_x_group: {ax._shared_axes.get('x', 'not found')}")
++    print(f"    _shared_y_group: {ax._shared_axes.get('y', 'not found')}")
++    print(f"    _sharex: {ax._sharex}")
++    print(f"    _sharey: {ax._sharey}")
++    print(f"    siblings in x group: {ax._shared_axes.get('x', []).get_siblings(ax) if hasattr(ax._shared_axes, 'get') and ax._shared_axes.get('x') else 'N/A'}")
++    print(f"    siblings in y group: {ax._shared_axes.get('y', []).get_siblings(ax) if hasattr(ax._shared_axes, 'get') and ax._shared_axes.get('y') else 'N/A'}")
+diff --git a/test_subplot_detection.py b/test_subplot_detection.py
+new file mode 100644
+index 0000000000..96a998e5f5
+--- /dev/null
++++ b/test_subplot_detection.py
+@@ -0,0 +1,33 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the issue with clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  is subplot: {hasattr(ax, 'get_subplotspec')}")
++    if hasattr(ax, 'get_subplotspec'):
++        ss = ax.get_subplotspec()
++        print(f"  is first row: {ss.is_first_row()}")
++        print(f"  is last row: {ss.is_last_row()}")
++        print(f"  is first col: {ss.is_first_col()}")
++        print(f"  is last col: {ss.is_last_col()}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  is subplot: {hasattr(ax, 'get_subplotspec')}")
++    if hasattr(ax, 'get_subplotspec'):
++        ss = ax.get_subplotspec()
++        print(f"  is first row: {ss.is_first_row()}")
++        print(f"  is last row: {ss.is_last_row()}")
++        print(f"  is first col: {ss.is_first_col()}")
++        print(f"  is last col: {ss.is_last_col()}")
+diff --git a/test_subplot_fix.py b/test_subplot_fix.py
+new file mode 100644
+index 0000000000..9f0176d7d9
+--- /dev/null
++++ b/test_subplot_fix.py
+@@ -0,0 +1,33 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the issue with clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  x tick labels: {[t.get_text() for t in ax.get_xticklabels() if t.get_text()]}")
++    print(f"  y tick labels: {[t.get_text() for t in ax.get_yticklabels() if t.get_text()]}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  x tick labels: {[t.get_text() for t in ax.get_xticklabels() if t.get_text()]}")
++    print(f"  y tick labels: {[t.get_text() for t in ax.get_yticklabels() if t.get_text()]}")
++
++# Now add the plot to see the current state
++for ax in axes.flatten():
++    ax.plot(x, y)
++
++print("\nAfter plotting:")
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  x tick labels: {[t.get_text() for t in ax.get_xticklabels() if t.get_text()]}")
++    print(f"  y tick labels: {[t.get_text() for t in ax.get_yticklabels() if t.get_text()]}")
+diff --git a/test_tick_visibility.py b/test_tick_visibility.py
+new file mode 100644
+index 0000000000..489722925a
+--- /dev/null
++++ b/test_tick_visibility.py
+@@ -0,0 +1,27 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the issue with clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  x tick label bottom visible: {ax.xaxis._major_tick_kw['label1On']}")
++    print(f"  x tick label top visible: {ax.xaxis._major_tick_kw['label2On']}")
++    print(f"  y tick label left visible: {ax.yaxis._major_tick_kw['label1On']}")
++    print(f"  y tick label right visible: {ax.yaxis._major_tick_kw['label2On']}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}:")
++    print(f"  x tick label bottom visible: {ax.xaxis._major_tick_kw['label1On']}")
++    print(f"  x tick label top visible: {ax.xaxis._major_tick_kw['label2On']}")
++    print(f"  y tick label left visible: {ax.yaxis._major_tick_kw['label1On']}")
++    print(f"  y tick label right visible: {ax.yaxis._major_tick_kw['label2On']}")
+diff --git a/test_tick_visibility2.py b/test_tick_visibility2.py
+new file mode 100644
+index 0000000000..3710733961
+--- /dev/null
++++ b/test_tick_visibility2.py
+@@ -0,0 +1,27 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the issue with clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++    print(f"  x tick label bottom: {ax.get_xticklabels(which='bottom')}")
++    print(f"  x tick label top: {ax.get_xticklabels(which='top')}")
++    print(f"  y tick label left: {ax.get_yticklabels(which='left')}")
++    print(f"  y tick label right: {ax.get_yticklabels(which='right')}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++    print(f"  x tick label bottom: {ax.get_xticklabels(which='bottom')}")
++    print(f"  x tick label top: {ax.get_xticklabels(which='top')}")
++    print(f"  y tick label left: {ax.get_yticklabels(which='left')}")
++    print(f"  y tick label right: {ax.get_yticklabels(which='right')}")
+diff --git a/test_tick_visibility3.py b/test_tick_visibility3.py
+new file mode 100644
+index 0000000000..e168d67582
+--- /dev/null
++++ b/test_tick_visibility3.py
+@@ -0,0 +1,23 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Test the issue with clear() on shared axes
++fig, axes = plt.subplots(2, 2, sharex=True, sharey=True)
++
++x = np.arange(0.0, 2*np.pi, 0.01)
++y = np.sin(x)
++
++print("Before clear():")
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++    print(f"  x tick labels: {[t.get_text() for t in ax.get_xticklabels()]}")
++    print(f"  y tick labels: {[t.get_text() for t in ax.get_yticklabels()]}")
++
++print("\nAfter clear():")
++for ax in axes.flatten():
++    ax.clear()
++
++for i, ax in enumerate(axes.flatten()):
++    print(f"Axis {i}: sharex={ax._sharex is not None}, sharey={ax._sharey is not None}")
++    print(f"  x tick labels: {[t.get_text() for t in ax.get_xticklabels()]}")
++    print(f"  y tick labels: {[t.get_text() for t in ax.get_yticklabels()]}")

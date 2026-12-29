@@ -1,0 +1,182 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..e27e30fd
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++import xarray as xr
++
++ds = xr.Dataset({'a': 0})
++da = xr.DataArray(1, name='b')
++
++print("Testing top-level merge function:")
++expected = xr.merge([ds, da])  # works fine
++print(expected)
++
++print("\nTesting dataset.merge() method:")
++try:
++    actual = ds.merge(da)  # fails
++    print(actual)
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_dataarray_merge_fix.py b/test_dataarray_merge_fix.py
+new file mode 100644
+index 00000000..fa80df62
+--- /dev/null
++++ b/test_dataarray_merge_fix.py
+@@ -0,0 +1,75 @@
++import xarray as xr
++import numpy as np
++
++def test_merge_dataarray_basic():
++    """Test that Dataset.merge() works with DataArray objects."""
++    ds = xr.Dataset({'a': 0})
++    da = xr.DataArray(1, name='b')
++    
++    # Both should work and produce the same result
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    
++    assert expected.identical(actual), f"Expected:\n{expected}\nActual:\n{actual}"
++    assert 'a' in actual and 'b' in actual
++    assert actual['a'].item() == 0
++    assert actual['b'].item() == 1
++    print("✓ Basic DataArray merge test passed")
++
++def test_merge_dataarray_with_dimensions():
++    """Test that Dataset.merge() works with DataArray objects that have dimensions."""
++    ds = xr.Dataset({'a': ('x', [1, 2, 3])})
++    da = xr.DataArray([4, 5, 6], dims=['x'], name='b')
++    
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    
++    assert expected.identical(actual), f"Expected:\n{expected}\nActual:\n{actual}"
++    assert 'a' in actual and 'b' in actual
++    print("✓ DataArray with dimensions test passed")
++
++def test_merge_dataarray_with_coords():
++    """Test that Dataset.merge() works with DataArray objects that have coordinates."""
++    ds = xr.Dataset({'a': 0})
++    da = xr.DataArray([1, 2, 3], dims=['x'], coords={'x': [10, 20, 30]}, name='b')
++    
++    expected = xr.merge([ds, da])
++    actual = ds.merge(da)
++    
++    assert expected.identical(actual), f"Expected:\n{expected}\nActual:\n{actual}"
++    assert 'a' in actual and 'b' in actual
++    assert 'x' in actual.coords
++    print("✓ DataArray with coordinates test passed")
++
++def test_merge_dataarray_overwrite():
++    """Test that Dataset.merge() works with DataArray objects and overwrite_vars."""
++    ds = xr.Dataset({'a': 0, 'b': 10})
++    da = xr.DataArray(1, name='b')
++    
++    # When using overwrite_vars, the DataArray value should take precedence
++    actual = ds.merge(da, overwrite_vars='b')
++    
++    assert 'a' in actual and 'b' in actual
++    assert actual['a'].item() == 0
++    assert actual['b'].item() == 1  # Should be 1 from DataArray, not 10 from Dataset
++    print("✓ DataArray with overwrite_vars test passed")
++
++def test_merge_dataarray_unnamed():
++    """Test that Dataset.merge() handles unnamed DataArrays gracefully."""
++    ds = xr.Dataset({'a': 0})
++    da = xr.DataArray(1)  # No name
++    
++    try:
++        ds.merge(da)
++        assert False, "Should have raised an error for unnamed DataArray"
++    except ValueError as e:
++        assert "without providing an explicit name" in str(e)
++        print("✓ Unnamed DataArray error handling test passed")
++
++if __name__ == "__main__":
++    test_merge_dataarray_basic()
++    test_merge_dataarray_with_dimensions()
++    test_merge_dataarray_with_coords()
++    test_merge_dataarray_overwrite()
++    test_merge_dataarray_unnamed()
++    print("\n🎉 All tests passed!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..18e30975
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,56 @@
++import xarray as xr
++import numpy as np
++
++print("=== Test 1: Basic DataArray merge ===")
++ds = xr.Dataset({'a': 0})
++da = xr.DataArray(1, name='b')
++result = ds.merge(da)
++print(result)
++print()
++
++print("=== Test 2: DataArray with no name (should fail gracefully) ===")
++try:
++    da_no_name = xr.DataArray(2)
++    result = ds.merge(da_no_name)
++    print(result)
++except Exception as e:
++    print(f"Expected error: {e}")
++print()
++
++print("=== Test 3: DataArray with overwrite_vars ===")
++ds = xr.Dataset({'a': 0, 'b': 10})
++da = xr.DataArray(1, name='b')
++result = ds.merge(da, overwrite_vars='b')
++print(result)
++print()
++
++print("=== Test 4: DataArray with dimensions ===")
++ds = xr.Dataset({'a': ('x', [1, 2, 3])})
++da = xr.DataArray([4, 5, 6], dims=['x'], name='b')
++result = ds.merge(da)
++print(result)
++print()
++
++print("=== Test 5: Multiple DataArrays (should work with top-level merge) ===")
++ds = xr.Dataset({'a': 0})
++da1 = xr.DataArray(1, name='b')
++da2 = xr.DataArray(2, name='c')
++result = xr.merge([ds, da1, da2])
++print(result)
++print()
++
++print("=== Test 6: DataArray with coordinates ===")
++ds = xr.Dataset({'a': 0})
++da = xr.DataArray([1, 2, 3], dims=['x'], coords={'x': [10, 20, 30]}, name='b')
++result = ds.merge(da)
++print(result)
++print()
++
++print("=== Test 7: Empty DataArray ===")
++ds = xr.Dataset({'a': 0})
++da = xr.DataArray(np.nan, name='b')
++result = ds.merge(da)
++print(result)
++print()
++
++print("All tests completed!")
+diff --git a/xarray/core/merge.py b/xarray/core/merge.py
+index 10c7804d..ffcf7783 100644
+--- a/xarray/core/merge.py
++++ b/xarray/core/merge.py
+@@ -805,6 +805,11 @@ def dataset_merge_method(
+ ) -> _MergeResult:
+     """Guts of the Dataset.merge method.
+     """
++
++    from .dataarray import DataArray
++    
++    # Convert DataArray to Dataset
++    other = other.to_dataset() if isinstance(other, DataArray) else other
+     # we are locked into supporting overwrite_vars for the Dataset.merge
+     # method due for backwards compatibility
+     # TODO: consider deprecating it?

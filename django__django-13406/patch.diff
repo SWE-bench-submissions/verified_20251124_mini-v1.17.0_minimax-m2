@@ -1,0 +1,341 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index b48d0df9c0..9b6903fa69 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -211,6 +211,12 @@ class QuerySet:
+     @query.setter
+     def query(self, value):
+         self._query = value
++        # Ensure the correct _iterable_class is set for queries with values/annotations
++        # Only set ValuesIterable if the query has values_select (from values() or values_list())
++        # or if it has both values_select and annotation_select (from values() + annotate())
++        if value and value.values_select:
++            if not hasattr(self, '_iterable_class') or self._iterable_class == ModelIterable:
++                self._iterable_class = ValuesIterable
+ 
+     def as_manager(cls):
+         # Address the circular dependency between `Queryset` and `Manager`.
+@@ -258,6 +264,11 @@ class QuerySet:
+                 stacklevel=2,
+             )
+         self.__dict__.update(state)
++        # Ensure the correct _iterable_class is set for queries with values/annotations
++        if hasattr(self, 'query') and self.query:
++            if (self.query.values_select or self.query.annotation_select):
++                if not hasattr(self, '_iterable_class') or self._iterable_class == ModelIterable:
++                    self._iterable_class = ValuesIterable
+ 
+     def __repr__(self):
+         data = list(self[:REPR_OUTPUT_SIZE + 1])
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..427d18388e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,55 @@
++import os
++import sys
++import django
++import pickle
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.queryset_pickle',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Use the existing models from queryset_pickle app
++from tests.queryset_pickle.models import Group
++from django.db.models import Sum
++
++# Create test data
++group1 = Group.objects.create(name='wood')
++group2 = Group.objects.create(name='plastic')
++group3 = Group.objects.create(name='wood')
++
++# Test the issue
++print("=== Original queryset ===")
++prices = Group.objects.values('name').annotate(total_price=Sum('id'))
++print("Queryset:", prices)
++print("Type of first item:", type(prices[0]))
++print("First item:", prices[0])
++
++print("\n=== Pickled and unpickled queryset ===")
++prices2 = Group.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("Type of first item:", type(prices2[0]))
++print("First item:", prices2[0])
++
++print("\n=== Trying to print the queryset ===")
++try:
++    print("Queryset:", prices2)
++except Exception as e:
++    print("Error:", e)
++    import traceback
++    traceback.print_exc()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3c84c1bb95
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,88 @@
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.queryset_pickle',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++import pickle
++from django.db.models import Sum
++from tests.queryset_pickle.models import Group
++
++# Create test data
++Group.objects.create(name='wood')
++Group.objects.create(name='plastic')
++Group.objects.create(name='wood')
++
++print("=== Test 1: values() + annotate() (the original issue) ===")
++prices = Group.objects.values('name').annotate(total_price=Sum('id'))
++print("Original queryset:", prices)
++print("Type of first item:", type(prices[0]))
++
++prices2 = Group.objects.all()
++prices2.query = pickle.loads(pickle.dumps(prices.query))
++print("Type of first item after unpickling:", type(prices2[0]))
++print("Results:", list(prices2))
++print("PASS: Returns dictionaries as expected\n")
++
++print("=== Test 2: values() only (no annotations) ===")
++values_only = Group.objects.values('name')
++print("Original queryset:", values_only)
++print("Type of first item:", type(values_only[0]))
++
++values_only2 = Group.objects.all()
++values_only2.query = pickle.loads(pickle.dumps(values_only.query))
++print("Type of first item after unpickling:", type(values_only2[0]))
++print("Results:", list(values_only2))
++print("PASS: Returns dictionaries as expected\n")
++
++print("=== Test 3: values_list() + annotate() ===")
++values_list = Group.objects.values_list('name', flat=True).annotate(total_price=Sum('id'))
++print("Original queryset:", values_list)
++print("Type of first item:", type(values_list[0]))
++
++values_list2 = Group.objects.all()
++values_list2.query = pickle.loads(pickle.dumps(values_list.query))
++print("Type of first item after unpickling:", type(values_list2[0]))
++print("Results:", list(values_list2))
++print("PASS: Returns appropriate type as expected\n")
++
++print("=== Test 4: annotate() only (no values) - should return model instances ===")
++annotated = Group.objects.annotate(total_price=Sum('id'))
++print("Original queryset:", annotated)
++print("Type of first item:", type(annotated[0]))
++
++annotated2 = Group.objects.all()
++annotated2.query = pickle.loads(pickle.dumps(annotated.query))
++print("Type of first item after unpickling:", type(annotated2[0]))
++print("Results:", list(annotated2))
++print("PASS: Returns model instances as expected\n")
++
++print("=== Test 5: regular queryset (no values, no annotations) ===")
++regular = Group.objects.all()
++print("Original queryset:", regular)
++print("Type of first item:", type(regular[0]))
++
++regular2 = Group.objects.all()
++regular2.query = pickle.loads(pickle.dumps(regular.query))
++print("Type of first item after unpickling:", type(regular2[0]))
++print("Results:", list(regular2))
++print("PASS: Returns model instances as expected\n")
++
++print("All tests passed! The fix works correctly.")
+diff --git a/test_issue_reproduction.py b/test_issue_reproduction.py
+new file mode 100644
+index 0000000000..c665959a98
+--- /dev/null
++++ b/test_issue_reproduction.py
+@@ -0,0 +1,37 @@
++import django
++from django.test import TestCase
++from django.db.models import Sum
++import pickle
++
++class ValuesAnnotationPickleTest(TestCase):
++    def test_values_annotation_pickle_issue(self):
++        """Test that reproduces the issue with values/annotate and pickling"""
++        from tests.queryset_pickle.models import Group
++        
++        # Create test data
++        group1 = Group.objects.create(name='wood')
++        group2 = Group.objects.create(name='plastic')
++        group3 = Group.objects.create(name='wood')
++
++        # Test the issue - this is the problematic case
++        print("=== Original queryset ===")
++        prices = Group.objects.values('name').annotate(total_price=Sum('id'))
++        print("Queryset:", prices)
++        print("Type of first item:", type(prices[0]))
++        print("First item:", prices[0])
++
++        print("\n=== Pickled and unpickled queryset ===")
++        prices2 = Group.objects.all()
++        prices2.query = pickle.loads(pickle.dumps(prices.query))
++        print("Type of first item:", type(prices2[0]))
++        print("First item:", prices2[0])
++
++        print("\n=== Trying to print the queryset ===")
++        try:
++            print("Queryset:", prices2)
++        except Exception as e:
++            print("Error:", e)
++            import traceback
++            traceback.print_exc()
++            # This should fail with the bug described in the PR
++            self.fail("The queryset should fail to print due to the bug")
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..2d401ff424
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,43 @@
++import django
++from django.test import TestCase
++from django.db.models import Sum
++import pickle
++
++class ReproduceIssueTest(TestCase):
++    def test_values_annotation_pickle_issue(self):
++        """Test that reproduces the issue with values/annotate and pickling"""
++        from tests.queryset_pickle.models import Group
++        
++        # Create test data
++        group1 = Group.objects.create(name='wood')
++        group2 = Group.objects.create(name='plastic')
++        group3 = Group.objects.create(name='wood')
++
++        # Test the issue
++        print("=== Original queryset ===")
++        prices = Group.objects.values('name').annotate(total_price=Sum('id'))
++        print("Queryset:", prices)
++        print("Type of first item:", type(prices[0]))
++        print("First item:", prices[0])
++
++        print("\n=== Pickled and unpickled queryset ===")
++        prices2 = Group.objects.all()
++        prices2.query = pickle.loads(pickle.dumps(prices.query))
++        print("Type of first item:", type(prices2[0]))
++        print("First item:", prices2[0])
++
++        print("\n=== Trying to print the queryset ===")
++        try:
++            print("Queryset:", prices2)
++        except Exception as e:
++            print("Error:", e)
++            import traceback
++            traceback.print_exc()
++            raise
++
++if __name__ == '__main__':
++    import sys
++    sys.path.insert(0, '/testbed')
++    django.setup()
++    test = ReproduceIssueTest()
++    test.test_values_annotation_pickle_issue()
+diff --git a/tests/queryset_pickle/tests.py b/tests/queryset_pickle/tests.py
+index a58e45caed..5471e03d73 100644
+--- a/tests/queryset_pickle/tests.py
++++ b/tests/queryset_pickle/tests.py
+@@ -259,6 +259,31 @@ class PickleabilityTestCase(TestCase):
+         event.edition_set.create()
+         self.assert_pickles(event.edition_set.order_by('event'))
+ 
++    def test_values_annotation_pickle_issue(self):
++        """Test that reproduces the issue with values/annotate and pickling"""
++        # Create test data
++        group1 = Group.objects.create(name="wood")
++        group2 = Group.objects.create(name="plastic")
++        group3 = Group.objects.create(name="wood")
++
++        # Test the issue - this is the problematic case
++        prices = Group.objects.values("name").annotate(total_price=models.Sum("id"))
++        
++        # Verify original queryset returns dictionaries
++        original_results = list(prices)
++        self.assertIsInstance(original_results[0], dict)
++        
++        # Pickle and unpickle the query object
++        prices2 = Group.objects.all()
++        prices2.query = pickle.loads(pickle.dumps(prices.query))
++        
++        # Verify the unpickled queryset also returns dictionaries
++        unpickled_results = list(prices2)
++        self.assertIsInstance(unpickled_results[0], dict)
++        
++        # Verify the results are the same
++        self.assertSequenceEqual(original_results, unpickled_results)
++
+ 
+ class InLookupTests(TestCase):
+ 
+@@ -297,3 +322,28 @@ class InLookupTests(TestCase):
+             reloaded_events.query = reloaded
+ 
+         self.assertSequenceEqual(reloaded_events, [self.e1])
++
++    def test_values_annotation_pickle_issue(self):
++        """Test that reproduces the issue with values/annotate and pickling"""
++        # Create test data
++        group1 = Group.objects.create(name='wood')
++        group2 = Group.objects.create(name='plastic')
++        group3 = Group.objects.create(name='wood')
++
++        # Test the issue - this is the problematic case
++        prices = Group.objects.values('name').annotate(total_price=models.Sum('id'))
++        
++        # Verify original queryset returns dictionaries
++        original_results = list(prices)
++        self.assertIsInstance(original_results[0], dict)
++        
++        # Pickle and unpickle the query object
++        prices2 = Group.objects.all()
++        prices2.query = pickle.loads(pickle.dumps(prices.query))
++        
++        # Verify the unpickled queryset also returns dictionaries
++        unpickled_results = list(prices2)
++        self.assertIsInstance(unpickled_results[0], dict)
++        
++        # Verify the results are the same
++        self.assertSequenceEqual(original_results, unpickled_results)

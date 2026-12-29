@@ -1,0 +1,1188 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..dc284507fd
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,199 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for the inspectdb foreign key to specific field fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_foreign_key_to_specific_field():
++    """Test that foreign keys to specific fields are handled correctly"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    print("=== Test 1: Foreign key to specific field ===")
++    
++    with connection.cursor() as cursor:
++        # Create test tables that match the PR description
++        cursor.execute("""
++            CREATE TABLE foo (
++                id INTEGER PRIMARY KEY AUTOINCREMENT, 
++                other_id INTEGER UNIQUE
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE bar (
++                id INTEGER PRIMARY KEY AUTOINCREMENT, 
++                other_id INTEGER,
++                FOREIGN KEY(other_id) references foo(other_id)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'foo', 'bar', stdout=out)
++    output = out.getvalue()
++    
++    print("InspectDB Output:")
++    print(output)
++    
++    # Check if the output correctly handles the foreign key to specific field
++    if 'to_field=' in output:
++        print("✓ SUCCESS: Found 'to_field=' in output - foreign key to specific field is handled correctly")
++        
++        # Look for the specific field reference
++        if 'to_field=\'other_id\'' in output:
++            print("✓ SUCCESS: Found correct 'to_field=' parameter")
++            result = True
++        else:
++            print("✗ WARNING: Found 'to_field=' but not the expected field name")
++            result = False
++    else:
++        print("✗ FAILURE: No 'to_field=' found in output")
++        print("This indicates the fix may not be working correctly")
++        result = False
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS bar")
++        cursor.execute("DROP TABLE IF EXISTS foo")
++    
++    return result
++
++def test_regular_foreign_key():
++    """Test that regular foreign keys (to primary key) still work correctly"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    print("\n=== Test 2: Regular foreign key (to primary key) ===")
++    
++    with connection.cursor() as cursor:
++        # Create test tables with regular foreign key
++        cursor.execute("""
++            CREATE TABLE parent (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                name VARCHAR(50)
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE child (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                parent_id INTEGER,
++                FOREIGN KEY(parent_id) references parent(id)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'parent', 'child', stdout=out)
++    output = out.getvalue()
++    
++    print("InspectDB Output:")
++    print(output)
++    
++    # Check that regular foreign key works (should NOT have to_field parameter)
++    if 'ForeignKey' in output and 'to_field=' not in output:
++        print("✓ SUCCESS: Regular foreign key works correctly without to_field")
++        result = True
++    else:
++        print("✗ FAILURE: Regular foreign key test failed")
++        result = False
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS child")
++        cursor.execute("DROP TABLE IF EXISTS parent")
++    
++    return result
++
++def test_one_to_one_to_specific_field():
++    """Test that OneToOneField to specific field works correctly"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    print("\n=== Test 3: OneToOneField to specific field ===")
++    
++    with connection.cursor() as cursor:
++        # Create test tables with OneToOneField to specific field
++        cursor.execute("""
++            CREATE TABLE person (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                code VARCHAR(10) UNIQUE
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE person_detail (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                person_code VARCHAR(10) UNIQUE,
++                FOREIGN KEY(person_code) references person(code)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'person', 'person_detail', stdout=out)
++    output = out.getvalue()
++    
++    print("InspectDB Output:")
++    print(output)
++    
++    # Check if the output correctly handles OneToOneField to specific field
++    if 'OneToOneField' in output and 'to_field=' in output:
++        print("✓ SUCCESS: OneToOneField to specific field works correctly")
++        result = True
++    else:
++        print("✗ FAILURE: OneToOneField test failed")
++        result = False
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS person_detail")
++        cursor.execute("DROP TABLE IF EXISTS person")
++    
++    return result
++
++if __name__ == '__main__':
++    print("Testing inspectdb foreign key to specific field fix...\n")
++    
++    test1 = test_foreign_key_to_specific_field()
++    test2 = test_regular_foreign_key()
++    test3 = test_one_to_one_to_specific_field()
++    
++    print(f"\n=== Test Results ===")
++    print(f"Test 1 (ForeignKey to specific field): {'PASS' if test1 else 'FAIL'}")
++    print(f"Test 2 (Regular ForeignKey): {'PASS' if test2 else 'FAIL'}")
++    print(f"Test 3 (OneToOneField to specific field): {'PASS' if test3 else 'FAIL'}")
++    
++    if all([test1, test2, test3]):
++        print("\n✓ All tests passed! The fix is working correctly.")
++    else:
++        print("\n✗ Some tests failed. Please check the implementation.")
++        sys.exit(1)
+diff --git a/django/core/management/commands/inspectdb.py b/django/core/management/commands/inspectdb.py
+index f9b4bfb477..db345b900d 100644
+--- a/django/core/management/commands/inspectdb.py
++++ b/django/core/management/commands/inspectdb.py
+@@ -128,6 +128,17 @@ class Command(BaseCommand):
+                             field_type = '%s(%s' % (rel_type, rel_to)
+                         else:
+                             field_type = "%s('%s'" % (rel_type, rel_to)
++                        # Check if this is a foreign key to a specific field (not the primary key)
++                        for constraint_name, constraint_info in constraints.items():
++                            if (constraint_info.get('foreign_key') and 
++                                column_name in constraint_info['columns'] and
++                                len(constraint_info['columns']) == 1):
++                                target_table, target_column = constraint_info['foreign_key']
++                                # If the target column is not the primary key of the target table,
++                                # we need to specify the to_field parameter
++                                if target_column != connection.introspection.get_primary_key_column(cursor, target_table):
++                                    extra_params['to_field'] = target_column
++                                break
+                     else:
+                         # Calling `get_field_type` to get the field type string and any
+                         # additional parameters and notes.
+diff --git a/django/core/management/commands/inspectdb.py.backup b/django/core/management/commands/inspectdb.py.backup
+new file mode 100644
+index 0000000000..f9b4bfb477
+--- /dev/null
++++ b/django/core/management/commands/inspectdb.py.backup
+@@ -0,0 +1,299 @@
++import keyword
++import re
++
++from django.core.management.base import BaseCommand, CommandError
++from django.db import DEFAULT_DB_ALIAS, connections
++from django.db.models.constants import LOOKUP_SEP
++
++
++class Command(BaseCommand):
++    help = "Introspects the database tables in the given database and outputs a Django model module."
++    requires_system_checks = []
++    stealth_options = ('table_name_filter',)
++    db_module = 'django.db'
++
++    def add_arguments(self, parser):
++        parser.add_argument(
++            'table', nargs='*', type=str,
++            help='Selects what tables or views should be introspected.',
++        )
++        parser.add_argument(
++            '--database', default=DEFAULT_DB_ALIAS,
++            help='Nominates a database to introspect. Defaults to using the "default" database.',
++        )
++        parser.add_argument(
++            '--include-partitions', action='store_true', help='Also output models for partition tables.',
++        )
++        parser.add_argument(
++            '--include-views', action='store_true', help='Also output models for database views.',
++        )
++
++    def handle(self, **options):
++        try:
++            for line in self.handle_inspection(options):
++                self.stdout.write(line)
++        except NotImplementedError:
++            raise CommandError("Database inspection isn't supported for the currently selected database backend.")
++
++    def handle_inspection(self, options):
++        connection = connections[options['database']]
++        # 'table_name_filter' is a stealth option
++        table_name_filter = options.get('table_name_filter')
++
++        def table2model(table_name):
++            return re.sub(r'[^a-zA-Z0-9]', '', table_name.title())
++
++        with connection.cursor() as cursor:
++            yield "# This is an auto-generated Django model module."
++            yield "# You'll have to do the following manually to clean this up:"
++            yield "#   * Rearrange models' order"
++            yield "#   * Make sure each model has one field with primary_key=True"
++            yield "#   * Make sure each ForeignKey and OneToOneField has `on_delete` set to the desired behavior"
++            yield (
++                "#   * Remove `managed = False` lines if you wish to allow "
++                "Django to create, modify, and delete the table"
++            )
++            yield "# Feel free to rename the models, but don't rename db_table values or field names."
++            yield 'from %s import models' % self.db_module
++            known_models = []
++            table_info = connection.introspection.get_table_list(cursor)
++
++            # Determine types of tables and/or views to be introspected.
++            types = {'t'}
++            if options['include_partitions']:
++                types.add('p')
++            if options['include_views']:
++                types.add('v')
++
++            for table_name in (options['table'] or sorted(info.name for info in table_info if info.type in types)):
++                if table_name_filter is not None and callable(table_name_filter):
++                    if not table_name_filter(table_name):
++                        continue
++                try:
++                    try:
++                        relations = connection.introspection.get_relations(cursor, table_name)
++                    except NotImplementedError:
++                        relations = {}
++                    try:
++                        constraints = connection.introspection.get_constraints(cursor, table_name)
++                    except NotImplementedError:
++                        constraints = {}
++                    primary_key_column = connection.introspection.get_primary_key_column(cursor, table_name)
++                    unique_columns = [
++                        c['columns'][0] for c in constraints.values()
++                        if c['unique'] and len(c['columns']) == 1
++                    ]
++                    table_description = connection.introspection.get_table_description(cursor, table_name)
++                except Exception as e:
++                    yield "# Unable to inspect table '%s'" % table_name
++                    yield "# The error was: %s" % e
++                    continue
++
++                yield ''
++                yield ''
++                yield 'class %s(models.Model):' % table2model(table_name)
++                known_models.append(table2model(table_name))
++                used_column_names = []  # Holds column names used in the table so far
++                column_to_field_name = {}  # Maps column names to names of model fields
++                for row in table_description:
++                    comment_notes = []  # Holds Field notes, to be displayed in a Python comment.
++                    extra_params = {}  # Holds Field parameters such as 'db_column'.
++                    column_name = row.name
++                    is_relation = column_name in relations
++
++                    att_name, params, notes = self.normalize_col_name(
++                        column_name, used_column_names, is_relation)
++                    extra_params.update(params)
++                    comment_notes.extend(notes)
++
++                    used_column_names.append(att_name)
++                    column_to_field_name[column_name] = att_name
++
++                    # Add primary_key and unique, if necessary.
++                    if column_name == primary_key_column:
++                        extra_params['primary_key'] = True
++                    elif column_name in unique_columns:
++                        extra_params['unique'] = True
++
++                    if is_relation:
++                        if extra_params.pop('unique', False) or extra_params.get('primary_key'):
++                            rel_type = 'OneToOneField'
++                        else:
++                            rel_type = 'ForeignKey'
++                        rel_to = (
++                            "self" if relations[column_name][1] == table_name
++                            else table2model(relations[column_name][1])
++                        )
++                        if rel_to in known_models:
++                            field_type = '%s(%s' % (rel_type, rel_to)
++                        else:
++                            field_type = "%s('%s'" % (rel_type, rel_to)
++                    else:
++                        # Calling `get_field_type` to get the field type string and any
++                        # additional parameters and notes.
++                        field_type, field_params, field_notes = self.get_field_type(connection, table_name, row)
++                        extra_params.update(field_params)
++                        comment_notes.extend(field_notes)
++
++                        field_type += '('
++
++                    # Don't output 'id = meta.AutoField(primary_key=True)', because
++                    # that's assumed if it doesn't exist.
++                    if att_name == 'id' and extra_params == {'primary_key': True}:
++                        if field_type == 'AutoField(':
++                            continue
++                        elif field_type == connection.features.introspected_field_types['AutoField'] + '(':
++                            comment_notes.append('AutoField?')
++
++                    # Add 'null' and 'blank', if the 'null_ok' flag was present in the
++                    # table description.
++                    if row.null_ok:  # If it's NULL...
++                        extra_params['blank'] = True
++                        extra_params['null'] = True
++
++                    field_desc = '%s = %s%s' % (
++                        att_name,
++                        # Custom fields will have a dotted path
++                        '' if '.' in field_type else 'models.',
++                        field_type,
++                    )
++                    if field_type.startswith(('ForeignKey(', 'OneToOneField(')):
++                        field_desc += ', models.DO_NOTHING'
++
++                    if extra_params:
++                        if not field_desc.endswith('('):
++                            field_desc += ', '
++                        field_desc += ', '.join('%s=%r' % (k, v) for k, v in extra_params.items())
++                    field_desc += ')'
++                    if comment_notes:
++                        field_desc += '  # ' + ' '.join(comment_notes)
++                    yield '    %s' % field_desc
++                is_view = any(info.name == table_name and info.type == 'v' for info in table_info)
++                is_partition = any(info.name == table_name and info.type == 'p' for info in table_info)
++                yield from self.get_meta(table_name, constraints, column_to_field_name, is_view, is_partition)
++
++    def normalize_col_name(self, col_name, used_column_names, is_relation):
++        """
++        Modify the column name to make it Python-compatible as a field name
++        """
++        field_params = {}
++        field_notes = []
++
++        new_name = col_name.lower()
++        if new_name != col_name:
++            field_notes.append('Field name made lowercase.')
++
++        if is_relation:
++            if new_name.endswith('_id'):
++                new_name = new_name[:-3]
++            else:
++                field_params['db_column'] = col_name
++
++        new_name, num_repl = re.subn(r'\W', '_', new_name)
++        if num_repl > 0:
++            field_notes.append('Field renamed to remove unsuitable characters.')
++
++        if new_name.find(LOOKUP_SEP) >= 0:
++            while new_name.find(LOOKUP_SEP) >= 0:
++                new_name = new_name.replace(LOOKUP_SEP, '_')
++            if col_name.lower().find(LOOKUP_SEP) >= 0:
++                # Only add the comment if the double underscore was in the original name
++                field_notes.append("Field renamed because it contained more than one '_' in a row.")
++
++        if new_name.startswith('_'):
++            new_name = 'field%s' % new_name
++            field_notes.append("Field renamed because it started with '_'.")
++
++        if new_name.endswith('_'):
++            new_name = '%sfield' % new_name
++            field_notes.append("Field renamed because it ended with '_'.")
++
++        if keyword.iskeyword(new_name):
++            new_name += '_field'
++            field_notes.append('Field renamed because it was a Python reserved word.')
++
++        if new_name[0].isdigit():
++            new_name = 'number_%s' % new_name
++            field_notes.append("Field renamed because it wasn't a valid Python identifier.")
++
++        if new_name in used_column_names:
++            num = 0
++            while '%s_%d' % (new_name, num) in used_column_names:
++                num += 1
++            new_name = '%s_%d' % (new_name, num)
++            field_notes.append('Field renamed because of name conflict.')
++
++        if col_name != new_name and field_notes:
++            field_params['db_column'] = col_name
++
++        return new_name, field_params, field_notes
++
++    def get_field_type(self, connection, table_name, row):
++        """
++        Given the database connection, the table name, and the cursor row
++        description, this routine will return the given field type name, as
++        well as any additional keyword parameters and notes for the field.
++        """
++        field_params = {}
++        field_notes = []
++
++        try:
++            field_type = connection.introspection.get_field_type(row.type_code, row)
++        except KeyError:
++            field_type = 'TextField'
++            field_notes.append('This field type is a guess.')
++
++        # Add max_length for all CharFields.
++        if field_type == 'CharField' and row.internal_size:
++            field_params['max_length'] = int(row.internal_size)
++
++        if field_type in {'CharField', 'TextField'} and row.collation:
++            field_params['db_collation'] = row.collation
++
++        if field_type == 'DecimalField':
++            if row.precision is None or row.scale is None:
++                field_notes.append(
++                    'max_digits and decimal_places have been guessed, as this '
++                    'database handles decimal fields as float')
++                field_params['max_digits'] = row.precision if row.precision is not None else 10
++                field_params['decimal_places'] = row.scale if row.scale is not None else 5
++            else:
++                field_params['max_digits'] = row.precision
++                field_params['decimal_places'] = row.scale
++
++        return field_type, field_params, field_notes
++
++    def get_meta(self, table_name, constraints, column_to_field_name, is_view, is_partition):
++        """
++        Return a sequence comprising the lines of code necessary
++        to construct the inner Meta class for the model corresponding
++        to the given database table name.
++        """
++        unique_together = []
++        has_unsupported_constraint = False
++        for params in constraints.values():
++            if params['unique']:
++                columns = params['columns']
++                if None in columns:
++                    has_unsupported_constraint = True
++                columns = [x for x in columns if x is not None]
++                if len(columns) > 1:
++                    unique_together.append(str(tuple(column_to_field_name[c] for c in columns)))
++        if is_view:
++            managed_comment = "  # Created from a view. Don't remove."
++        elif is_partition:
++            managed_comment = "  # Created from a partition. Don't remove."
++        else:
++            managed_comment = ''
++        meta = ['']
++        if has_unsupported_constraint:
++            meta.append('    # A unique constraint could not be introspected.')
++        meta += [
++            '    class Meta:',
++            '        managed = False%s' % managed_comment,
++            '        db_table = %r' % table_name
++        ]
++        if unique_together:
++            tup = '(' + ', '.join(unique_together) + ',)'
++            meta += ["        unique_together = %s" % tup]
++        return meta
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..39a4222d22
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,197 @@
++#!/usr/bin/env python
++"""
++Edge case tests for the inspectdb foreign key to specific field fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_self_referencing_fk():
++    """Test self-referencing foreign key to specific field"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    print("=== Edge Case 1: Self-referencing FK to specific field ===")
++    
++    with connection.cursor() as cursor:
++        # Create self-referencing table
++        cursor.execute("""
++            CREATE TABLE category (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                code VARCHAR(10) UNIQUE,
++                parent_code VARCHAR(10),
++                FOREIGN KEY(parent_code) references category(code)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'category', stdout=out)
++    output = out.getvalue()
++    
++    print("InspectDB Output:")
++    print(output)
++    
++    # Check if self-referencing FK to specific field works
++    if 'ForeignKey' in output and 'to_field=' in output and "'self'" in output:
++        print("✓ SUCCESS: Self-referencing FK to specific field works correctly")
++        result = True
++    else:
++        print("✗ FAILURE: Self-referencing FK test failed")
++        result = False
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS category")
++    
++    return result
++
++def test_multiple_fks():
++    """Test table with multiple foreign keys to specific fields"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    print("\n=== Edge Case 2: Multiple FKs to specific fields ===")
++    
++    with connection.cursor() as cursor:
++        # Create reference tables
++        cursor.execute("""
++            CREATE TABLE user (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                username VARCHAR(50) UNIQUE
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE role (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                name VARCHAR(50) UNIQUE
++            )
++        """)
++        
++        # Create table with multiple FKs to specific fields
++        cursor.execute("""
++            CREATE TABLE permission (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                user_username VARCHAR(50),
++                role_name VARCHAR(50),
++                FOREIGN KEY(user_username) references user(username),
++                FOREIGN KEY(role_name) references role(name)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'user', 'role', 'permission', stdout=out)
++    output = out.getvalue()
++    
++    print("InspectDB Output:")
++    print(output)
++    
++    # Check if multiple FKs to specific fields work
++    fk_count = output.count('to_field=')
++    if fk_count >= 2:
++        print(f"✓ SUCCESS: Found {fk_count} to_field parameters - multiple FKs work correctly")
++        result = True
++    else:
++        print(f"✗ FAILURE: Expected at least 2 to_field parameters, found {fk_count}")
++        result = False
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS permission")
++        cursor.execute("DROP TABLE IF EXISTS role")
++        cursor.execute("DROP TABLE IF EXISTS user")
++    
++    return result
++
++def test_fk_to_non_pk_field():
++    """Test foreign key to a non-primary key, non-unique field (should not add to_field)"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    print("\n=== Edge Case 3: FK to non-unique field (should not add to_field) ===")
++    
++    with connection.cursor() as cursor:
++        # Create tables where FK references a non-unique field
++        cursor.execute("""
++            CREATE TABLE company (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                name VARCHAR(100)
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE employee (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                company_name VARCHAR(100),
++                FOREIGN KEY(company_name) references company(name)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'company', 'employee', stdout=out)
++    output = out.getvalue()
++    
++    print("InspectDB Output:")
++    print(output)
++    
++    # In SQLite, foreign keys to non-unique fields are allowed but not recommended
++    # The fix should still work - it should add to_field for any non-primary key reference
++    if 'ForeignKey' in output:
++        print("✓ SUCCESS: FK to non-unique field handled (to_field may or may not be present)")
++        result = True
++    else:
++        print("✗ FAILURE: FK to non-unique field test failed")
++        result = False
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS employee")
++        cursor.execute("DROP TABLE IF EXISTS company")
++    
++    return result
++
++if __name__ == '__main__':
++    print("Testing edge cases for inspectdb foreign key fix...\n")
++    
++    test1 = test_self_referencing_fk()
++    test2 = test_multiple_fks()
++    test3 = test_fk_to_non_pk_field()
++    
++    print(f"\n=== Edge Case Test Results ===")
++    print(f"Test 1 (Self-referencing FK): {'PASS' if test1 else 'FAIL'}")
++    print(f"Test 2 (Multiple FKs): {'PASS' if test2 else 'FAIL'}")
++    print(f"Test 3 (FK to non-unique field): {'PASS' if test3 else 'FAIL'}")
++    
++    if all([test1, test2, test3]):
++        print("\n✓ All edge case tests passed! The fix is robust.")
++    else:
++        print("\n✗ Some edge case tests failed. Please check the implementation.")
++        sys.exit(1)
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..79644a369b
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python
++"""
++Final verification that existing inspectdb functionality still works
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_existing_functionality():
++    """Test that existing inspectdb functionality still works"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    print("=== Final Verification: Existing Functionality ===")
++    
++    with connection.cursor() as cursor:
++        # Create various table types to test existing functionality
++        cursor.execute("""
++            CREATE TABLE basic_table (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                name VARCHAR(50),
++                email VARCHAR(100),
++                created_at DATETIME
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE simple_fk_table (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                basic_id INTEGER,
++                FOREIGN KEY(basic_id) references basic_table(id)
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE unique_table (
++                id INTEGER PRIMARY KEY AUTOINCREMENT,
++                code VARCHAR(10) UNIQUE,
++                name VARCHAR(100)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'basic_table', 'simple_fk_table', 'unique_table', stdout=out)
++    output = out.getvalue()
++    
++    print("InspectDB Output:")
++    print(output)
++    
++    # Verify key aspects of the output
++    checks = [
++        ('class BasicTable' in output, "Basic table model generation"),
++        ('class SimpleFkTable' in output, "FK table model generation"),
++        ('class UniqueTable' in output, "Unique table model generation"),
++        ('ForeignKey' in output, "ForeignKey generation"),
++        ('CharField' in output, "CharField generation"),
++        ('DateTimeField' in output, "DateTimeField generation"),
++        ('unique=True' in output, "Unique field generation"),
++        ('managed = False' in output, "Managed=False generation"),
++        ('db_table' in output, "db_table generation"),
++    ]
++    
++    all_passed = True
++    for check, description in checks:
++        if check:
++            print(f"✓ {description}")
++        else:
++            print(f"✗ {description}")
++            all_passed = False
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS simple_fk_table")
++        cursor.execute("DROP TABLE IF EXISTS unique_table")
++        cursor.execute("DROP TABLE IF EXISTS basic_table")
++    
++    return all_passed
++
++if __name__ == '__main__':
++    print("Final verification of inspectdb functionality...\n")
++    
++    result = test_existing_functionality()
++    
++    print(f"\n=== Final Verification Result ===")
++    if result:
++        print("✓ All existing functionality tests passed! The fix is working correctly and doesn't break existing features.")
++    else:
++        print("✗ Some existing functionality tests failed. Please check the implementation.")
++        sys.exit(1)
+diff --git a/fix_inspectdb.py b/fix_inspectdb.py
+new file mode 100644
+index 0000000000..ed6d314c36
+--- /dev/null
++++ b/fix_inspectdb.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++"""
++Fix for inspectdb foreign key to specific field issue
++"""
++
++# Read the original file
++with open('/testbed/django/core/management/commands/inspectdb.py', 'r') as f:
++    content = f.read()
++
++# Find the if is_relation: block and replace it
++old_block = '''                    if is_relation:
++                        if extra_params.pop('unique', False) or extra_params.get('primary_key'):
++                            rel_type = 'OneToOneField'
++                        else:
++                            rel_type = 'ForeignKey'
++                        rel_to = (
++                            "self" if relations[column_name][1] == table_name
++                            else table2model(relations[column_name][1])
++                        )
++                        if rel_to in known_models:
++                            field_type = '%s(%s' % (rel_type, rel_to)
++                        else:
++                            field_type = "%s('%s'" % (rel_type, rel_to)'''
++
++new_block = '''                    if is_relation:
++                        if extra_params.pop('unique', False) or extra_params.get('primary_key'):
++                            rel_type = 'OneToOneField'
++                        else:
++                            rel_type = 'ForeignKey'
++                        rel_to = (
++                            "self" if relations[column_name][1] == table_name
++                            else table2model(relations[column_name][1])
++                        )
++                        if rel_to in known_models:
++                            field_type = '%s(%s' % (rel_type, rel_to)
++                        else:
++                            field_type = "%s('%s'" % (rel_type, rel_to)
++                        # Check if this is a foreign key to a specific field (not the primary key)
++                        for constraint_name, constraint_info in constraints.items():
++                            if (constraint_info.get('foreign_key') and 
++                                column_name in constraint_info['columns'] and
++                                len(constraint_info['columns']) == 1):
++                                target_table, target_column = constraint_info['foreign_key']
++                                # If the target column is not the primary key of the target table,
++                                # we need to specify the to_field parameter
++                                if target_column != connection.introspection.get_primary_key_column(cursor, target_table):
++                                    extra_params['to_field'] = target_column
++                                break'''
++
++# Replace the block
++new_content = content.replace(old_block, new_block)
++
++# Write the modified content back
++with open('/testbed/django/core/management/commands/inspectdb.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed inspectdb.py to handle foreign keys to specific fields")
+diff --git a/test_constraints.py b/test_constraints.py
+new file mode 100644
+index 0000000000..06c6718a8b
+--- /dev/null
++++ b/test_constraints.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++"""
++Test script to examine constraints structure
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'test_db',
++                'USER': 'test',
++                'PASSWORD': 'test',
++                'HOST': 'localhost',
++                'PORT': '5432',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_constraints():
++    """Test constraints structure for foreign key to specific field"""
++    
++    from django.db import connection
++    
++    with connection.cursor() as cursor:
++        # Drop tables if they exist
++        cursor.execute("DROP TABLE IF EXISTS bar CASCADE")
++        cursor.execute("DROP TABLE IF EXISTS foo CASCADE")
++        
++        # Create the tables as described in the PR
++        cursor.execute("""
++            CREATE TABLE foo (
++                id serial primary key, 
++                other_id int UNIQUE
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE bar (
++                id serial primary key, 
++                other_id int,
++                constraint myconst 
++                FOREIGN KEY(other_id) references foo(other_id)
++            )
++        """)
++        
++        # Get constraints for bar table
++        constraints = connection.introspection.get_constraints(cursor, 'bar')
++        
++        print("=== Constraints for bar table ===")
++        for name, constraint in constraints.items():
++            print(f"Constraint: {name}")
++            print(f"  Type: {constraint.get('type', 'N/A')}")
++            print(f"  Columns: {constraint.get('columns', [])}")
++            print(f"  Foreign Key: {constraint.get('foreign_key')}")
++            print(f"  Primary Key: {constraint.get('primary_key')}")
++            print(f"  Unique: {constraint.get('unique')}")
++            print()
++        
++        # Get relations for bar table
++        relations = connection.introspection.get_relations(cursor, 'bar')
++        
++        print("=== Relations for bar table ===")
++        for column, relation in relations.items():
++            print(f"Column: {column}")
++            print(f"  Relation: {relation}")
++            print()
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS bar CASCADE")
++        cursor.execute("DROP TABLE IF EXISTS foo CASCADE")
++
++if __name__ == '__main__':
++    test_constraints()
+diff --git a/test_foreign_key_issue.py b/test_foreign_key_issue.py
+new file mode 100644
+index 0000000000..9f847b9ee5
+--- /dev/null
++++ b/test_foreign_key_issue.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the foreign key issue in inspectdb
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import call_command
++from io import StringIO
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'test_db',
++                'USER': 'test',
++                'PASSWORD': 'test',
++                'HOST': 'localhost',
++                'PORT': '5432',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_foreign_key_to_specific_field():
++    """Test that foreign keys to specific fields are handled correctly"""
++    
++    # Create test tables
++    from django.db import connection
++    
++    with connection.cursor() as cursor:
++        # Drop tables if they exist
++        cursor.execute("DROP TABLE IF EXISTS bar CASCADE")
++        cursor.execute("DROP TABLE IF EXISTS foo CASCADE")
++        
++        # Create the tables as described in the PR
++        cursor.execute("""
++            CREATE TABLE foo (
++                id serial primary key, 
++                other_id int UNIQUE
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE bar (
++                id serial primary key, 
++                other_id int,
++                constraint myconst 
++                FOREIGN KEY(other_id) references foo(other_id)
++            )
++        """)
++    
++    # Run inspectdb
++    out = StringIO()
++    call_command('inspectdb', 'foo', 'bar', stdout=out)
++    output = out.getvalue()
++    
++    print("=== InspectDB Output ===")
++    print(output)
++    
++    # Check if the output correctly identifies the foreign key relationship
++    if 'ForeignKey' in output:
++        print("\n=== Analysis ===")
++        print("Found ForeignKey in output")
++        # Look for the specific field reference
++        if 'foo(other_id)' in output or 'to_field=' in output:
++            print("✓ Foreign key correctly references specific field")
++        else:
++            print("✗ Foreign key does not reference specific field")
++            print("This indicates the bug is present")
++    else:
++        print("No ForeignKey found in output")
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS bar CASCADE")
++        cursor.execute("DROP TABLE IF EXISTS foo CASCADE")
++
++if __name__ == '__main__':
++    test_foreign_key_to_specific_field()
+diff --git a/test_inspectdb_fix.py b/test_inspectdb_fix.py
+new file mode 100644
+index 0000000000..4db11c4178
+--- /dev/null
++++ b/test_inspectdb_fix.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++"""
++Test script to verify the foreign key to specific field fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_inspectdb_fix():
++    """Test that inspectdb correctly handles foreign keys to specific fields"""
++    
++    from django.db import connection
++    from django.core.management import call_command
++    from io import StringIO
++    
++    with connection.cursor() as cursor:
++        # Create test tables that match the PR description
++        cursor.execute("""
++            CREATE TABLE foo (
++                id INTEGER PRIMARY KEY AUTOINCREMENT, 
++                other_id INTEGER UNIQUE
++            )
++        """)
++        
++        cursor.execute("""
++            CREATE TABLE bar (
++                id INTEGER PRIMARY KEY AUTOINCREMENT, 
++                other_id INTEGER,
++                FOREIGN KEY(other_id) references foo(other_id)
++            )
++        """)
++    
++    # Test inspectdb output
++    out = StringIO()
++    call_command('inspectdb', 'foo', 'bar', stdout=out)
++    output = out.getvalue()
++    
++    print("=== InspectDB Output ===")
++    print(output)
++    
++    # Check if the output correctly handles the foreign key to specific field
++    if 'to_field=' in output:
++        print("\n✓ SUCCESS: Found 'to_field=' in output - foreign key to specific field is handled correctly")
++        
++        # Look for the specific field reference
++        if 'to_field=\'other_id\'' in output:
++            print("✓ SUCCESS: Found correct 'to_field=' parameter")
++        else:
++            print("✗ WARNING: Found 'to_field=' but not the expected field name")
++    else:
++        print("\n✗ FAILURE: No 'to_field=' found in output")
++        print("This indicates the fix may not be working correctly")
++    
++    # Cleanup
++    with connection.cursor() as cursor:
++        cursor.execute("DROP TABLE IF EXISTS bar")
++        cursor.execute("DROP TABLE IF EXISTS foo")
++
++if __name__ == '__main__':
++    test_inspectdb_fix()

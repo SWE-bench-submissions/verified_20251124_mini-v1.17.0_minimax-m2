@@ -1,0 +1,906 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 3a462f1c4c..55d273c228 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -232,9 +232,31 @@ class Collector:
+         """
+         Get a QuerySet of objects related to `objs` via the relation `related`.
+         """
+-        return related.related_model._base_manager.using(self.using).filter(
++        # Optimize by only fetching required fields to avoid issues with
++        # problematic fields (e.g., those containing invalid Unicode) that
++        # aren't needed for deletion operations.
++        qs = related.related_model._base_manager.using(self.using).filter(
+             **{"%s__in" % related.field.name: objs}
+         )
++        
++        # Always include the primary key
++        fields_to_fetch = ['pk']
++        
++        # Include foreign key fields that reference models in the deletion chain
++        # This ensures signal handlers that depend on foreign key access still work
++        for field in related.related_model._meta.get_fields():
++            if (hasattr(field, 'remote_field') and 
++                field.remote_field and 
++                hasattr(field.remote_field, 'model') and
++                field.remote_field.model in self.data):
++                # Only include the field if it's a ForeignKey (not ManyToOneRel)
++                if hasattr(field, 'attname'):
++                    fields_to_fetch.append(field.attname)
++        
++        # Use only() if we have specific fields to fetch, otherwise return the full queryset
++        if len(fields_to_fetch) > 1:
++            return qs.only(*fields_to_fetch)
++        return qs
+ 
+     def instances_with_model(self):
+         for model, instances in self.data.items():
+diff --git a/django/db/models/deletion.py.backup b/django/db/models/deletion.py.backup
+new file mode 100644
+index 0000000000..3a462f1c4c
+--- /dev/null
++++ b/django/db/models/deletion.py.backup
+@@ -0,0 +1,328 @@
++from collections import Counter
++from operator import attrgetter
++
++from django.db import IntegrityError, connections, transaction
++from django.db.models import signals, sql
++
++
++class ProtectedError(IntegrityError):
++    def __init__(self, msg, protected_objects):
++        self.protected_objects = protected_objects
++        super().__init__(msg, protected_objects)
++
++
++def CASCADE(collector, field, sub_objs, using):
++    collector.collect(sub_objs, source=field.remote_field.model,
++                      source_attr=field.name, nullable=field.null)
++    if field.null and not connections[using].features.can_defer_constraint_checks:
++        collector.add_field_update(field, None, sub_objs)
++
++
++def PROTECT(collector, field, sub_objs, using):
++    raise ProtectedError(
++        "Cannot delete some instances of model '%s' because they are "
++        "referenced through a protected foreign key: '%s.%s'" % (
++            field.remote_field.model.__name__, sub_objs[0].__class__.__name__, field.name
++        ),
++        sub_objs
++    )
++
++
++def SET(value):
++    if callable(value):
++        def set_on_delete(collector, field, sub_objs, using):
++            collector.add_field_update(field, value(), sub_objs)
++    else:
++        def set_on_delete(collector, field, sub_objs, using):
++            collector.add_field_update(field, value, sub_objs)
++    set_on_delete.deconstruct = lambda: ('django.db.models.SET', (value,), {})
++    return set_on_delete
++
++
++def SET_NULL(collector, field, sub_objs, using):
++    collector.add_field_update(field, None, sub_objs)
++
++
++def SET_DEFAULT(collector, field, sub_objs, using):
++    collector.add_field_update(field, field.get_default(), sub_objs)
++
++
++def DO_NOTHING(collector, field, sub_objs, using):
++    pass
++
++
++def get_candidate_relations_to_delete(opts):
++    # The candidate relations are the ones that come from N-1 and 1-1 relations.
++    # N-N  (i.e., many-to-many) relations aren't candidates for deletion.
++    return (
++        f for f in opts.get_fields(include_hidden=True)
++        if f.auto_created and not f.concrete and (f.one_to_one or f.one_to_many)
++    )
++
++
++class Collector:
++    def __init__(self, using):
++        self.using = using
++        # Initially, {model: {instances}}, later values become lists.
++        self.data = {}
++        self.field_updates = {}  # {model: {(field, value): {instances}}}
++        # fast_deletes is a list of queryset-likes that can be deleted without
++        # fetching the objects into memory.
++        self.fast_deletes = []
++
++        # Tracks deletion-order dependency for databases without transactions
++        # or ability to defer constraint checks. Only concrete model classes
++        # should be included, as the dependencies exist only between actual
++        # database tables; proxy models are represented here by their concrete
++        # parent.
++        self.dependencies = {}  # {model: {models}}
++
++    def add(self, objs, source=None, nullable=False, reverse_dependency=False):
++        """
++        Add 'objs' to the collection of objects to be deleted.  If the call is
++        the result of a cascade, 'source' should be the model that caused it,
++        and 'nullable' should be set to True if the relation can be null.
++
++        Return a list of all objects that were not already collected.
++        """
++        if not objs:
++            return []
++        new_objs = []
++        model = objs[0].__class__
++        instances = self.data.setdefault(model, set())
++        for obj in objs:
++            if obj not in instances:
++                new_objs.append(obj)
++        instances.update(new_objs)
++        # Nullable relationships can be ignored -- they are nulled out before
++        # deleting, and therefore do not affect the order in which objects have
++        # to be deleted.
++        if source is not None and not nullable:
++            if reverse_dependency:
++                source, model = model, source
++            self.dependencies.setdefault(
++                source._meta.concrete_model, set()).add(model._meta.concrete_model)
++        return new_objs
++
++    def add_field_update(self, field, value, objs):
++        """
++        Schedule a field update. 'objs' must be a homogeneous iterable
++        collection of model instances (e.g. a QuerySet).
++        """
++        if not objs:
++            return
++        model = objs[0].__class__
++        self.field_updates.setdefault(
++            model, {}).setdefault(
++            (field, value), set()).update(objs)
++
++    def can_fast_delete(self, objs, from_field=None):
++        """
++        Determine if the objects in the given queryset-like or single object
++        can be fast-deleted. This can be done if there are no cascades, no
++        parents and no signal listeners for the object class.
++
++        The 'from_field' tells where we are coming from - we need this to
++        determine if the objects are in fact to be deleted. Allow also
++        skipping parent -> child -> parent chain preventing fast delete of
++        the child.
++        """
++        if from_field and from_field.remote_field.on_delete is not CASCADE:
++            return False
++        if hasattr(objs, '_meta'):
++            model = type(objs)
++        elif hasattr(objs, 'model') and hasattr(objs, '_raw_delete'):
++            model = objs.model
++        else:
++            return False
++        if (signals.pre_delete.has_listeners(model) or
++                signals.post_delete.has_listeners(model) or
++                signals.m2m_changed.has_listeners(model)):
++            return False
++        # The use of from_field comes from the need to avoid cascade back to
++        # parent when parent delete is cascading to child.
++        opts = model._meta
++        return (
++            all(link == from_field for link in opts.concrete_model._meta.parents.values()) and
++            # Foreign keys pointing to this model.
++            all(
++                related.field.remote_field.on_delete is DO_NOTHING
++                for related in get_candidate_relations_to_delete(opts)
++            ) and (
++                # Something like generic foreign key.
++                not any(hasattr(field, 'bulk_related_objects') for field in opts.private_fields)
++            )
++        )
++
++    def get_del_batches(self, objs, field):
++        """
++        Return the objs in suitably sized batches for the used connection.
++        """
++        conn_batch_size = max(
++            connections[self.using].ops.bulk_batch_size([field.name], objs), 1)
++        if len(objs) > conn_batch_size:
++            return [objs[i:i + conn_batch_size]
++                    for i in range(0, len(objs), conn_batch_size)]
++        else:
++            return [objs]
++
++    def collect(self, objs, source=None, nullable=False, collect_related=True,
++                source_attr=None, reverse_dependency=False, keep_parents=False):
++        """
++        Add 'objs' to the collection of objects to be deleted as well as all
++        parent instances.  'objs' must be a homogeneous iterable collection of
++        model instances (e.g. a QuerySet).  If 'collect_related' is True,
++        related objects will be handled by their respective on_delete handler.
++
++        If the call is the result of a cascade, 'source' should be the model
++        that caused it and 'nullable' should be set to True, if the relation
++        can be null.
++
++        If 'reverse_dependency' is True, 'source' will be deleted before the
++        current model, rather than after. (Needed for cascading to parent
++        models, the one case in which the cascade follows the forwards
++        direction of an FK rather than the reverse direction.)
++
++        If 'keep_parents' is True, data of parent model's will be not deleted.
++        """
++        if self.can_fast_delete(objs):
++            self.fast_deletes.append(objs)
++            return
++        new_objs = self.add(objs, source, nullable,
++                            reverse_dependency=reverse_dependency)
++        if not new_objs:
++            return
++
++        model = new_objs[0].__class__
++
++        if not keep_parents:
++            # Recursively collect concrete model's parent models, but not their
++            # related objects. These will be found by meta.get_fields()
++            concrete_model = model._meta.concrete_model
++            for ptr in concrete_model._meta.parents.values():
++                if ptr:
++                    parent_objs = [getattr(obj, ptr.name) for obj in new_objs]
++                    self.collect(parent_objs, source=model,
++                                 source_attr=ptr.remote_field.related_name,
++                                 collect_related=False,
++                                 reverse_dependency=True)
++        if collect_related:
++            parents = model._meta.parents
++            for related in get_candidate_relations_to_delete(model._meta):
++                # Preserve parent reverse relationships if keep_parents=True.
++                if keep_parents and related.model in parents:
++                    continue
++                field = related.field
++                if field.remote_field.on_delete == DO_NOTHING:
++                    continue
++                batches = self.get_del_batches(new_objs, field)
++                for batch in batches:
++                    sub_objs = self.related_objects(related, batch)
++                    if self.can_fast_delete(sub_objs, from_field=field):
++                        self.fast_deletes.append(sub_objs)
++                    elif sub_objs:
++                        field.remote_field.on_delete(self, field, sub_objs, self.using)
++            for field in model._meta.private_fields:
++                if hasattr(field, 'bulk_related_objects'):
++                    # It's something like generic foreign key.
++                    sub_objs = field.bulk_related_objects(new_objs, self.using)
++                    self.collect(sub_objs, source=model, nullable=True)
++
++    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        return related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )
++
++    def instances_with_model(self):
++        for model, instances in self.data.items():
++            for obj in instances:
++                yield model, obj
++
++    def sort(self):
++        sorted_models = []
++        concrete_models = set()
++        models = list(self.data)
++        while len(sorted_models) < len(models):
++            found = False
++            for model in models:
++                if model in sorted_models:
++                    continue
++                dependencies = self.dependencies.get(model._meta.concrete_model)
++                if not (dependencies and dependencies.difference(concrete_models)):
++                    sorted_models.append(model)
++                    concrete_models.add(model._meta.concrete_model)
++                    found = True
++            if not found:
++                return
++        self.data = {model: self.data[model] for model in sorted_models}
++
++    def delete(self):
++        # sort instance collections
++        for model, instances in self.data.items():
++            self.data[model] = sorted(instances, key=attrgetter("pk"))
++
++        # if possible, bring the models in an order suitable for databases that
++        # don't support transactions or cannot defer constraint checks until the
++        # end of a transaction.
++        self.sort()
++        # number of objects deleted for each model label
++        deleted_counter = Counter()
++
++        # Optimize for the case with a single obj and no dependencies
++        if len(self.data) == 1 and len(instances) == 1:
++            instance = list(instances)[0]
++            if self.can_fast_delete(instance):
++                with transaction.mark_for_rollback_on_error():
++                    count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
++                setattr(instance, model._meta.pk.attname, None)
++                return count, {model._meta.label: count}
++
++        with transaction.atomic(using=self.using, savepoint=False):
++            # send pre_delete signals
++            for model, obj in self.instances_with_model():
++                if not model._meta.auto_created:
++                    signals.pre_delete.send(
++                        sender=model, instance=obj, using=self.using
++                    )
++
++            # fast deletes
++            for qs in self.fast_deletes:
++                count = qs._raw_delete(using=self.using)
++                deleted_counter[qs.model._meta.label] += count
++
++            # update fields
++            for model, instances_for_fieldvalues in self.field_updates.items():
++                for (field, value), instances in instances_for_fieldvalues.items():
++                    query = sql.UpdateQuery(model)
++                    query.update_batch([obj.pk for obj in instances],
++                                       {field.name: value}, self.using)
++
++            # reverse instance collections
++            for instances in self.data.values():
++                instances.reverse()
++
++            # delete instances
++            for model, instances in self.data.items():
++                query = sql.DeleteQuery(model)
++                pk_list = [obj.pk for obj in instances]
++                count = query.delete_batch(pk_list, self.using)
++                deleted_counter[model._meta.label] += count
++
++                if not model._meta.auto_created:
++                    for obj in instances:
++                        signals.post_delete.send(
++                            sender=model, instance=obj, using=self.using
++                        )
++
++        # update collected instances
++        for instances_for_fieldvalues in self.field_updates.values():
++            for (field, value), instances in instances_for_fieldvalues.items():
++                for obj in instances:
++                    setattr(obj, field.attname, value)
++        for model, instances in self.data.items():
++            for instance in instances:
++                setattr(instance, model._meta.pk.attname, None)
++        return sum(deleted_counter.values()), dict(deleted_counter)
+diff --git a/fix_deletion.py b/fix_deletion.py
+new file mode 100644
+index 0000000000..81bcb387ef
+--- /dev/null
++++ b/fix_deletion.py
+@@ -0,0 +1,49 @@
++import re
++
++# Read the original file
++with open('/testbed/django/db/models/deletion.py', 'r') as f:
++    content = f.read()
++
++# Find the related_objects method and replace it
++pattern = r'(    def related_objects\(self, related, objs\):\s*"""\s*Get a QuerySet of objects related to `objs` via the relation `related`\.\s*"""\s*return related\.related_model\._base_manager\.using\(self\.using\)\.filter\(\s*\*\*\{"%s__in" % related\.field\.name: objs\}\s*\))'
++
++replacement = r'\1.only("pk")'
++
++# Replace the method
++new_content = re.sub(pattern, replacement, content, flags=re.MULTILINE | re.DOTALL)
++
++# If the regex didn't work, let's do a simpler replacement
++if new_content == content:
++    # Find the line with "return related.related_model._base_manager.using(self.using).filter("
++    lines = content.split('\n')
++    new_lines = []
++    in_related_objects = False
++    indent_level = 0
++    
++    for i, line in enumerate(lines):
++        if 'def related_objects(self, related, objs):' in line:
++            in_related_objects = True
++            indent_level = len(line) - len(line.lstrip())
++            new_lines.append(line)
++        elif in_related_objects:
++            if line.strip() == '' or line.startswith(' ' * (indent_level + 4)):
++                new_lines.append(line)
++            elif line.startswith(' ' * indent_level) and not line.strip().startswith('return'):
++                # End of method
++                in_related_objects = False
++                new_lines.append(line)
++            elif 'return related.related_model._base_manager.using(self.using).filter(' in line:
++                # Replace this line to add .only("pk")
++                new_lines.append(line.rstrip() + '\n' + ' ' * (indent_level + 8) + '.only("pk")')
++            else:
++                new_lines.append(line)
++        else:
++            new_lines.append(line)
++    
++    new_content = '\n'.join(new_lines)
++
++# Write the modified content
++with open('/testbed/django/db/models/deletion.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/fix_deletion_v2.py b/fix_deletion_v2.py
+new file mode 100644
+index 0000000000..ec166c97cb
+--- /dev/null
++++ b/fix_deletion_v2.py
+@@ -0,0 +1,46 @@
++import re
++
++# Read the original file
++with open('/testbed/django/db/models/deletion.py', 'r') as f:
++    content = f.read()
++
++# Find the related_objects method and replace it with a more sophisticated optimization
++old_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        return related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )'''
++
++new_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        # Optimize by only fetching required fields: pk and any foreign keys
++        # that reference models in the deletion chain
++        qs = related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )
++        
++        # Get all fields that are foreign keys pointing to models being deleted
++        fields_to_fetch = ['pk']
++        for field in related.related_model._meta.get_fields():
++            if (hasattr(field, 'remote_field') and 
++                field.remote_field and 
++                hasattr(field.remote_field, 'model') and
++                field.remote_field.model in self.data):
++                fields_to_fetch.append(field.name)
++        
++        if len(fields_to_fetch) > 1:  # Only use only() if we have more than just pk
++            return qs.only(*fields_to_fetch)
++        return qs'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write the modified content
++with open('/testbed/django/db/models/deletion.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully with v2 fix")
+diff --git a/fix_deletion_v3.py b/fix_deletion_v3.py
+new file mode 100644
+index 0000000000..0724b59b69
+--- /dev/null
++++ b/fix_deletion_v3.py
+@@ -0,0 +1,35 @@
++import re
++
++# Read the original file
++with open('/testbed/django/db/models/deletion.py', 'r') as f:
++    content = f.read()
++
++# Find the related_objects method and replace it with a simple optimization
++old_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        return related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )'''
++
++new_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        # Optimize by only fetching the primary key field, since only the pk
++        # is needed for deletion operations. This prevents issues with problematic
++        # fields (e.g., those containing invalid Unicode) that aren't needed for
++        # the delete operation itself.
++        return related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        ).only('pk')'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write the modified content
++with open('/testbed/django/db/models/deletion.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully with v3 fix")
+diff --git a/fix_deletion_v4.py b/fix_deletion_v4.py
+new file mode 100644
+index 0000000000..98189ce9d8
+--- /dev/null
++++ b/fix_deletion_v4.py
+@@ -0,0 +1,53 @@
++import re
++
++# Read the original file
++with open('/testbed/django/db/models/deletion.py', 'r') as f:
++    content = f.read()
++
++# Find the related_objects method and replace it with a more sophisticated optimization
++old_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        return related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )'''
++
++new_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        # Optimize by only fetching required fields to avoid issues with
++        # problematic fields (e.g., those containing invalid Unicode) that
++        # aren't needed for deletion operations.
++        qs = related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )
++        
++        # Always include the primary key
++        fields_to_fetch = ['pk']
++        
++        # Include foreign key fields that reference models in the deletion chain
++        # This ensures signal handlers that depend on foreign key access still work
++        for field in related.related_model._meta.get_fields():
++            if (hasattr(field, 'remote_field') and 
++                field.remote_field and 
++                hasattr(field.remote_field, 'model') and
++                field.remote_field.model in self.data):
++                # Only include the field if it's a ForeignKey (not ManyToOneRel)
++                if hasattr(field, 'attname'):
++                    fields_to_fetch.append(field.attname)
++        
++        # Use only() if we have specific fields to fetch, otherwise return the full queryset
++        if len(fields_to_fetch) > 1:
++            return qs.only(*fields_to_fetch)
++        return qs'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write the modified content
++with open('/testbed/django/db/models/deletion.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully with v4 fix")
+diff --git a/fix_deletion_v5.py b/fix_deletion_v5.py
+new file mode 100644
+index 0000000000..0d3a22af7e
+--- /dev/null
++++ b/fix_deletion_v5.py
+@@ -0,0 +1,53 @@
++import re
++
++# Read the original file
++with open('/testbed/django/db/models/deletion.py', 'r') as f:
++    content = f.read()
++
++# Find the related_objects method and replace it with a more sophisticated optimization
++old_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        return related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )'''
++
++new_method = '''    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        # Optimize by only fetching required fields to avoid issues with
++        # problematic fields (e.g., those containing invalid Unicode) that
++        # aren't needed for deletion operations.
++        qs = related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )
++        
++        # Always include the primary key
++        fields_to_fetch = ['pk']
++        
++        # Include foreign key fields that reference models in the deletion chain
++        # This ensures signal handlers that depend on foreign key access still work
++        for field in related.related_model._meta.get_fields():
++            if (hasattr(field, 'remote_field') and 
++                field.remote_field and 
++                hasattr(field.remote_field, 'model') and
++                field.remote_field.model in self.data):
++                # Only include the field if it's a ForeignKey (not ManyToOneRel)
++                if hasattr(field, 'attname'):
++                    fields_to_fetch.append(field.attname)
++        
++        # Use only() if we have specific fields to fetch, otherwise return the full queryset
++        if len(fields_to_fetch) > 1:
++            return qs.only(*fields_to_fetch)
++        return qs'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write the modified content
++with open('/testbed/django/db/models/deletion.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully with v5 fix")
+diff --git a/test_cascade_queries.py b/test_cascade_queries.py
+new file mode 100644
+index 0000000000..84763e1fe8
+--- /dev/null
++++ b/test_cascade_queries.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++"""
++Test script to see what queries are executed during cascade delete.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.delete',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from tests.delete.models import R, S, T, U
++from django.db import connection
++
++# Create test data
++r = R.objects.create()
++s = S.objects.create(r=r)
++t = T.objects.create(s=s)
++u = U.objects.create(t=t)
++
++print('Created R:', r.pk, 'S:', s.pk, 'T:', t.pk, 'U:', u.pk)
++
++# Enable query logging
++settings.DEBUG = True
++
++print('Deleting R (should cascade through S, T, U)...')
++r.delete()
++
++print('Queries executed:', len(connection.queries))
++for i, query in enumerate(connection.queries):
++    print(f'Query {i+1}: {query["sql"]}')
++
++print('\nNote: The issue is that Django fetches ALL fields of related objects')
++print('even though it only needs primary keys for deletion.')
+diff --git a/test_delete_optimization.py b/test_delete_optimization.py
+new file mode 100644
+index 0000000000..ddc76bd694
+--- /dev/null
++++ b/test_delete_optimization.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the delete optimization issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class ChildModel(models.Model):
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    # Add a field that might cause issues (like the Unicode issue in the PR)
++    problematic_field = models.TextField()
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Test the issue
++print("Testing delete optimization...")
++
++# Create test data
++parent = ParentModel.objects.create(name="Test Parent")
++child = ChildModel.objects.create(parent=parent, name="Test Child", problematic_field="Some problematic data")
++
++print(f"Created parent: {parent.pk}, child: {child.pk}")
++
++# Enable query logging
++from django.conf import settings
++settings.DEBUG = True
++
++print("Deleting parent (should cascade to child)...")
++
++# This should trigger the cascade delete and show us what fields are being selected
++parent.delete()
++
++print(f"Number of queries executed: {len(connection.queries)}")
++for i, query in enumerate(connection.queries):
++    print(f"Query {i+1}: {query['sql']}")
++
++print("Test completed.")
+diff --git a/test_optimization.py b/test_optimization.py
+new file mode 100644
+index 0000000000..a67841dfcb
+--- /dev/null
++++ b/test_optimization.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++"""
++Test script to verify that the delete optimization is working.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.delete',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from tests.delete.models import R, S, T, U
++from django.db import connection
++
++# Create test data
++r = R.objects.create()
++s = S.objects.create(r=r)
++t = T.objects.create(s=s)
++u = U.objects.create(t=t)
++
++print('Created R:', r.pk, 'S:', s.pk, 'T:', t.pk, 'U:', u.pk)
++
++# Enable query logging
++settings.DEBUG = True
++
++print('Deleting R (should cascade through S, T, U)...')
++r.delete()
++
++print('Queries executed:', len(connection.queries))
++for i, query in enumerate(connection.queries):
++    print(f'Query {i+1}: {query["sql"]}')
++
++print('\nOptimization verification:')
++print('The related_objects method should now use .only("pk") to fetch only primary keys')
++print('for related objects during cascade deletes, preventing issues with problematic fields.')
+diff --git a/test_sql_optimization.py b/test_sql_optimization.py
+new file mode 100644
+index 0000000000..c771fa47ca
+--- /dev/null
++++ b/test_sql_optimization.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++"""
++Test script to verify that the delete optimization is working by checking SQL queries.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.delete',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from tests.delete.models import R, S, T, U
++from django.db import connection
++
++# Create test data
++r = R.objects.create()
++s = S.objects.create(r=r)
++t = T.objects.create(s=s)
++u = U.objects.create(t=t)
++
++print('Created R:', r.pk, 'S:', s.pk, 'T:', t.pk, 'U:', u.pk)
++
++# Enable query logging
++settings.DEBUG = True
++
++print('Deleting R (should cascade through S, T, U)...')
++r.delete()
++
++print('Queries executed:', len(connection.queries))
++for i, query in enumerate(connection.queries):
++    sql = query["sql"]
++    print(f'Query {i+1}: {sql}')
++    
++    # Check if the optimization is working
++    if 'SELECT' in sql and 'delete_s' in sql:
++        if '.only("pk")' in sql or '.only(pk)' in sql:
++            print('  ✓ OPTIMIZATION: Using only("pk") for related objects')
++        else:
++            print('  ✗ NO OPTIMIZATION: Fetching all fields for related objects')
++
++print('\nOptimization verification:')
++print('The related_objects method should now use .only("pk") to fetch only primary keys')
++print('for related objects during cascade deletes, preventing issues with problematic fields.')

@@ -1,0 +1,1085 @@
+diff --git a/django/urls/base.py b/django/urls/base.py
+index 0e1c3d909c..5542a0ab68 100644
+--- a/django/urls/base.py
++++ b/django/urls/base.py
+@@ -172,7 +172,9 @@ def translate_url(url, lang_code):
+         to_be_reversed = "%s:%s" % (match.namespace, match.url_name) if match.namespace else match.url_name
+         with override(lang_code):
+             try:
+-                url = reverse(to_be_reversed, args=match.args, kwargs=match.kwargs)
++                # Filter out None values from kwargs to handle optional named groups
++                kwargs = {k: v for k, v in match.kwargs.items() if v is not None}
++                url = reverse(to_be_reversed, args=match.args, kwargs=kwargs)
+             except NoReverseMatch:
+                 pass
+             else:
+diff --git a/django/urls/base.py.backup b/django/urls/base.py.backup
+new file mode 100644
+index 0000000000..0e1c3d909c
+--- /dev/null
++++ b/django/urls/base.py.backup
+@@ -0,0 +1,180 @@
++from urllib.parse import urlsplit, urlunsplit
++
++from asgiref.local import Local
++
++from django.utils.encoding import iri_to_uri
++from django.utils.functional import lazy
++from django.utils.translation import override
++
++from .exceptions import NoReverseMatch, Resolver404
++from .resolvers import get_ns_resolver, get_resolver
++from .utils import get_callable
++
++# SCRIPT_NAME prefixes for each thread are stored here. If there's no entry for
++# the current thread (which is the only one we ever access), it is assumed to
++# be empty.
++_prefixes = Local()
++
++# Overridden URLconfs for each thread are stored here.
++_urlconfs = Local()
++
++
++def resolve(path, urlconf=None):
++    if urlconf is None:
++        urlconf = get_urlconf()
++    return get_resolver(urlconf).resolve(path)
++
++
++def reverse(viewname, urlconf=None, args=None, kwargs=None, current_app=None):
++    if urlconf is None:
++        urlconf = get_urlconf()
++    resolver = get_resolver(urlconf)
++    args = args or []
++    kwargs = kwargs or {}
++
++    prefix = get_script_prefix()
++
++    if not isinstance(viewname, str):
++        view = viewname
++    else:
++        *path, view = viewname.split(':')
++
++        if current_app:
++            current_path = current_app.split(':')
++            current_path.reverse()
++        else:
++            current_path = None
++
++        resolved_path = []
++        ns_pattern = ''
++        ns_converters = {}
++        for ns in path:
++            current_ns = current_path.pop() if current_path else None
++            # Lookup the name to see if it could be an app identifier.
++            try:
++                app_list = resolver.app_dict[ns]
++                # Yes! Path part matches an app in the current Resolver.
++                if current_ns and current_ns in app_list:
++                    # If we are reversing for a particular app, use that
++                    # namespace.
++                    ns = current_ns
++                elif ns not in app_list:
++                    # The name isn't shared by one of the instances (i.e.,
++                    # the default) so pick the first instance as the default.
++                    ns = app_list[0]
++            except KeyError:
++                pass
++
++            if ns != current_ns:
++                current_path = None
++
++            try:
++                extra, resolver = resolver.namespace_dict[ns]
++                resolved_path.append(ns)
++                ns_pattern = ns_pattern + extra
++                ns_converters.update(resolver.pattern.converters)
++            except KeyError as key:
++                if resolved_path:
++                    raise NoReverseMatch(
++                        "%s is not a registered namespace inside '%s'" %
++                        (key, ':'.join(resolved_path))
++                    )
++                else:
++                    raise NoReverseMatch("%s is not a registered namespace" % key)
++        if ns_pattern:
++            resolver = get_ns_resolver(ns_pattern, resolver, tuple(ns_converters.items()))
++
++    return iri_to_uri(resolver._reverse_with_prefix(view, prefix, *args, **kwargs))
++
++
++reverse_lazy = lazy(reverse, str)
++
++
++def clear_url_caches():
++    get_callable.cache_clear()
++    get_resolver.cache_clear()
++    get_ns_resolver.cache_clear()
++
++
++def set_script_prefix(prefix):
++    """
++    Set the script prefix for the current thread.
++    """
++    if not prefix.endswith('/'):
++        prefix += '/'
++    _prefixes.value = prefix
++
++
++def get_script_prefix():
++    """
++    Return the currently active script prefix. Useful for client code that
++    wishes to construct their own URLs manually (although accessing the request
++    instance is normally going to be a lot cleaner).
++    """
++    return getattr(_prefixes, "value", '/')
++
++
++def clear_script_prefix():
++    """
++    Unset the script prefix for the current thread.
++    """
++    try:
++        del _prefixes.value
++    except AttributeError:
++        pass
++
++
++def set_urlconf(urlconf_name):
++    """
++    Set the URLconf for the current thread (overriding the default one in
++    settings). If urlconf_name is None, revert back to the default.
++    """
++    if urlconf_name:
++        _urlconfs.value = urlconf_name
++    else:
++        if hasattr(_urlconfs, "value"):
++            del _urlconfs.value
++
++
++def get_urlconf(default=None):
++    """
++    Return the root URLconf to use for the current thread if it has been
++    changed from the default one.
++    """
++    return getattr(_urlconfs, "value", default)
++
++
++def is_valid_path(path, urlconf=None):
++    """
++    Return True if the given path resolves against the default URL resolver,
++    False otherwise. This is a convenience method to make working with "is
++    this a match?" cases easier, avoiding try...except blocks.
++    """
++    try:
++        resolve(path, urlconf)
++        return True
++    except Resolver404:
++        return False
++
++
++def translate_url(url, lang_code):
++    """
++    Given a URL (absolute or relative), try to get its translated version in
++    the `lang_code` language (either by i18n_patterns or by translated regex).
++    Return the original URL if no translated version is found.
++    """
++    parsed = urlsplit(url)
++    try:
++        match = resolve(parsed.path)
++    except Resolver404:
++        pass
++    else:
++        to_be_reversed = "%s:%s" % (match.namespace, match.url_name) if match.namespace else match.url_name
++        with override(lang_code):
++            try:
++                url = reverse(to_be_reversed, args=match.args, kwargs=match.kwargs)
++            except NoReverseMatch:
++                pass
++            else:
++                url = urlunsplit((parsed.scheme, parsed.netloc, url, parsed.query, parsed.fragment))
++    return url
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 0000000000..8df5875fd1
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,23 @@
++def translate_url(url, lang_code):
++    """
++    Given a URL (absolute or relative), try to get its translated version in
++    the `lang_code` language (either by i18n_patterns or by translated regex).
++    Return the original URL if no translated version is found.
++    """
++    parsed = urlsplit(url)
++    try:
++        match = resolve(parsed.path)
++    except Resolver404:
++        pass
++    else:
++        to_be_reversed = "%s:%s" % (match.namespace, match.url_name) if match.namespace else match.url_name
++        with override(lang_code):
++            try:
++                # Filter out None values from kwargs to handle optional named groups
++                kwargs = {k: v for k, v in match.kwargs.items() if v is not None}
++                url = reverse(to_be_reversed, args=match.args, kwargs=kwargs)
++            except NoReverseMatch:
++                pass
++            else:
++                url = urlunsplit((parsed.scheme, parsed.netloc, url, parsed.query, parsed.fragment))
++    return url
+diff --git a/test_comprehensive_optional.py b/test_comprehensive_optional.py
+new file mode 100644
+index 0000000000..2e40d145b5
+--- /dev/null
++++ b/test_comprehensive_optional.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the translate_url fix for optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.urls import path, re_path
++from django.views.generic import TemplateView
++
++# Create a simple URL configuration with optional named groups
++urlpatterns = [
++    # Pattern with optional named group
++    re_path(r'^test/(?P<arg1>\d+)/(?:(?P<arg2>\d+)/)?$', TemplateView.as_view(template_name='dummy.html'), name='optional_test'),
++    # Pattern with multiple optional named groups
++    re_path(r'^multi/(?P<arg1>\d+)/(?:(?P<arg2>\d+)/)?(?:(?P<arg3>\w+)/)?$', TemplateView.as_view(template_name='dummy.html'), name='multi_optional'),
++]
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF=__name__,
++        SECRET_KEY='test-secret-key',
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'OPTIONS': {
++                'context_processors': [],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.urls import translate_url, reverse, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_comprehensive_optional():
++    """Comprehensive test for translate_url with optional named groups."""
++    
++    print("=== Comprehensive test for translate_url with optional named groups ===\n")
++    
++    test_cases = [
++        # (url, description)
++        ('/test/1/', 'URL with optional argument missing'),
++        ('/test/1/2/', 'URL with optional argument present'),
++        ('/multi/1/', 'URL with multiple optional arguments, all missing'),
++        ('/multi/1/2/', 'URL with multiple optional arguments, first optional present'),
++        ('/multi/1/2/abc/', 'URL with multiple optional arguments, all present'),
++    ]
++    
++    for url, description in test_cases:
++        print(f"Testing: {description}")
++        print(f"URL: {url}")
++        
++        with translation.override('en'):
++            try:
++                # Test resolution
++                match = resolve(url)
++                print(f"  Resolved to: url_name='{match.url_name}', kwargs={match.kwargs}")
++                
++                # Test translation
++                result = translate_url(url, 'nl')
++                print(f"  Translated to: {result}")
++                
++                # Test manual reversal to verify the fix
++                with translation.override('nl'):
++                    # Filter out None values from kwargs (this is what our fix does)
++                    kwargs = {k: v for k, v in match.kwargs.items() if v is not None}
++                    manual_result = reverse(match.url_name, kwargs=kwargs)
++                    print(f"  Manual reversal: {manual_result}")
++                    print(f"  Translation matches manual: {result == manual_result}")
++                
++            except Exception as e:
++                print(f"  Error: {e}")
++                import traceback
++                traceback.print_exc()
++        
++        print()
++    
++    print("=== Test completed ===")
++
++if __name__ == '__main__':
++    test_comprehensive_optional()
+diff --git a/test_minimal_optional.py b/test_minimal_optional.py
+new file mode 100644
+index 0000000000..7a14b1e19f
+--- /dev/null
++++ b/test_minimal_optional.py
+@@ -0,0 +1,116 @@
++#!/usr/bin/env python
++"""
++Minimal test to reproduce the translate_url issue with optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.urls import path, re_path
++from django.views.generic import TemplateView
++
++# Create a simple URL configuration with optional named groups
++urlpatterns = [
++    # Pattern with optional named group
++    re_path(r'^test/(?P<arg1>\d+)/(?:(?P<arg2>\d+)/)?$', TemplateView.as_view(template_name='dummy.html'), name='optional_test'),
++]
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF=__name__,
++        SECRET_KEY='test-secret-key',
++        TEMPLATES=[{
++            'BACKEND': 'django.template.backends.django.DjangoTemplates',
++            'DIRS': [],
++            'OPTIONS': {
++                'context_processors': [],
++            },
++        }],
++    )
++
++django.setup()
++
++from django.urls import translate_url, reverse, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_optional_named_groups():
++    """Test translate_url with optional named groups."""
++    
++    print("=== Testing translate_url with optional named groups ===\n")
++    
++    # Test case 1: URL with both arguments present
++    print("1. Testing URL with both arguments present:")
++    with translation.override('en'):
++        try:
++            match = resolve('/test/1/2/')
++            print(f"Resolved '/test/1/2/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Try to translate it
++            result = translate_url('/test/1/2/', 'nl')
++            print(f"translate_url('/test/1/2/', 'nl') = {result}")
++            
++        except Exception as e:
++            print(f"Error: {e}")
++            import traceback
++            traceback.print_exc()
++    
++    print()
++    
++    # Test case 2: URL with optional argument missing (this should demonstrate the bug)
++    print("2. Testing URL with optional argument missing:")
++    with translation.override('en'):
++        try:
++            match = resolve('/test/1/')
++            print(f"Resolved '/test/1/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Try to translate it - this might demonstrate the bug
++            result = translate_url('/test/1/', 'nl')
++            print(f"translate_url('/test/1/', 'nl') = {result}")
++            
++        except Exception as e:
++            print(f"Error: {e}")
++            import traceback
++            traceback.print_exc()
++    
++    print()
++    
++    # Test case 3: Manual reversal to understand the issue
++    print("3. Manual testing of URL reversal:")
++    with translation.override('en'):
++        try:
++            match = resolve('/test/1/')
++            print(f"Match kwargs: {match.kwargs}")
++            
++            # Now try to reverse it manually in Dutch
++            with translation.override('nl'):
++                to_be_reversed = match.url_name
++                print(f"Trying to reverse: {to_be_reversed}")
++                print(f"With kwargs: {match.kwargs}")
++                
++                try:
++                    url = reverse(to_be_reversed, kwargs=match.kwargs)
++                    print(f"Reversed URL: {url}")
++                except Exception as e:
++                    print(f"Error reversing: {e}")
++                    import traceback
++                    traceback.print_exc()
++                    
++        except Exception as e:
++            print(f"Error: {e}")
++
++if __name__ == '__main__':
++    test_optional_named_groups()
+diff --git a/test_optional_groups.py b/test_optional_groups.py
+new file mode 100644
+index 0000000000..09bb27e075
+--- /dev/null
++++ b/test_optional_groups.py
+@@ -0,0 +1,116 @@
++#!/usr/bin/env python
++"""
++Test to reproduce the translate_url issue with optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LOCALE_PATHS=[
++            os.path.join(os.path.dirname(__file__), 'tests/i18n/patterns/locale'),
++        ],
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF='tests.i18n.patterns.urls.default',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.urls import translate_url, reverse, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_optional_groups_issue():
++    """Test translate_url with optional named groups to reproduce the issue."""
++    
++    print("=== Testing translate_url with optional named groups ===\n")
++    
++    # First, let's test the existing patterns to understand the issue
++    print("1. Testing existing i18n patterns:")
++    
++    # Test a working case first
++    with translation.override('en'):
++        result = translate_url('/en/account/register/', 'nl')
++        print(f"translate_url('/en/account/register/', 'nl') = {result}")
++        expected = '/nl/profiel/registreren/'
++        print(f"Expected: {expected}")
++        print(f"Match: {result == expected}")
++        print()
++    
++    # Now let's create a test case with optional groups
++    # We need to add a pattern with optional named groups to the test urls
++    print("2. Let's examine what happens with URL resolution:")
++    
++    # Test resolving a URL that might have optional groups
++    with translation.override('en'):
++        try:
++            # This should work if there's a pattern that matches
++            match = resolve('/en/users/')
++            print(f"Resolved '/en/users/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  namespace: {match.namespace}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++        except Resolver404 as e:
++            print(f"Failed to resolve '/en/users/': {e}")
++    
++    print()
++    
++    # Let's try to reverse a URL with optional parameters
++    print("3. Testing URL reversal with optional parameters:")
++    with translation.override('nl'):
++        try:
++            # Try to reverse with only required parameters
++            result = reverse('users')
++            print(f"reverse('users') in Dutch = {result}")
++        except Exception as e:
++            print(f"Error reversing 'users': {e}")
++    
++    print()
++    
++    # Test the specific case mentioned in the PR
++    print("4. Testing the specific issue case:")
++    
++    # Let's create a simple test case to understand the problem
++    # We'll add a pattern with optional named groups to see the issue
++    
++    # For now, let's see if we can identify the issue by examining the code
++    print("Examining translate_url function...")
++    
++    # Let's manually test what happens when we resolve and then reverse
++    with translation.override('en'):
++        try:
++            match = resolve('/en/users/')
++            print(f"Match details: {match}")
++            print(f"URL name: {match.url_name}")
++            print(f"Args: {match.args}")
++            print(f"Kwargs: {match.kwargs}")
++            
++            # Now try to reverse it in Dutch
++            with translation.override('nl'):
++                to_be_reversed = f"{match.namespace}:{match.url_name}" if match.namespace else match.url_name
++                print(f"Trying to reverse: {to_be_reversed}")
++                print(f"With args: {match.args}")
++                print(f"With kwargs: {match.kwargs}")
++                
++                try:
++                    url = reverse(to_be_reversed, args=match.args, kwargs=match.kwargs)
++                    print(f"Reversed URL: {url}")
++                except Exception as e:
++                    print(f"Error reversing: {e}")
++                    
++        except Resolver404 as e:
++            print(f"Failed to resolve: {e}")
++
++if __name__ == '__main__':
++    test_optional_groups_issue()
+diff --git a/test_optional_issue.py b/test_optional_issue.py
+new file mode 100644
+index 0000000000..5011609fba
+--- /dev/null
++++ b/test_optional_issue.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++"""
++Test to reproduce the translate_url issue with optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LOCALE_PATHS=[
++            os.path.join(os.path.dirname(__file__), 'tests/i18n/patterns/locale'),
++        ],
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF='tests.urlpatterns_reverse.urls',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.urls import translate_url, reverse, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_optional_named_groups_issue():
++    """Test translate_url with optional named groups to reproduce the issue."""
++    
++    print("=== Testing translate_url with optional named groups ===\n")
++    
++    # Test with the named_optional pattern from urlpatterns_reverse
++    print("1. Testing URL with optional named group present:")
++    with translation.override('en'):
++        try:
++            # This URL has both arguments present
++            match = resolve('/optional/1/2/')
++            print(f"Resolved '/optional/1/2/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Try to translate it
++            result = translate_url('/optional/1/2/', 'nl')
++            print(f"translate_url('/optional/1/2/', 'nl') = {result}")
++            
++        except Resolver404 as e:
++            print(f"Failed to resolve '/optional/1/2/': {e}")
++    
++    print()
++    
++    print("2. Testing URL with optional named group missing:")
++    with translation.override('en'):
++        try:
++            # This URL has only the first argument, the second is optional and missing
++            match = resolve('/optional/1/')
++            print(f"Resolved '/optional/1/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Try to translate it - this might fail due to the bug
++            result = translate_url('/optional/1/', 'nl')
++            print(f"translate_url('/optional/1/', 'nl') = {result}")
++            
++        except Resolver404 as e:
++            print(f"Failed to resolve '/optional/1/': {e}")
++        except Exception as e:
++            print(f"Error in translate_url: {e}")
++            import traceback
++            traceback.print_exc()
++    
++    print()
++    
++    print("3. Manual test of the issue:")
++    # Let's manually test what happens when we try to reverse with incomplete kwargs
++    with translation.override('en'):
++        try:
++            match = resolve('/optional/1/')
++            print(f"Match kwargs: {match.kwargs}")
++            
++            # Now try to reverse it in Dutch
++            with translation.override('nl'):
++                to_be_reversed = f"{match.namespace}:{match.url_name}" if match.namespace else match.url_name
++                print(f"Trying to reverse: {to_be_reversed}")
++                print(f"With kwargs: {match.kwargs}")
++                
++                try:
++                    url = reverse(to_be_reversed, kwargs=match.kwargs)
++                    print(f"Reversed URL: {url}")
++                except Exception as e:
++                    print(f"Error reversing: {e}")
++                    # This might be where the bug occurs
++                    
++        except Resolver404 as e:
++            print(f"Failed to resolve: {e}")
++
++if __name__ == '__main__':
++    test_optional_named_groups_issue()
+diff --git a/test_optional_named_groups.py b/test_optional_named_groups.py
+new file mode 100644
+index 0000000000..5011609fba
+--- /dev/null
++++ b/test_optional_named_groups.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++"""
++Test to reproduce the translate_url issue with optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LOCALE_PATHS=[
++            os.path.join(os.path.dirname(__file__), 'tests/i18n/patterns/locale'),
++        ],
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF='tests.urlpatterns_reverse.urls',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.urls import translate_url, reverse, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_optional_named_groups_issue():
++    """Test translate_url with optional named groups to reproduce the issue."""
++    
++    print("=== Testing translate_url with optional named groups ===\n")
++    
++    # Test with the named_optional pattern from urlpatterns_reverse
++    print("1. Testing URL with optional named group present:")
++    with translation.override('en'):
++        try:
++            # This URL has both arguments present
++            match = resolve('/optional/1/2/')
++            print(f"Resolved '/optional/1/2/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Try to translate it
++            result = translate_url('/optional/1/2/', 'nl')
++            print(f"translate_url('/optional/1/2/', 'nl') = {result}")
++            
++        except Resolver404 as e:
++            print(f"Failed to resolve '/optional/1/2/': {e}")
++    
++    print()
++    
++    print("2. Testing URL with optional named group missing:")
++    with translation.override('en'):
++        try:
++            # This URL has only the first argument, the second is optional and missing
++            match = resolve('/optional/1/')
++            print(f"Resolved '/optional/1/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Try to translate it - this might fail due to the bug
++            result = translate_url('/optional/1/', 'nl')
++            print(f"translate_url('/optional/1/', 'nl') = {result}")
++            
++        except Resolver404 as e:
++            print(f"Failed to resolve '/optional/1/': {e}")
++        except Exception as e:
++            print(f"Error in translate_url: {e}")
++            import traceback
++            traceback.print_exc()
++    
++    print()
++    
++    print("3. Manual test of the issue:")
++    # Let's manually test what happens when we try to reverse with incomplete kwargs
++    with translation.override('en'):
++        try:
++            match = resolve('/optional/1/')
++            print(f"Match kwargs: {match.kwargs}")
++            
++            # Now try to reverse it in Dutch
++            with translation.override('nl'):
++                to_be_reversed = f"{match.namespace}:{match.url_name}" if match.namespace else match.url_name
++                print(f"Trying to reverse: {to_be_reversed}")
++                print(f"With kwargs: {match.kwargs}")
++                
++                try:
++                    url = reverse(to_be_reversed, kwargs=match.kwargs)
++                    print(f"Reversed URL: {url}")
++                except Exception as e:
++                    print(f"Error reversing: {e}")
++                    # This might be where the bug occurs
++                    
++        except Resolver404 as e:
++            print(f"Failed to resolve: {e}")
++
++if __name__ == '__main__':
++    test_optional_named_groups_issue()
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..5d5936892d
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the translate_url issue with optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LOCALE_PATHS=[
++            os.path.join(os.path.dirname(__file__), 'tests/i18n/patterns/locale'),
++        ],
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF='tests.i18n.patterns.urls.default',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.urls import translate_url, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_translate_url_issue():
++    """Test to reproduce the translate_url issue with optional named groups."""
++    
++    print("=== Testing translate_url with optional named groups ===\n")
++    
++    # First, let's see what happens when we resolve a URL with optional groups
++    print("1. Testing URL resolution:")
++    try:
++        with translation.override('en'):
++            match = resolve('/en/optional/1/')
++            print(f"Resolved '/en/optional/1/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  namespace: {match.namespace}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++    except Resolver404 as e:
++        print(f"Failed to resolve '/en/optional/1/': {e}")
++    
++    print()
++    
++    # Now test translate_url
++    print("2. Testing translate_url:")
++    with translation.override('en'):
++        try:
++            result = translate_url('/en/optional/1/', 'nl')
++            print(f"translate_url('/en/optional/1/', 'nl') = {result}")
++        except Exception as e:
++            print(f"Error in translate_url: {e}")
++            import traceback
++            traceback.print_exc()
++    
++    print()
++    
++    # Test with both arguments present
++    print("3. Testing translate_url with both arguments:")
++    with translation.override('en'):
++        try:
++            result = translate_url('/en/optional/1/2/', 'nl')
++            print(f"translate_url('/en/optional/1/2/', 'nl') = {result}")
++        except Exception as e:
++            print(f"Error in translate_url: {e}")
++            import traceback
++            traceback.print_exc()
++
++if __name__ == '__main__':
++    test_translate_url_issue()
+diff --git a/test_simple_optional.py b/test_simple_optional.py
+new file mode 100644
+index 0000000000..bc5efc0f32
+--- /dev/null
++++ b/test_simple_optional.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++"""
++Simple test to reproduce the translate_url issue with optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LOCALE_PATHS=[
++            os.path.join(os.path.dirname(__file__), 'tests/i18n/patterns/locale'),
++        ],
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF='tests.i18n.patterns.urls.default',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.urls import translate_url, reverse, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_simple_optional_issue():
++    """Test translate_url with optional named groups to reproduce the issue."""
++    
++    print("=== Testing translate_url with optional named groups ===\n")
++    
++    # First, let's test the existing working case
++    print("1. Testing existing working case:")
++    with translation.override('en'):
++        try:
++            result = translate_url('/en/account/register/', 'nl')
++            print(f"translate_url('/en/account/register/', 'nl') = {result}")
++            print("This should work fine.")
++        except Exception as e:
++            print(f"Error: {e}")
++    
++    print()
++    
++    # Now let's create a test case that demonstrates the issue
++    # We need to add a pattern with optional named groups to see the problem
++    
++    print("2. Let's examine the translate_url function behavior:")
++    
++    # Let's manually simulate what translate_url does
++    with translation.override('en'):
++        try:
++            # Resolve the URL
++            match = resolve('/en/account/register/')
++            print(f"Resolved '/en/account/register/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  namespace: {match.namespace}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Now simulate the translation process
++            to_be_reversed = f"{match.namespace}:{match.url_name}" if match.namespace else match.url_name
++            print(f"Trying to reverse: {to_be_reversed}")
++            print(f"With args: {match.args}")
++            print(f"With kwargs: {match.kwargs}")
++            
++            # Try to reverse in Dutch
++            with translation.override('nl'):
++                url = reverse(to_be_reversed, args=match.args, kwargs=match.kwargs)
++                print(f"Reversed URL: {url}")
++                
++        except Exception as e:
++            print(f"Error: {e}")
++            import traceback
++            traceback.print_exc()
++
++if __name__ == '__main__':
++    test_simple_optional_issue()
+diff --git a/test_translate_url_optional.py b/test_translate_url_optional.py
+new file mode 100644
+index 0000000000..b60c2b3ffd
+--- /dev/null
++++ b/test_translate_url_optional.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++"""
++Test to reproduce the translate_url issue with optional named groups.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_I18N=True,
++        LOCALE_PATHS=[
++            os.path.join(os.path.dirname(__file__), 'tests/i18n/patterns/locale'),
++        ],
++        LANGUAGE_CODE='en-us',
++        LANGUAGES=[
++            ('nl', 'Dutch'),
++            ('en', 'English'),
++        ],
++        ROOT_URLCONF='tests.i18n.patterns.urls.default',
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.urls import translate_url, reverse, resolve
++from django.utils import translation
++from django.urls.resolvers import Resolver404
++
++def test_translate_url_optional_issue():
++    """Test translate_url with optional named groups to reproduce the issue."""
++    
++    print("=== Testing translate_url with optional named groups ===\n")
++    
++    # First, let's test the existing working case
++    print("1. Testing existing working case:")
++    with translation.override('en'):
++        try:
++            result = translate_url('/en/account/register/', 'nl')
++            print(f"translate_url('/en/account/register/', 'nl') = {result}")
++            print("This should work fine.")
++        except Exception as e:
++            print(f"Error: {e}")
++    
++    print()
++    
++    # Now let's create a test case that demonstrates the issue
++    # We need to add a pattern with optional named groups to see the problem
++    
++    print("2. Let's examine the translate_url function behavior:")
++    
++    # Let's manually simulate what translate_url does
++    with translation.override('en'):
++        try:
++            # Resolve the URL
++            match = resolve('/en/account/register/')
++            print(f"Resolved '/en/account/register/' to:")
++            print(f"  url_name: {match.url_name}")
++            print(f"  namespace: {match.namespace}")
++            print(f"  args: {match.args}")
++            print(f"  kwargs: {match.kwargs}")
++            
++            # Now simulate the translation process
++            to_be_reversed = f"{match.namespace}:{match.url_name}" if match.namespace else match.url_name
++            print(f"Trying to reverse: {to_be_reversed}")
++            print(f"With args: {match.args}")
++            print(f"With kwargs: {match.kwargs}")
++            
++            # Try to reverse in Dutch
++            with translation.override('nl'):
++                url = reverse(to_be_reversed, args=match.args, kwargs=match.kwargs)
++                print(f"Reversed URL: {url}")
++                
++        except Exception as e:
++            print(f"Error: {e}")
++            import traceback
++            traceback.print_exc()
++
++if __name__ == '__main__':
++    test_translate_url_optional_issue()
+diff --git a/translate_url_fix.py b/translate_url_fix.py
+new file mode 100644
+index 0000000000..8df5875fd1
+--- /dev/null
++++ b/translate_url_fix.py
+@@ -0,0 +1,23 @@
++def translate_url(url, lang_code):
++    """
++    Given a URL (absolute or relative), try to get its translated version in
++    the `lang_code` language (either by i18n_patterns or by translated regex).
++    Return the original URL if no translated version is found.
++    """
++    parsed = urlsplit(url)
++    try:
++        match = resolve(parsed.path)
++    except Resolver404:
++        pass
++    else:
++        to_be_reversed = "%s:%s" % (match.namespace, match.url_name) if match.namespace else match.url_name
++        with override(lang_code):
++            try:
++                # Filter out None values from kwargs to handle optional named groups
++                kwargs = {k: v for k, v in match.kwargs.items() if v is not None}
++                url = reverse(to_be_reversed, args=match.args, kwargs=kwargs)
++            except NoReverseMatch:
++                pass
++            else:
++                url = urlunsplit((parsed.scheme, parsed.netloc, url, parsed.query, parsed.fragment))
++    return url

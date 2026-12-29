@@ -1,0 +1,393 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..cf80fa42f1
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python
++"""Comprehensive test for _create_unique_sql fix."""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel2(models.Model):
++    field1 = models.CharField(max_length=50)
++    field2 = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test2'
++
++def test_unique_sql_comprehensive():
++    from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++    
++    # Create schema editor
++    schema_editor = BaseDatabaseSchemaEditor(connection)
++    
++    print("=== Test 1: Basic unique constraint ===")
++    unique_sql = schema_editor._create_unique_sql(TestModel, ['name', 'email'])
++    print("Generated SQL:", str(unique_sql))
++    
++    columns_obj = unique_sql.parts.get('columns')
++    print("References 'name' column:", columns_obj.references_column('test_testmodel', 'name'))
++    print("References 'email' column:", columns_obj.references_column('test_testmodel', 'email'))
++    print("References non-existent column:", columns_obj.references_column('test_testmodel', 'nonexistent'))
++    print("References different table:", columns_obj.references_column('other_table', 'name'))
++    
++    print("\n=== Test 2: Single column unique constraint ===")
++    unique_sql2 = schema_editor._create_unique_sql(TestModel, ['name'])
++    print("Generated SQL:", str(unique_sql2))
++    
++    columns_obj2 = unique_sql2.parts.get('columns')
++    print("References 'name' column:", columns_obj2.references_column('test_testmodel', 'name'))
++    print("References 'email' column:", columns_obj2.references_column('test_testmodel', 'email'))
++    
++    print("\n=== Test 3: Different model ===")
++    unique_sql3 = schema_editor._create_unique_sql(TestModel2, ['field1'])
++    print("Generated SQL:", str(unique_sql3))
++    
++    columns_obj3 = unique_sql3.parts.get('columns')
++    print("References 'field1' column:", columns_obj3.references_column('testmodel2', 'field1'))
++    print("References 'field2' column:", columns_obj3.references_column('testmodel2', 'field2'))
++    print("References TestModel column:", columns_obj3.references_column('test_testmodel', 'name'))
++    
++    print("\n=== Test 4: Named constraint ===")
++    named_sql = schema_editor._create_unique_sql(TestModel, ['name'], name='custom_name')
++    print("Generated SQL:", str(named_sql))
++    
++    print("\n=== Test 5: Empty columns (expressions) ===")
++    # Test with expressions parameter
++    try:
++        expr_sql = schema_editor._create_unique_sql(TestModel, [], expressions=['UPPER(name)'])
++        print("Generated SQL with expressions:", str(expr_sql))
++        print("Type of columns object:", type(expr_sql.parts.get('columns')))
++    except Exception as e:
++        print("Expression test result:", e)
++    
++    print("\n=== All tests completed successfully! ===")
++
++if __name__ == '__main__':
++    test_unique_sql_comprehensive()
+diff --git a/debug_table_name.py b/debug_table_name.py
+new file mode 100644
+index 0000000000..d50a8841ea
+--- /dev/null
++++ b/debug_table_name.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python
++"""Debug table name issue."""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++class TestModel2(models.Model):
++    field1 = models.CharField(max_length=50)
++    field2 = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test2'
++
++def debug_table_name():
++    from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++    
++    # Create schema editor
++    schema_editor = BaseDatabaseSchemaEditor(connection)
++    
++    print("TestModel2._meta.db_table:", TestModel2._meta.db_table)
++    
++    unique_sql = schema_editor._create_unique_sql(TestModel2, ['field1'])
++    print("Generated SQL:", str(unique_sql))
++    
++    columns_obj = unique_sql.parts.get('columns')
++    print("columns_obj.table:", columns_obj.table)
++    print("References 'field1' column:", columns_obj.references_column(TestModel2._meta.db_table, 'field1'))
++    print("References 'field2' column:", columns_obj.references_column(TestModel2._meta.db_table, 'field2'))
++
++if __name__ == '__main__':
++    debug_table_name()
+diff --git a/django/db/backends/base/schema.py b/django/db/backends/base/schema.py
+index ad2f5a7da1..4c018624fb 100644
+--- a/django/db/backends/base/schema.py
++++ b/django/db/backends/base/schema.py
+@@ -1251,7 +1251,7 @@ class BaseDatabaseSchemaEditor:
+         else:
+             sql = self.sql_create_unique
+         if columns:
+-            columns = self._index_columns(table, columns, col_suffixes=(), opclasses=opclasses)
++            columns = self._index_columns(model._meta.db_table, columns, col_suffixes=(), opclasses=opclasses)
+         else:
+             columns = Expressions(model._meta.db_table, expressions, compiler, self.quote_value)
+         return Statement(
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..483af456c9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++"""Script to reproduce the issue with _create_unique_sql."""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.backends.ddl_references import Columns, Table
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++def test_create_unique_sql():
++    from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++    
++    # Create schema editor
++    schema_editor = BaseDatabaseSchemaEditor(connection)
++    
++    # Test _create_unique_sql
++    unique_sql = schema_editor._create_unique_sql(TestModel, ['name', 'email'])
++    
++    print("Generated SQL:", str(unique_sql))
++    print("Columns object:", unique_sql.parts.get('columns'))
++    print("Table object:", unique_sql.parts.get('table'))
++    
++    # Test references_column method
++    columns_obj = unique_sql.parts.get('columns')
++    if columns_obj:
++        print("Can reference 'name' column?", columns_obj.references_column('testmodel', 'name'))
++        print("Can reference 'email' column?", columns_obj.references_column('testmodel', 'email'))
++        
++        # This should return True but might return False due to the bug
++        print("columns_obj.table:", columns_obj.table)
++        print("type(columns_obj.table):", type(columns_obj.table))
++        
++        # Let's test what happens when we compare Table object with string
++        table_from_model = unique_sql.parts.get('table')
++        print("table_from_model:", table_from_model)
++        print("type(table_from_model):", type(table_from_model))
++        
++        # Check if they are equal (this should be True but might be False)
++        print("columns_obj.table == table_from_model:", columns_obj.table == table_from_model)
++
++if __name__ == '__main__':
++    test_create_unique_sql()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..234f10de45
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++"""Script to test the fix for _create_unique_sql."""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    
++    class Meta:
++        app_label = 'test'
++
++def test_create_unique_sql_fix():
++    from django.db.backends.base.schema import BaseDatabaseSchemaEditor
++    
++    # Create schema editor
++    schema_editor = BaseDatabaseSchemaEditor(connection)
++    
++    # Test _create_unique_sql
++    unique_sql = schema_editor._create_unique_sql(TestModel, ['name', 'email'])
++    
++    print("Generated SQL:", str(unique_sql))
++    print("Columns object:", unique_sql.parts.get('columns'))
++    print("Table object:", unique_sql.parts.get('table'))
++    
++    # Test references_column method
++    columns_obj = unique_sql.parts.get('columns')
++    if columns_obj:
++        print("Can reference 'name' column?", columns_obj.references_column('test_testmodel', 'name'))
++        print("Can reference 'email' column?", columns_obj.references_column('test_testmodel', 'email'))
++        
++        # This should now return True after the fix
++        print("columns_obj.table:", columns_obj.table)
++        print("type(columns_obj.table):", type(columns_obj.table))
++        
++        # Let's test what happens when we compare Table object with string
++        table_from_model = unique_sql.parts.get('table')
++        print("table_from_model:", table_from_model)
++        print("type(table_from_model):", type(table_from_model))
++        
++        # Check if they are equal (this should be True)
++        print("columns_obj.table == table_from_model.table:", columns_obj.table == table_from_model.table)
++        
++        # Test that references_column works correctly
++        print("references_column works correctly:", 
++              columns_obj.references_column('test_testmodel', 'name') and
++              columns_obj.references_column('test_testmodel', 'email'))
++
++if __name__ == '__main__':
++    test_create_unique_sql_fix()
+diff --git a/test_reproduce_bug.py b/test_reproduce_bug.py
+new file mode 100644
+index 0000000000..acf0e85eec
+--- /dev/null
++++ b/test_reproduce_bug.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++"""Script to reproduce the bug in _create_unique_sql."""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    
++    class Meta:
++        app_label = 'test'
++
++def test_columns_vs_table():
++    from django.db.backends.ddl_references import Columns, Table
++    
++    # This simulates what happens in _create_unique_sql (BUGGY)
++    table_obj = Table("test_testmodel", str)  # Table object
++    columns_obj = Columns(table_obj, ["name", "email"], str)  # BUG: passing Table object
++    
++    print("BUGGY version:")
++    print("  columns_obj.table:", columns_obj.table, type(columns_obj.table))
++    print("  references_column('test_testmodel', 'name'):", 
++          columns_obj.references_column('test_testmodel', 'name'))
++    
++    # This simulates what happens in _create_index_sql (CORRECT)
++    table_str = "test_testmodel"  # String
++    columns_obj_fixed = Columns(table_str, ["name", "email"], str)  # CORRECT: passing string
++    
++    print("\nFIXED version:")
++    print("  columns_obj_fixed.table:", columns_obj_fixed.table, type(columns_obj_fixed.table))
++    print("  references_column('test_testmodel', 'name'):", 
++          columns_obj_fixed.references_column('test_testmodel', 'name'))
++
++if __name__ == '__main__':
++    test_columns_vs_table()

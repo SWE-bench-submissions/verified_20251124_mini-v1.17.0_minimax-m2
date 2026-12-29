@@ -1,0 +1,533 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index ea51912e8b..39dd875b5f 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1059,9 +1059,10 @@ class Query(BaseExpression):
+         elif isinstance(value, (list, tuple)):
+             # The items of the iterable may be expressions and therefore need
+             # to be resolved independently.
++            original_type = type(value)
+             resolved_values = []
+             for sub_value in value:
+-                if hasattr(sub_value, 'resolve_expression'):
++                if hasattr(sub_value, "resolve_expression"):
+                     if isinstance(sub_value, F):
+                         resolved_values.append(sub_value.resolve_expression(
+                             self, reuse=can_reuse, allow_joins=allow_joins,
+@@ -1073,7 +1074,7 @@ class Query(BaseExpression):
+                         ))
+                 else:
+                     resolved_values.append(sub_value)
+-            value = tuple(resolved_values)
++            value = original_type(resolved_values)
+         return value
+ 
+     def solve_lookup_type(self, lookup):
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..c1d628ed5b
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python
++"""
++Final verification that the fix for Query.resolve_lookup_value 
++coercing list values to tuples is working correctly.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.sql.query import Query
++from django.db import models
++
++def main():
++    """Final verification of the fix."""
++    
++    print("FINAL VERIFICATION: Query.resolve_lookup_value Fix")
++    print("=" * 60)
++    
++    # Create a dummy query object
++    query = Query(None)
++    
++    # Test cases
++    test_cases = [
++        ("Empty list", []),
++        ("Empty tuple", ()),
++        ("Single element list", [42]),
++        ("Single element tuple", (42,)),
++        ("Multi-element list", [1, 2, 3, "hello"]),
++        ("Multi-element tuple", (1, 2, 3, "hello")),
++        ("Nested list", [[1, 2], [3, 4]]),
++        ("Nested tuple", ((1, 2), (3, 4))),
++        ("Mixed types list", [1, "string", 3.14, None]),
++        ("String value", "hello"),
++        ("Integer value", 42),
++        ("None value", None),
++    ]
++    
++    all_passed = True
++    
++    for test_name, input_value in test_cases:
++        print(f"\nTest: {test_name}")
++        print(f"Input: {input_value} (type: {type(input_value).__name__})")
++        
++        try:
++            result = query.resolve_lookup_value(input_value, None, True, False)
++            result_type = type(result)
++            input_type = type(input_value)
++            
++            print(f"Output: {result} (type: {result_type.__name__})")
++            
++            # Check if type is preserved for list/tuple inputs
++            if isinstance(input_value, (list, tuple)):
++                type_preserved = result_type == input_type
++                print(f"Type preserved: {type_preserved}")
++                if not type_preserved:
++                    print(f"ERROR: Expected {input_type.__name__}, got {result_type.__name__}")
++                    all_passed = False
++            else:
++                # For non-iterables, check that value is unchanged
++                value_preserved = result == input_value
++                print(f"Value preserved: {value_preserved}")
++                if not value_preserved:
++                    print(f"ERROR: Value changed from {input_value} to {result}")
++                    all_passed = False
++                    
++        except Exception as e:
++            print(f"ERROR: Exception occurred: {e}")
++            all_passed = False
++    
++    print("\n" + "=" * 60)
++    if all_passed:
++        print("SUCCESS: ALL TESTS PASSED!")
++        print("The fix correctly preserves input types for lists and tuples")
++        print("while maintaining backward compatibility for other value types.")
++    else:
++        print("FAILURE: SOME TESTS FAILED!")
++        print("The fix may have introduced issues.")
++    
++    print("=" * 60)
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = main()
++    sys.exit(0 if success else 1)
+diff --git a/test_comprehensive_resolve.py b/test_comprehensive_resolve.py
+new file mode 100644
+index 0000000000..97f218d656
+--- /dev/null
++++ b/test_comprehensive_resolve.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for Query.resolve_lookup_value type preservation.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.sql.query import Query
++from django.db import connection
++from django.db.models import F
++
++def test_comprehensive_resolve_lookup_value():
++    """Test that resolve_lookup_value preserves types in various scenarios."""
++    
++    # Create a dummy query object
++    query = Query(None)
++    
++    print("Testing Query.resolve_lookup_value type preservation...")
++    print("=" * 60)
++    
++    # Test 1: Empty list and tuple
++    print("Test 1: Empty containers")
++    empty_list = []
++    empty_tuple = ()
++    
++    result_empty_list = query.resolve_lookup_value(empty_list, None, True, False)
++    result_empty_tuple = query.resolve_lookup_value(empty_tuple, None, True, False)
++    
++    print(f"Empty list: {result_empty_list} (type: {type(result_empty_list).__name__})")
++    print(f"Empty tuple: {result_empty_tuple} (type: {type(result_empty_tuple).__name__})")
++    print(f"List preserved: {type(result_empty_list) == list}")
++    print(f"Tuple preserved: {type(result_empty_tuple) == tuple}")
++    print()
++    
++    # Test 2: Single element containers
++    print("Test 2: Single element containers")
++    single_list = [42]
++    single_tuple = (42,)
++    
++    result_single_list = query.resolve_lookup_value(single_list, None, True, False)
++    result_single_tuple = query.resolve_lookup_value(single_tuple, None, True, False)
++    
++    print(f"Single list: {result_single_list} (type: {type(result_single_list).__name__})")
++    print(f"Single tuple: {result_single_tuple} (type: {type(result_single_tuple).__name__})")
++    print(f"List preserved: {type(result_single_list) == list}")
++    print(f"Tuple preserved: {type(result_single_tuple) == tuple}")
++    print()
++    
++    # Test 3: Non-iterable values (should pass through unchanged)
++    print("Test 3: Non-iterable values")
++    string_val = "hello"
++    int_val = 42
++    none_val = None
++    
++    result_string = query.resolve_lookup_value(string_val, None, True, False)
++    result_int = query.resolve_lookup_value(int_val, None, True, False)
++    result_none = query.resolve_lookup_value(none_val, None, True, False)
++    
++    print(f"String: {result_string} (type: {type(result_string).__name__})")
++    print(f"Int: {result_int} (type: {type(result_int).__name__})")
++    print(f"None: {result_none} (type: {type(result_none).__name__})")
++    print(f"String preserved: {result_string == string_val}")
++    print(f"Int preserved: {result_int == int_val}")
++    print(f"None preserved: {result_none == none_val}")
++    print()
++    
++    # Test 4: Nested containers
++    print("Test 4: Nested containers")
++    nested_list = [[1, 2], [3, 4]]
++    nested_tuple = ((1, 2), (3, 4))
++    
++    result_nested_list = query.resolve_lookup_value(nested_list, None, True, False)
++    result_nested_tuple = query.resolve_lookup_value(nested_tuple, None, True, False)
++    
++    print(f"Nested list: {result_nested_list} (type: {type(result_nested_list).__name__})")
++    print(f"Nested tuple: {result_nested_tuple} (type: {type(result_nested_tuple).__name__})")
++    print(f"List preserved: {type(result_nested_list) == list}")
++    print(f"Tuple preserved: {type(result_nested_tuple) == tuple}")
++    print()
++    
++    return True
++
++if __name__ == "__main__":
++    test_comprehensive_resolve_lookup_value()
++    print("All tests completed!")
+diff --git a/test_expressions.py b/test_expressions.py
+new file mode 100644
+index 0000000000..d2a47ca767
+--- /dev/null
++++ b/test_expressions.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++"""
++Test Query.resolve_lookup_value with F expressions.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.sql.query import Query
++from django.db import connection
++from django.db.models import F
++
++def test_with_expressions():
++    """Test resolve_lookup_value with F expressions."""
++    
++    # Create a dummy query object
++    query = Query(None)
++    
++    print("Testing Query.resolve_lookup_value with F expressions...")
++    print("=" * 60)
++    
++    # Test with F expressions in list
++    print("Test: F expressions in list")
++    f_expr_list = [F('field1'), F('field2'), 'literal_value']
++    result_f_list = query.resolve_lookup_value(f_expr_list, None, True, False)
++    
++    print(f"Input: {f_expr_list}")
++    print(f"Output: {result_f_list}")
++    print(f"Output type: {type(result_f_list).__name__}")
++    print(f"List preserved: {type(result_f_list) == list}")
++    print()
++    
++    # Test with F expressions in tuple
++    print("Test: F expressions in tuple")
++    f_expr_tuple = (F('field1'), F('field2'), 'literal_value')
++    result_f_tuple = query.resolve_lookup_value(f_expr_tuple, None, True, False)
++    
++    print(f"Input: {f_expr_tuple}")
++    print(f"Output: {result_f_tuple}")
++    print(f"Output type: {type(result_f_tuple).__name__}")
++    print(f"Tuple preserved: {type(result_f_tuple) == tuple}")
++    print()
++    
++    # Test with single F expression
++    print("Test: Single F expression")
++    single_f = F('field1')
++    result_single_f = query.resolve_lookup_value(single_f, None, True, False)
++    
++    print(f"Input: {single_f}")
++    print(f"Output: {result_single_f}")
++    print(f"Output type: {type(result_single_f).__name__}")
++    print(f"F expression preserved: {hasattr(result_single_f, 'resolve_expression')}")
++    
++    return True
++
++if __name__ == "__main__":
++    test_with_expressions()
++    print("Expression tests completed!")
+diff --git a/test_pickle_field_simulation.py b/test_pickle_field_simulation.py
+new file mode 100644
+index 0000000000..c068182244
+--- /dev/null
++++ b/test_pickle_field_simulation.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate the issue and fix for Query.resolve_lookup_value
++coercing list values to tuples, which affects ORM field types that are
++dependent on matching input types.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.sql.query import Query
++from django.db import models
++
++# Simulate a field type that depends on exact type matching
++# (similar to what PickledField might do)
++class PickledField:
++    """
++    Simulated PickledField that validates input types.
++    This represents field types that are dependent on matching input types.
++    """
++    
++    def __init__(self, expected_type):
++        self.expected_type = expected_type
++    
++    def validate(self, value):
++        """Validate that the value matches the expected type."""
++        if type(value) != self.expected_type:
++            raise TypeError(f"Expected {self.expected_type.__name__}, got {type(value).__name__}")
++        return True
++
++def simulate_field_validation():
++    """
++    Simulate how a field like PickledField would validate input types
++    before and after the fix.
++    """
++    
++    print("Simulating field type validation (like PickledField)...")
++    print("=" * 60)
++    
++    # Create a field that expects a list
++    list_field = PickledField(list)
++    
++    # Create a field that expects a tuple  
++    tuple_field = PickledField(tuple)
++    
++    # Create a query object
++    query = Query(None)
++    
++    print("Test 1: List input validation")
++    print("-" * 30)
++    list_input = [1, 2, 3]
++    print(f"Input: {list_input} (type: {type(list_input).__name__})")
++    
++    # Before fix simulation (what would happen with the old code)
++    try:
++        # Simulate the old behavior where lists get converted to tuples
++        old_result = tuple(list_input)
++        list_field.validate(old_result)  # This should fail
++        print("ERROR: Old behavior should have failed!")
++    except TypeError as e:
++        print(f"OK Old behavior correctly failed: {e}")
++    
++    # After fix (current behavior)
++    try:
++        new_result = query.resolve_lookup_value(list_input, None, True, False)
++        list_field.validate(new_result)  # This should pass
++        print(f"OK New behavior passes: {new_result} (type: {type(new_result).__name__})")
++    except TypeError as e:
++        print(f"ERROR: New behavior failed: {e}")
++    
++    print()
++    
++    print("Test 2: Tuple input validation")
++    print("-" * 30)
++    tuple_input = (1, 2, 3)
++    print(f"Input: {tuple_input} (type: {type(tuple_input).__name__})")
++    
++    # Test that tuples still work correctly
++    try:
++        result = query.resolve_lookup_value(tuple_input, None, True, False)
++        tuple_field.validate(result)
++        print(f"OK Tuple validation passes: {result} (type: {type(result).__name__})")
++    except TypeError as e:
++        print(f"ERROR: Tuple validation failed: {e}")
++    
++    print()
++    print("Summary:")
++    print("The fix ensures that input type is preserved, allowing field types")
++    print("that depend on exact type matching to work correctly.")
++
++if __name__ == "__main__":
++    simulate_field_validation()
+diff --git a/test_resolve_lookup_value.py b/test_resolve_lookup_value.py
+new file mode 100644
+index 0000000000..3a239f2fde
+--- /dev/null
++++ b/test_resolve_lookup_value.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the issue with Query.resolve_lookup_value 
++coercing list values to tuples.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models.sql.query import Query
++from django.db import connection
++
++def test_resolve_lookup_value():
++    """Test that resolve_lookup_value preserves the input type."""
++    
++    # Create a dummy query object
++    query = Query(None)
++    
++    # Test with list input
++    list_input = [1, 2, 3]
++    list_result = query.resolve_lookup_value(list_input, None, True, False)
++    print(f"Input: {list_input} (type: {type(list_input).__name__})")
++    print(f"Output: {list_result} (type: {type(list_result).__name__})")
++    print(f"Type preserved: {type(list_result) == type(list_input)}")
++    print()
++    
++    # Test with tuple input
++    tuple_input = (1, 2, 3)
++    tuple_result = query.resolve_lookup_value(tuple_input, None, True, False)
++    print(f"Input: {tuple_input} (type: {type(tuple_input).__name__})")
++    print(f"Output: {tuple_result} (type: {type(tuple_result).__name__})")
++    print(f"Type preserved: {type(tuple_result) == type(tuple_input)}")
++    print()
++    
++    # Test with mixed types in list
++    mixed_list = [1, 'hello', 3.14]
++    mixed_list_result = query.resolve_lookup_value(mixed_list, None, True, False)
++    print(f"Input: {mixed_list} (type: {type(mixed_list).__name__})")
++    print(f"Output: {mixed_list_result} (type: {type(mixed_list_result).__name__})")
++    print(f"Type preserved: {type(mixed_list_result) == type(mixed_list)}")
++    
++    return list_result, tuple_result, mixed_list_result
++
++if __name__ == "__main__":
++    print("Testing Query.resolve_lookup_value type preservation...")
++    print("=" * 60)
++    results = test_resolve_lookup_value()
++    
++    print("\nSummary:")
++    print("The issue is that lists are being converted to tuples!")
++    print("Expected: Input type should be preserved")
++    print("Actual: All iterables are converted to tuples")

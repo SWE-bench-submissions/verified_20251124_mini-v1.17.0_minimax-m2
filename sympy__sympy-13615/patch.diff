@@ -1,0 +1,3274 @@
+diff --git a/careful_fix.py b/careful_fix.py
+new file mode 100644
+index 0000000000..67d4bb9176
+--- /dev/null
++++ b/careful_fix.py
+@@ -0,0 +1,100 @@
++# Read the file
++with open('/testbed/sympy/sets/sets.py', 'r') as f:
++    content = f.read()
++
++# Find the exact location of the method
++lines = content.split('\n')
++start_idx = None
++end_idx = None
++
++for i, line in enumerate(lines):
++    if 'def _complement(self, other):' in line and i > 1900:  # Make sure we're in FiniteSet
++        start_idx = i
++        # Find the end - look for the next method or class definition
++        for j in range(i+1, len(lines)):
++            if lines[j].strip().startswith('def ') or lines[j].strip().startswith('class '):
++                end_idx = j
++                break
++        if end_idx is None:
++            end_idx = len(lines)
++        break
++
++print(f"Found method from line {start_idx+1} to {end_idx}")
++
++# Create the new method content
++new_lines = [
++    '    def _complement(self, other):',
++    '        if isinstance(other, Interval):',
++    '            nums = sorted(m for m in self.args if m.is_number)',
++    '            syms = [m for m in self.args if m.is_Symbol]',
++    '            ',
++    '            if other == S.Reals and nums != []:',
++    '                # Existing logic for Reals',
++    '                intervals = []  # Build up a list of intervals between the elements',
++    '                intervals += [Interval(S.NegativeInfinity, nums[0], True, True)]',
++    '                for a, b in zip(nums[:-1], nums[1:]):',
++    '                    intervals.append(Interval(a, b, True, True))  # both open',
++    '                intervals.append(Interval(nums[-1], S.Infinity, True, True))',
++    '',
++    '                if syms != []:',
++    '                    return Complement(Union(intervals, evaluate=False),',
++    '                            FiniteSet(*syms), evaluate=False)',
++    '                else:',
++    '                    return Union(intervals, evaluate=False)',
++    '            elif nums != []:',
++    '                # Handle finite intervals',
++    '                # Numbers that are definitely in the interval',
++    '                in_interval = [n for n in nums if n in other]',
++    '                # Numbers that are definitely not in the interval',
++    '                not_in_interval = [n for n in nums if n not in other]',
++    '                ',
++    '                # If all numbers are in the interval, return complement with just symbols',
++    '                if not not_in_interval:  # Empty list',
++    '                    if syms:',
++    '                        return Complement(FiniteSet(*syms), other, evaluate=False)',
++    '                    else:',
++    '                        return S.EmptySet',
++    '                # If no numbers are in the interval, return all elements',
++    '                elif not in_interval:  # Empty list',
++    '                    return self',
++    '                # Mixed case: some numbers in, some out, plus symbols',
++    '                else:',
++    '                    result_elements = syms + not_in_interval',
++    '                    if result_elements:',
++    '                        return Complement(FiniteSet(*result_elements), other, evaluate=False)',
++    '                    else:',
++    '                        return S.EmptySet',
++    '            elif syms != []:',
++    '                # Only symbols, cannot determine containment',
++    '                return Complement(FiniteSet(*syms), other, evaluate=False)',
++    '',
++    '        elif isinstance(other, FiniteSet):',
++    '            unk = []',
++    '            for i in self:',
++    '                c = sympify(other.contains(i))',
++    '                if c is not S.true and c is not S.false:',
++    '                    unk.append(i)',
++    '            unk = FiniteSet(*unk)',
++    '            if unk == self:',
++    '                return',
++    '            not_true = []',
++    '            for i in other:',
++    '                c = sympify(self.contains(i))',
++    '                if c is not S.true:',
++    '                    not_true.append(i)',
++    '            return Complement(FiniteSet(*not_true), unk)',
++    '',
++    '        return Set._complement(self, other)',
++    ''
++]
++
++# Replace the method
++if start_idx is not None and end_idx is not None:
++    new_content = '\n'.join(lines[:start_idx] + new_lines + lines[end_idx:])
++    
++    with open('/testbed/sympy/sets/sets.py', 'w') as f:
++        f.write(new_content)
++    
++    print("Method replaced successfully")
++else:
++    print("Could not find the method")
+diff --git a/debug_complement.py b/debug_complement.py
+new file mode 100644
+index 0000000000..687c0882d0
+--- /dev/null
++++ b/debug_complement.py
+@@ -0,0 +1,25 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++x, y = symbols('x y')
++
++# Test the original issue
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++
++print("Testing Complement creation with evaluate=False:")
++result = Complement(FiniteSet(x, y), b, evaluate=False)
++print("Complement(FiniteSet(x, y), Interval(-10, 10), evaluate=False) =", result)
++print("Type:", type(result))
++print()
++
++print("Testing Complement creation with evaluate=True:")
++result2 = Complement(FiniteSet(x, y), b, evaluate=True)
++print("Complement(FiniteSet(x, y), Interval(-10, 10), evaluate=True) =", result2)
++print("Type:", type(result2))
++print()
++
++# Let's also test what happens when we manually call _complement
++print("Testing FiniteSet._complement directly:")
++result3 = a._complement(b)
++print("a._complement(b) =", result3)
++print("Type:", type(result3))
+diff --git a/debug_failing_test.py b/debug_failing_test.py
+new file mode 100644
+index 0000000000..ad06a7e0c7
+--- /dev/null
++++ b/debug_failing_test.py
+@@ -0,0 +1,24 @@
++from sympy import symbols, FiniteSet, Interval, Complement, Union
++
++print("=== Debugging failing test ===")
++
++# The failing test case
++union_arg = Union(Interval(0, 2), FiniteSet(2, 3, 4))
++interval_arg = Interval(1, 3)
++
++print("Union argument:", union_arg)
++print("Interval argument:", interval_arg)
++
++result = Complement(union_arg, interval_arg)
++expected = Union(Interval(0, 1, False, True), FiniteSet(4))
++
++print("Result:", result)
++print("Expected:", expected)
++print("Are they equal?", result == expected)
++print("Result type:", type(result))
++print("Expected type:", type(expected))
++
++# Let's also test the components separately
++print("\n=== Testing components ===")
++print("Interval(0, 2) - Interval(1, 3) =", Complement(Interval(0, 2), interval_arg))
++print("FiniteSet(2, 3, 4) - Interval(1, 3) =", Complement(FiniteSet(2, 3, 4), interval_arg))
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..8ef4fae04c
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,34 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++print("=== Final Verification of PR Fix ===")
++
++# Original issue from PR description
++x, y = symbols('x y')
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++
++print("Original issue:")
++print(">>> a = FiniteSet(x, y, 2)")
++print(">>> b = Interval(-10, 10)")
++print(">>> Complement(a, b)")
++result = Complement(a, b)
++print(result)
++
++print("\nExpected behavior:")
++print("- Should show that x and y are in a complement with the interval")
++print("- Should NOT simplify to just {x, y}")
++print("- The result should be a Complement object, not a FiniteSet")
++
++print(f"\nResult type: {type(result)}")
++print(f"Is Complement: {result.is_Complement}")
++print(f"Is FiniteSet: {result.is_FiniteSet}")
++
++# Verify the fix works correctly
++if result.is_Complement and not result.is_FiniteSet:
++    print("\n✅ SUCCESS: Fix is working correctly!")
++    print("The complement is preserved as a Complement object.")
++else:
++    print("\n❌ FAILURE: Fix is not working correctly!")
++    print("The complement was incorrectly simplified to a FiniteSet.")
++
++print("\n=== Verification Complete ===")
+diff --git a/fix_complement.py b/fix_complement.py
+new file mode 100644
+index 0000000000..cac58db3cb
+--- /dev/null
++++ b/fix_complement.py
+@@ -0,0 +1,79 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/sets/sets.py', 'r') as f:
++    content = f.read()
++
++# Define the new _complement method
++new_method = '''    def _complement(self, other):
++        if isinstance(other, Interval):
++            nums = sorted(m for m in self.args if m.is_number)
++            syms = [m for m in self.args if m.is_Symbol]
++            
++            if other == S.Reals and nums != []:
++                # Existing logic for Reals
++                intervals = []  # Build up a list of intervals between the elements
++                intervals += [Interval(S.NegativeInfinity, nums[0], True, True)]
++                for a, b in zip(nums[:-1], nums[1:]):
++                    intervals.append(Interval(a, b, True, True))  # both open
++                intervals.append(Interval(nums[-1], S.Infinity, True, True))
++
++                if syms != []:
++                    return Complement(Union(intervals, evaluate=False),
++                            FiniteSet(*syms), evaluate=False)
++                else:
++                    return Union(intervals, evaluate=False)
++            elif nums != []:
++                # Handle finite intervals
++                # Numbers that are definitely in the interval
++                in_interval = [n for n in nums if n in other]
++                # Numbers that are definitely not in the interval
++                not_in_interval = [n for n in nums if n not in other]
++                
++                # If all numbers are in the interval, return complement with just symbols
++                if not_in_interval == []:
++                    if syms != []:
++                        return Complement(FiniteSet(*syms), other, evaluate=False)
++                    else:
++                        return S.EmptySet
++                # If no numbers are in the interval, return all elements
++                elif in_interval == []:
++                    return self
++                # Mixed case: some numbers in, some out, plus symbols
++                else:
++                    result_elements = syms + not_in_interval
++                    if result_elements:
++                        return Complement(FiniteSet(*result_elements), other, evaluate=False)
++                    else:
++                        return S.EmptySet
++            elif syms != []:
++                # Only symbols, can't determine containment
++                return Complement(FiniteSet(*syms), other, evaluate=False)
++
++        elif isinstance(other, FiniteSet):
++            unk = []
++            for i in self:
++                c = sympify(other.contains(i))
++                if c is not S.true and c is not S.false:
++                    unk.append(i)
++            unk = FiniteSet(*unk)
++            if unk == self:
++                return
++            not_true = []
++            for i in other:
++                c = sympify(self.contains(i))
++                if c is not S.true:
++                    not_true.append(i)
++            return Complement(FiniteSet(*not_true), unk)
++
++        return Set._complement(self, other)'''
++
++# Find the existing method and replace it
++pattern = r'    def _complement\(self, other\):.*?return Set\._complement\(self, other\)'
++new_content = re.sub(pattern, new_method, content, flags=re.DOTALL)
++
++# Write the modified content back
++with open('/testbed/sympy/sets/sets.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/fix_interval_complement.py b/fix_interval_complement.py
+new file mode 100644
+index 0000000000..06047b3479
+--- /dev/null
++++ b/fix_interval_complement.py
+@@ -0,0 +1,65 @@
++# Read the file
++with open('/testbed/sympy/sets/sets.py', 'r') as f:
++    content = f.read()
++
++# Find the Interval._complement method and replace it
++old_method = '''    def _complement(self, other):
++        if other == S.Reals:
++            a = Interval(S.NegativeInfinity, self.start,
++                         True, not self.left_open)
++            b = Interval(self.end, S.Infinity, not self.right_open, True)
++            return Union(a, b)
++
++        if isinstance(other, FiniteSet):
++            nums = [m for m in other.args if m.is_number]
++            if nums == []:
++                return None
++
++        return Set._complement(self, other)'''
++
++new_method = '''    def _complement(self, other):
++        if other == S.Reals:
++            a = Interval(S.NegativeInfinity, self.start,
++                         True, not self.left_open)
++            b = Interval(self.end, S.Infinity, not self.right_open, True)
++            return Union(a, b)
++
++        if isinstance(other, FiniteSet):
++            nums = [m for m in other.args if m.is_number]
++            syms = [m for m in other.args if m.is_Symbol]
++            
++            if nums == []:
++                # Only symbols, can't determine containment
++                return Complement(other, self, evaluate=False)
++            
++            # Separate numbers that are in the interval from those that are not
++            in_interval = [n for n in nums if n in self]
++            not_in_interval = [n for n in nums if n not in self]
++            
++            # If all numbers are in the interval, return complement with just symbols
++            if not not_in_interval:  # Empty list
++                if syms:
++                    return Complement(FiniteSet(*syms), self, evaluate=False)
++                else:
++                    return S.EmptySet
++            # If no numbers are in the interval, return all elements
++            elif not in_interval:  # Empty list
++                return other
++            # Mixed case: some numbers in, some out, plus symbols
++            else:
++                result_elements = syms + not_in_interval
++                if result_elements:
++                    return Complement(FiniteSet(*result_elements), self, evaluate=False)
++                else:
++                    return S.EmptySet
++
++        return Set._complement(self, other)'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write back
++with open('/testbed/sympy/sets/sets.py', 'w') as f:
++    f.write(new_content)
++
++print("Interval._complement method updated")
+diff --git a/fix_interval_complement_v2.py b/fix_interval_complement_v2.py
+new file mode 100644
+index 0000000000..ba46c7254d
+--- /dev/null
++++ b/fix_interval_complement_v2.py
+@@ -0,0 +1,67 @@
++# Read the file
++with open('/testbed/sympy/sets/sets.py', 'r') as f:
++    content = f.read()
++
++# Find the Interval._complement method and replace it
++old_method = '''    def _complement(self, other):
++        if other == S.Reals:
++            a = Interval(S.NegativeInfinity, self.start,
++                         True, not self.left_open)
++            b = Interval(self.end, S.Infinity, not self.right_open, True)
++            return Union(a, b)
++
++        if isinstance(other, FiniteSet):
++            nums = [m for m in other.args if m.is_number]
++            if nums == []:
++                return None
++
++        return Set._complement(self, other)'''
++
++new_method = '''    def _complement(self, other):
++        if other == S.Reals:
++            a = Interval(S.NegativeInfinity, self.start,
++                         True, not self.left_open)
++            b = Interval(self.end, S.Infinity, not self.right_open, True)
++            return Union(a, b)
++
++        if isinstance(other, FiniteSet):
++            nums = [m for m in other.args if m.is_number]
++            syms = [m for m in other.args if m.is_Symbol]
++            
++            if nums == []:
++                # Only symbols, can't determine containment
++                return Complement(other, self, evaluate=False)
++            
++            # Separate numbers that are in the interval from those that are not
++            in_interval = [n for n in nums if n in self]
++            not_in_interval = [n for n in nums if n not in self]
++            
++            # If we have symbols, we need to return a Complement
++            if syms:
++                # If all numbers are in the interval, return complement with just symbols
++                if not not_in_interval:  # Empty list
++                    return Complement(FiniteSet(*syms), self, evaluate=False)
++                # If no numbers are in the interval, return all elements
++                elif not in_interval:  # Empty list
++                    return other
++                # Mixed case: some numbers in, some out, plus symbols
++                else:
++                    result_elements = syms + not_in_interval
++                    return Complement(FiniteSet(*result_elements), self, evaluate=False)
++            else:
++                # Only numbers - return a FiniteSet with numbers not in the interval
++                if not_in_interval:
++                    return FiniteSet(*not_in_interval)
++                else:
++                    return S.EmptySet
++
++        return Set._complement(self, other)'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write back
++with open('/testbed/sympy/sets/sets.py', 'w') as f:
++    f.write(new_content)
++
++print("Interval._complement method updated")
+diff --git a/new_complement_method.txt b/new_complement_method.txt
+new file mode 100644
+index 0000000000..df1b80a571
+--- /dev/null
++++ b/new_complement_method.txt
+@@ -0,0 +1,62 @@
++    def _complement(self, other):
++        if isinstance(other, Interval):
++            nums = sorted(m for m in self.args if m.is_number)
++            syms = [m for m in self.args if m.is_Symbol]
++            
++            if other == S.Reals and nums != []:
++                # Existing logic for Reals
++                intervals = []  # Build up a list of intervals between the elements
++                intervals += [Interval(S.NegativeInfinity, nums[0], True, True)]
++                for a, b in zip(nums[:-1], nums[1:]):
++                    intervals.append(Interval(a, b, True, True))  # both open
++                intervals.append(Interval(nums[-1], S.Infinity, True, True))
++
++                if syms != []:
++                    return Complement(Union(intervals, evaluate=False),
++                            FiniteSet(*syms), evaluate=False)
++                else:
++                    return Union(intervals, evaluate=False)
++            elif nums != []:
++                # Handle finite intervals
++                # Numbers that are definitely in the interval
++                in_interval = [n for n in nums if n in other]
++                # Numbers that are definitely not in the interval
++                not_in_interval = [n for n in nums if n not in other]
++                
++                # If all numbers are in the interval, return complement with just symbols
++                if not_in_interval == []:
++                    if syms != []:
++                        return Complement(FiniteSet(*syms), other, evaluate=False)
++                    else:
++                        return S.EmptySet
++                # If no numbers are in the interval, return all elements
++                elif in_interval == []:
++                    return self
++                # Mixed case: some numbers in, some out, plus symbols
++                else:
++                    result_elements = syms + not_in_interval
++                    if result_elements:
++                        return Complement(FiniteSet(*result_elements), other, evaluate=False)
++                    else:
++                        return S.EmptySet
++            elif syms != []:
++                # Only symbols, can't determine containment
++                return Complement(FiniteSet(*syms), other, evaluate=False)
++
++        elif isinstance(other, FiniteSet):
++            unk = []
++            for i in self:
++                c = sympify(other.contains(i))
++                if c is not S.true and c is not S.false:
++                    unk.append(i)
++            unk = FiniteSet(*unk)
++            if unk == self:
++                return
++            not_true = []
++            for i in other:
++                c = sympify(self.contains(i))
++                if c is not S.true:
++                    not_true.append(i)
++            return Complement(FiniteSet(*not_true), unk)
++
++        return Set._complement(self, other)
+diff --git a/precise_fix.py b/precise_fix.py
+new file mode 100644
+index 0000000000..9c5624b720
+--- /dev/null
++++ b/precise_fix.py
+@@ -0,0 +1,102 @@
++# Read the file
++with open('/testbed/sympy/sets/sets.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the _complement method in FiniteSet
++start_line = None
++end_line = None
++for i, line in enumerate(lines):
++    if 'def _complement(self, other):' in line and i > 1930:  # Make sure we're in FiniteSet
++        start_line = i
++        # Find the end of this method (next method definition or class definition)
++        for j in range(i+1, len(lines)):
++            if lines[j].strip().startswith('def ') or lines[j].strip().startswith('class '):
++                end_line = j
++                break
++        if end_line is None:
++            end_line = len(lines)
++        break
++
++print(f"Found method at lines {start_line+1} to {end_line}")
++
++# The new method implementation
++new_method = '''    def _complement(self, other):
++        if isinstance(other, Interval):
++            nums = sorted(m for m in self.args if m.is_number)
++            syms = [m for m in self.args if m.is_Symbol]
++            
++            if other == S.Reals and nums != []:
++                # Existing logic for Reals
++                intervals = []  # Build up a list of intervals between the elements
++                intervals += [Interval(S.NegativeInfinity, nums[0], True, True)]
++                for a, b in zip(nums[:-1], nums[1:]):
++                    intervals.append(Interval(a, b, True, True))  # both open
++                intervals.append(Interval(nums[-1], S.Infinity, True, True))
++
++                if syms != []:
++                    return Complement(Union(intervals, evaluate=False),
++                            FiniteSet(*syms), evaluate=False)
++                else:
++                    return Union(intervals, evaluate=False)
++            elif nums != []:
++                # Handle finite intervals - this is the new logic
++                # Numbers that are definitely in the interval
++                in_interval = [n for n in nums if n in other]
++                # Numbers that are definitely not in the interval  
++                not_in_interval = [n for n in nums if n not in other]
++                
++                # If all numbers are in the interval, return complement with just symbols
++                if not not_in_interval:  # Empty list
++                    if syms:
++                        return Complement(FiniteSet(*syms), other, evaluate=False)
++                    else:
++                        return S.EmptySet
++                # If no numbers are in the interval, return all elements
++                elif not in_interval:  # Empty list
++                    return self
++                # Mixed case: some numbers in, some out, plus symbols
++                else:
++                    result_elements = syms + not_in_interval
++                    if result_elements:
++                        return Complement(FiniteSet(*result_elements), other, evaluate=False)
++                    else:
++                        return S.EmptySet
++            elif syms:
++                # Only symbols, can't determine containment
++                return Complement(FiniteSet(*syms), other, evaluate=False)
++
++        elif isinstance(other, FiniteSet):
++            unk = []
++            for i in self:
++                c = sympify(other.contains(i))
++                if c is not S.true and c is not S.false:
++                    unk.append(i)
++            unk = FiniteSet(*unk)
++            if unk == self:
++                return
++            not_true = []
++            for i in other:
++                c = sympify(self.contains(i))
++                if c is not S.true:
++                    not_true.append(i)
++            return Complement(FiniteSet(*not_true), unk)
++
++        return Set._complement(self, other)'''
++
++# Replace the method
++if start_line is not None and end_line is not None:
++    # Split the new method into lines
++    new_method_lines = new_method.split('\n')
++    # Keep the indentation
++    new_method_lines = ['    ' + line if line.strip() else '' for line in new_method_lines]
++    
++    # Replace the lines
++    new_lines = lines[:start_line] + new_method_lines + lines[end_line:]
++    
++    # Write back
++    with open('/testbed/sympy/sets/sets.py', 'w') as f:
++        f.writelines(new_lines)
++    
++    print("Method replaced successfully")
++else:
++    print("Could not find the method to replace")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4f895f1878
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,10 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++x, y = symbols('x y')
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++
++print("a =", a)
++print("b =", b)
++print("Complement(a, b) =", Complement(a, b))
++print("\nExpected: {x, y} \\ [-10, 10] or similar representation")
+diff --git a/sympy/sets/sets.py b/sympy/sets/sets.py
+index 917717bb74..0420c097cf 100644
+--- a/sympy/sets/sets.py
++++ b/sympy/sets/sets.py
+@@ -1000,8 +1000,34 @@ def _complement(self, other):
+ 
+         if isinstance(other, FiniteSet):
+             nums = [m for m in other.args if m.is_number]
++            syms = [m for m in other.args if m.is_Symbol]
++            
+             if nums == []:
+-                return None
++                # Only symbols, can't determine containment
++                return Complement(other, self, evaluate=False)
++            
++            # Separate numbers that are in the interval from those that are not
++            in_interval = [n for n in nums if n in self]
++            not_in_interval = [n for n in nums if n not in self]
++            
++            # If we have symbols, we need to return a Complement
++            if syms:
++                # If all numbers are in the interval, return complement with just symbols
++                if not not_in_interval:  # Empty list
++                    return Complement(FiniteSet(*syms), self, evaluate=False)
++                # If no numbers are in the interval, return all elements
++                elif not in_interval:  # Empty list
++                    return other
++                # Mixed case: some numbers in, some out, plus symbols
++                else:
++                    result_elements = syms + not_in_interval
++                    return Complement(FiniteSet(*result_elements), self, evaluate=False)
++            else:
++                # Only numbers - return a FiniteSet with numbers not in the interval
++                if not_in_interval:
++                    return FiniteSet(*not_in_interval)
++                else:
++                    return S.EmptySet
+ 
+         return Set._complement(self, other)
+ 
+diff --git a/sympy/sets/sets.py.backup b/sympy/sets/sets.py.backup
+new file mode 100644
+index 0000000000..917717bb74
+--- /dev/null
++++ b/sympy/sets/sets.py.backup
+@@ -0,0 +1,2218 @@
++from __future__ import print_function, division
++
++from itertools import product
++
++from sympy.core.sympify import (_sympify, sympify, converter,
++    SympifyError)
++from sympy.core.basic import Basic
++from sympy.core.expr import Expr
++from sympy.core.singleton import Singleton, S
++from sympy.core.evalf import EvalfMixin
++from sympy.core.numbers import Float
++from sympy.core.compatibility import (iterable, with_metaclass,
++    ordered, range, PY3)
++from sympy.core.evaluate import global_evaluate
++from sympy.core.function import FunctionClass
++from sympy.core.mul import Mul
++from sympy.core.relational import Eq, Ne
++from sympy.core.symbol import Symbol, Dummy, _uniquely_named_symbol
++from sympy.sets.contains import Contains
++from sympy.utilities.iterables import sift
++from sympy.utilities.misc import func_name, filldedent
++
++from mpmath import mpi, mpf
++from sympy.logic.boolalg import And, Or, Not, true, false
++from sympy.utilities import subsets
++
++
++class Set(Basic):
++    """
++    The base class for any kind of set.
++
++    This is not meant to be used directly as a container of items. It does not
++    behave like the builtin ``set``; see :class:`FiniteSet` for that.
++
++    Real intervals are represented by the :class:`Interval` class and unions of
++    sets by the :class:`Union` class. The empty set is represented by the
++    :class:`EmptySet` class and available as a singleton as ``S.EmptySet``.
++    """
++    is_number = False
++    is_iterable = False
++    is_interval = False
++
++    is_FiniteSet = False
++    is_Interval = False
++    is_ProductSet = False
++    is_Union = False
++    is_Intersection = None
++    is_EmptySet = None
++    is_UniversalSet = None
++    is_Complement = None
++    is_ComplexRegion = False
++
++    @staticmethod
++    def _infimum_key(expr):
++        """
++        Return infimum (if possible) else S.Infinity.
++        """
++        try:
++            infimum = expr.inf
++            assert infimum.is_comparable
++        except (NotImplementedError,
++                AttributeError, AssertionError, ValueError):
++            infimum = S.Infinity
++        return infimum
++
++    def union(self, other):
++        """
++        Returns the union of 'self' and 'other'.
++
++        Examples
++        ========
++
++        As a shortcut it is possible to use the '+' operator:
++
++        >>> from sympy import Interval, FiniteSet
++        >>> Interval(0, 1).union(Interval(2, 3))
++        Union(Interval(0, 1), Interval(2, 3))
++        >>> Interval(0, 1) + Interval(2, 3)
++        Union(Interval(0, 1), Interval(2, 3))
++        >>> Interval(1, 2, True, True) + FiniteSet(2, 3)
++        Union(Interval.Lopen(1, 2), {3})
++
++        Similarly it is possible to use the '-' operator for set differences:
++
++        >>> Interval(0, 2) - Interval(0, 1)
++        Interval.Lopen(1, 2)
++        >>> Interval(1, 3) - FiniteSet(2)
++        Union(Interval.Ropen(1, 2), Interval.Lopen(2, 3))
++
++        """
++        return Union(self, other)
++
++    def intersect(self, other):
++        """
++        Returns the intersection of 'self' and 'other'.
++
++        >>> from sympy import Interval
++
++        >>> Interval(1, 3).intersect(Interval(1, 2))
++        Interval(1, 2)
++
++        >>> from sympy import imageset, Lambda, symbols, S
++        >>> n, m = symbols('n m')
++        >>> a = imageset(Lambda(n, 2*n), S.Integers)
++        >>> a.intersect(imageset(Lambda(m, 2*m + 1), S.Integers))
++        EmptySet()
++
++        """
++        return Intersection(self, other)
++
++    def intersection(self, other):
++        """
++        Alias for :meth:`intersect()`
++        """
++        return self.intersect(other)
++
++    def _intersect(self, other):
++        """
++        This function should only be used internally
++
++        self._intersect(other) returns a new, intersected set if self knows how
++        to intersect itself with other, otherwise it returns ``None``
++
++        When making a new set class you can be assured that other will not
++        be a :class:`Union`, :class:`FiniteSet`, or :class:`EmptySet`
++
++        Used within the :class:`Intersection` class
++        """
++        return None
++
++    def is_disjoint(self, other):
++        """
++        Returns True if 'self' and 'other' are disjoint
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 2).is_disjoint(Interval(1, 2))
++        False
++        >>> Interval(0, 2).is_disjoint(Interval(3, 4))
++        True
++
++        References
++        ==========
++
++        .. [1] http://en.wikipedia.org/wiki/Disjoint_sets
++        """
++        return self.intersect(other) == S.EmptySet
++
++    def isdisjoint(self, other):
++        """
++        Alias for :meth:`is_disjoint()`
++        """
++        return self.is_disjoint(other)
++
++    def _union(self, other):
++        """
++        This function should only be used internally
++
++        self._union(other) returns a new, joined set if self knows how
++        to join itself with other, otherwise it returns ``None``.
++        It may also return a python set of SymPy Sets if they are somehow
++        simpler. If it does this it must be idempotent i.e. the sets returned
++        must return ``None`` with _union'ed with each other
++
++        Used within the :class:`Union` class
++        """
++        return None
++
++    def complement(self, universe):
++        r"""
++        The complement of 'self' w.r.t the given universe.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval, S
++        >>> Interval(0, 1).complement(S.Reals)
++        Union(Interval.open(-oo, 0), Interval.open(1, oo))
++
++        >>> Interval(0, 1).complement(S.UniversalSet)
++        UniversalSet() \ Interval(0, 1)
++
++        """
++        return Complement(universe, self)
++
++    def _complement(self, other):
++        # this behaves as other - self
++        if isinstance(other, ProductSet):
++            # For each set consider it or it's complement
++            # We need at least one of the sets to be complemented
++            # Consider all 2^n combinations.
++            # We can conveniently represent these options easily using a
++            # ProductSet
++
++            # XXX: this doesn't work if the dimensions of the sets isn't same.
++            # A - B is essentially same as A if B has a different
++            # dimensionality than A
++            switch_sets = ProductSet(FiniteSet(o, o - s) for s, o in
++                                     zip(self.sets, other.sets))
++            product_sets = (ProductSet(*set) for set in switch_sets)
++            # Union of all combinations but this one
++            return Union(p for p in product_sets if p != other)
++
++        elif isinstance(other, Interval):
++            if isinstance(self, Interval) or isinstance(self, FiniteSet):
++                return Intersection(other, self.complement(S.Reals))
++
++        elif isinstance(other, Union):
++            return Union(o - self for o in other.args)
++
++        elif isinstance(other, Complement):
++            return Complement(other.args[0], Union(other.args[1], self), evaluate=False)
++
++        elif isinstance(other, EmptySet):
++            return S.EmptySet
++
++        elif isinstance(other, FiniteSet):
++            return FiniteSet(*[el for el in other if self.contains(el) != True])
++
++    def symmetric_difference(self, other):
++        """
++        Returns symmetric difference of `self` and `other`.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval, S
++        >>> Interval(1, 3).symmetric_difference(S.Reals)
++        Union(Interval.open(-oo, 1), Interval.open(3, oo))
++        >>> Interval(1, 10).symmetric_difference(S.Reals)
++        Union(Interval.open(-oo, 1), Interval.open(10, oo))
++
++        >>> from sympy import S, EmptySet
++        >>> S.Reals.symmetric_difference(EmptySet())
++        S.Reals
++
++        References
++        ==========
++        .. [1] https://en.wikipedia.org/wiki/Symmetric_difference
++
++        """
++        return SymmetricDifference(self, other)
++
++    def _symmetric_difference(self, other):
++        return Union(Complement(self, other), Complement(other, self))
++
++    @property
++    def inf(self):
++        """
++        The infimum of 'self'
++
++        Examples
++        ========
++
++        >>> from sympy import Interval, Union
++        >>> Interval(0, 1).inf
++        0
++        >>> Union(Interval(0, 1), Interval(2, 3)).inf
++        0
++
++        """
++        return self._inf
++
++    @property
++    def _inf(self):
++        raise NotImplementedError("(%s)._inf" % self)
++
++    @property
++    def sup(self):
++        """
++        The supremum of 'self'
++
++        Examples
++        ========
++
++        >>> from sympy import Interval, Union
++        >>> Interval(0, 1).sup
++        1
++        >>> Union(Interval(0, 1), Interval(2, 3)).sup
++        3
++
++        """
++        return self._sup
++
++    @property
++    def _sup(self):
++        raise NotImplementedError("(%s)._sup" % self)
++
++    def contains(self, other):
++        """
++        Returns True if 'other' is contained in 'self' as an element.
++
++        As a shortcut it is possible to use the 'in' operator:
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 1).contains(0.5)
++        True
++        >>> 0.5 in Interval(0, 1)
++        True
++
++        """
++        other = sympify(other, strict=True)
++        ret = sympify(self._contains(other))
++        if ret is None:
++            ret = Contains(other, self, evaluate=False)
++        return ret
++
++    def _contains(self, other):
++        raise NotImplementedError("(%s)._contains(%s)" % (self, other))
++
++    def is_subset(self, other):
++        """
++        Returns True if 'self' is a subset of 'other'.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 0.5).is_subset(Interval(0, 1))
++        True
++        >>> Interval(0, 1).is_subset(Interval(0, 1, left_open=True))
++        False
++
++        """
++        if isinstance(other, Set):
++            return self.intersect(other) == self
++        else:
++            raise ValueError("Unknown argument '%s'" % other)
++
++    def issubset(self, other):
++        """
++        Alias for :meth:`is_subset()`
++        """
++        return self.is_subset(other)
++
++    def is_proper_subset(self, other):
++        """
++        Returns True if 'self' is a proper subset of 'other'.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 0.5).is_proper_subset(Interval(0, 1))
++        True
++        >>> Interval(0, 1).is_proper_subset(Interval(0, 1))
++        False
++
++        """
++        if isinstance(other, Set):
++            return self != other and self.is_subset(other)
++        else:
++            raise ValueError("Unknown argument '%s'" % other)
++
++    def is_superset(self, other):
++        """
++        Returns True if 'self' is a superset of 'other'.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 0.5).is_superset(Interval(0, 1))
++        False
++        >>> Interval(0, 1).is_superset(Interval(0, 1, left_open=True))
++        True
++
++        """
++        if isinstance(other, Set):
++            return other.is_subset(self)
++        else:
++            raise ValueError("Unknown argument '%s'" % other)
++
++    def issuperset(self, other):
++        """
++        Alias for :meth:`is_superset()`
++        """
++        return self.is_superset(other)
++
++    def is_proper_superset(self, other):
++        """
++        Returns True if 'self' is a proper superset of 'other'.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 1).is_proper_superset(Interval(0, 0.5))
++        True
++        >>> Interval(0, 1).is_proper_superset(Interval(0, 1))
++        False
++
++        """
++        if isinstance(other, Set):
++            return self != other and self.is_superset(other)
++        else:
++            raise ValueError("Unknown argument '%s'" % other)
++
++    def _eval_powerset(self):
++        raise NotImplementedError('Power set not defined for: %s' % self.func)
++
++    def powerset(self):
++        """
++        Find the Power set of 'self'.
++
++        Examples
++        ========
++
++        >>> from sympy import FiniteSet, EmptySet
++        >>> A = EmptySet()
++        >>> A.powerset()
++        {EmptySet()}
++        >>> A = FiniteSet(1, 2)
++        >>> a, b, c = FiniteSet(1), FiniteSet(2), FiniteSet(1, 2)
++        >>> A.powerset() == FiniteSet(a, b, c, EmptySet())
++        True
++
++        References
++        ==========
++
++        .. [1] http://en.wikipedia.org/wiki/Power_set
++
++        """
++        return self._eval_powerset()
++
++    @property
++    def measure(self):
++        """
++        The (Lebesgue) measure of 'self'
++
++        Examples
++        ========
++
++        >>> from sympy import Interval, Union
++        >>> Interval(0, 1).measure
++        1
++        >>> Union(Interval(0, 1), Interval(2, 3)).measure
++        2
++
++        """
++        return self._measure
++
++    @property
++    def boundary(self):
++        """
++        The boundary or frontier of a set
++
++        A point x is on the boundary of a set S if
++
++        1.  x is in the closure of S.
++            I.e. Every neighborhood of x contains a point in S.
++        2.  x is not in the interior of S.
++            I.e. There does not exist an open set centered on x contained
++            entirely within S.
++
++        There are the points on the outer rim of S.  If S is open then these
++        points need not actually be contained within S.
++
++        For example, the boundary of an interval is its start and end points.
++        This is true regardless of whether or not the interval is open.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 1).boundary
++        {0, 1}
++        >>> Interval(0, 1, True, False).boundary
++        {0, 1}
++        """
++        return self._boundary
++
++    @property
++    def is_open(self):
++        """
++        Property method to check whether a set is open.
++        A set is open if and only if it has an empty intersection with its
++        boundary.
++
++        Examples
++        ========
++        >>> from sympy import S
++        >>> S.Reals.is_open
++        True
++        """
++        if not Intersection(self, self.boundary):
++            return True
++        # We can't confidently claim that an intersection exists
++        return None
++
++    @property
++    def is_closed(self):
++        """
++        A property method to check whether a set is closed. A set is closed
++        if it's complement is an open set.
++
++        Examples
++        ========
++        >>> from sympy import Interval
++        >>> Interval(0, 1).is_closed
++        True
++        """
++        return self.boundary.is_subset(self)
++
++    @property
++    def closure(self):
++        """
++        Property method which returns the closure of a set.
++        The closure is defined as the union of the set itself and its
++        boundary.
++
++        Examples
++        ========
++        >>> from sympy import S, Interval
++        >>> S.Reals.closure
++        S.Reals
++        >>> Interval(0, 1).closure
++        Interval(0, 1)
++        """
++        return self + self.boundary
++
++    @property
++    def interior(self):
++        """
++        Property method which returns the interior of a set.
++        The interior of a set S consists all points of S that do not
++        belong to the boundary of S.
++
++        Examples
++        ========
++        >>> from sympy import Interval
++        >>> Interval(0, 1).interior
++        Interval.open(0, 1)
++        >>> Interval(0, 1).boundary.interior
++        EmptySet()
++        """
++        return self - self.boundary
++
++    @property
++    def _boundary(self):
++        raise NotImplementedError()
++
++    def _eval_imageset(self, f):
++        from sympy.sets.fancysets import ImageSet
++        return ImageSet(f, self)
++
++    @property
++    def _measure(self):
++        raise NotImplementedError("(%s)._measure" % self)
++
++    def __add__(self, other):
++        return self.union(other)
++
++    def __or__(self, other):
++        return self.union(other)
++
++    def __and__(self, other):
++        return self.intersect(other)
++
++    def __mul__(self, other):
++        return ProductSet(self, other)
++
++    def __xor__(self, other):
++        return SymmetricDifference(self, other)
++
++    def __pow__(self, exp):
++        if not sympify(exp).is_Integer and exp >= 0:
++            raise ValueError("%s: Exponent must be a positive Integer" % exp)
++        return ProductSet([self]*exp)
++
++    def __sub__(self, other):
++        return Complement(self, other)
++
++    def __contains__(self, other):
++        symb = sympify(self.contains(other))
++        if not (symb is S.true or symb is S.false):
++            raise TypeError('contains did not evaluate to a bool: %r' % symb)
++        return bool(symb)
++
++
++class ProductSet(Set):
++    """
++    Represents a Cartesian Product of Sets.
++
++    Returns a Cartesian product given several sets as either an iterable
++    or individual arguments.
++
++    Can use '*' operator on any sets for convenient shorthand.
++
++    Examples
++    ========
++
++    >>> from sympy import Interval, FiniteSet, ProductSet
++    >>> I = Interval(0, 5); S = FiniteSet(1, 2, 3)
++    >>> ProductSet(I, S)
++    Interval(0, 5) x {1, 2, 3}
++
++    >>> (2, 2) in ProductSet(I, S)
++    True
++
++    >>> Interval(0, 1) * Interval(0, 1) # The unit square
++    Interval(0, 1) x Interval(0, 1)
++
++    >>> coin = FiniteSet('H', 'T')
++    >>> set(coin**2)
++    {(H, H), (H, T), (T, H), (T, T)}
++
++
++    Notes
++    =====
++
++    - Passes most operations down to the argument sets
++    - Flattens Products of ProductSets
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Cartesian_product
++    """
++    is_ProductSet = True
++
++    def __new__(cls, *sets, **assumptions):
++        def flatten(arg):
++            if isinstance(arg, Set):
++                if arg.is_ProductSet:
++                    return sum(map(flatten, arg.args), [])
++                else:
++                    return [arg]
++            elif iterable(arg):
++                return sum(map(flatten, arg), [])
++            raise TypeError("Input must be Sets or iterables of Sets")
++        sets = flatten(list(sets))
++
++        if EmptySet() in sets or len(sets) == 0:
++            return EmptySet()
++
++        if len(sets) == 1:
++            return sets[0]
++
++        return Basic.__new__(cls, *sets, **assumptions)
++
++    def _eval_Eq(self, other):
++        if not other.is_ProductSet:
++            return
++
++        if len(self.args) != len(other.args):
++            return false
++
++        return And(*(Eq(x, y) for x, y in zip(self.args, other.args)))
++
++    def _contains(self, element):
++        """
++        'in' operator for ProductSets
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> (2, 3) in Interval(0, 5) * Interval(0, 5)
++        True
++
++        >>> (10, 10) in Interval(0, 5) * Interval(0, 5)
++        False
++
++        Passes operation on to constituent sets
++        """
++        try:
++            if len(element) != len(self.args):
++                return false
++        except TypeError:  # maybe element isn't an iterable
++            return false
++        return And(*
++            [set.contains(item) for set, item in zip(self.sets, element)])
++
++    def _intersect(self, other):
++        """
++        This function should only be used internally
++
++        See Set._intersect for docstring
++        """
++        if not other.is_ProductSet:
++            return None
++        if len(other.args) != len(self.args):
++            return S.EmptySet
++        return ProductSet(a.intersect(b)
++                for a, b in zip(self.sets, other.sets))
++
++    def _union(self, other):
++        if other.is_subset(self):
++            return self
++        if not other.is_ProductSet:
++            return None
++        if len(other.args) != len(self.args):
++            return None
++        if self.args[0] == other.args[0]:
++            return self.args[0] * Union(ProductSet(self.args[1:]),
++                                        ProductSet(other.args[1:]))
++        if self.args[-1] == other.args[-1]:
++            return Union(ProductSet(self.args[:-1]),
++                         ProductSet(other.args[:-1])) * self.args[-1]
++        return None
++
++    @property
++    def sets(self):
++        return self.args
++
++    @property
++    def _boundary(self):
++        return Union(ProductSet(b + b.boundary if i != j else b.boundary
++                                for j, b in enumerate(self.sets))
++                                for i, a in enumerate(self.sets))
++
++
++    @property
++    def is_iterable(self):
++        """
++        A property method which tests whether a set is iterable or not.
++        Returns True if set is iterable, otherwise returns False.
++
++        Examples
++        ========
++
++        >>> from sympy import FiniteSet, Interval, ProductSet
++        >>> I = Interval(0, 1)
++        >>> A = FiniteSet(1, 2, 3, 4, 5)
++        >>> I.is_iterable
++        False
++        >>> A.is_iterable
++        True
++
++        """
++        return all(set.is_iterable for set in self.sets)
++
++    def __iter__(self):
++        """
++        A method which implements is_iterable property method.
++        If self.is_iterable returns True (both constituent sets are iterable),
++        then return the Cartesian Product. Otherwise, raise TypeError.
++        """
++        if self.is_iterable:
++            return product(*self.sets)
++        else:
++            raise TypeError("Not all constituent sets are iterable")
++
++    @property
++    def _measure(self):
++        measure = 1
++        for set in self.sets:
++            measure *= set.measure
++        return measure
++
++    def __len__(self):
++        return Mul(*[len(s) for s in self.args])
++
++    def __bool__(self):
++        return all([bool(s) for s in self.args])
++
++    __nonzero__ = __bool__
++
++
++class Interval(Set, EvalfMixin):
++    """
++    Represents a real interval as a Set.
++
++    Usage:
++        Returns an interval with end points "start" and "end".
++
++        For left_open=True (default left_open is False) the interval
++        will be open on the left. Similarly, for right_open=True the interval
++        will be open on the right.
++
++    Examples
++    ========
++
++    >>> from sympy import Symbol, Interval
++    >>> Interval(0, 1)
++    Interval(0, 1)
++    >>> Interval.Ropen(0, 1)
++    Interval.Ropen(0, 1)
++    >>> Interval.Ropen(0, 1)
++    Interval.Ropen(0, 1)
++    >>> Interval.Lopen(0, 1)
++    Interval.Lopen(0, 1)
++    >>> Interval.open(0, 1)
++    Interval.open(0, 1)
++
++    >>> a = Symbol('a', real=True)
++    >>> Interval(0, a)
++    Interval(0, a)
++
++    Notes
++    =====
++    - Only real end points are supported
++    - Interval(a, b) with a > b will return the empty set
++    - Use the evalf() method to turn an Interval into an mpmath
++      'mpi' interval instance
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Interval_%28mathematics%29
++    """
++    is_Interval = True
++
++    def __new__(cls, start, end, left_open=False, right_open=False):
++
++        start = _sympify(start)
++        end = _sympify(end)
++        left_open = _sympify(left_open)
++        right_open = _sympify(right_open)
++
++        if not all(isinstance(a, (type(true), type(false)))
++            for a in [left_open, right_open]):
++            raise NotImplementedError(
++                "left_open and right_open can have only true/false values, "
++                "got %s and %s" % (left_open, right_open))
++
++        inftys = [S.Infinity, S.NegativeInfinity]
++        # Only allow real intervals (use symbols with 'is_real=True').
++        if not all(i.is_real is not False or i in inftys for i in (start, end)):
++            raise ValueError("Non-real intervals are not supported")
++
++        # evaluate if possible
++        if (end < start) == True:
++            return S.EmptySet
++        elif (end - start).is_negative:
++            return S.EmptySet
++
++        if end == start and (left_open or right_open):
++            return S.EmptySet
++        if end == start and not (left_open or right_open):
++            if start == S.Infinity or start == S.NegativeInfinity:
++                return S.EmptySet
++            return FiniteSet(end)
++
++        # Make sure infinite interval end points are open.
++        if start == S.NegativeInfinity:
++            left_open = true
++        if end == S.Infinity:
++            right_open = true
++
++        return Basic.__new__(cls, start, end, left_open, right_open)
++
++    @property
++    def start(self):
++        """
++        The left end point of 'self'.
++
++        This property takes the same value as the 'inf' property.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 1).start
++        0
++
++        """
++        return self._args[0]
++
++    _inf = left = start
++
++    @classmethod
++    def open(cls, a, b):
++        """Return an interval including neither boundary."""
++        return cls(a, b, True, True)
++
++    @classmethod
++    def Lopen(cls, a, b):
++        """Return an interval not including the left boundary."""
++        return cls(a, b, True, False)
++
++    @classmethod
++    def Ropen(cls, a, b):
++        """Return an interval not including the right boundary."""
++        return cls(a, b, False, True)
++
++    @property
++    def end(self):
++        """
++        The right end point of 'self'.
++
++        This property takes the same value as the 'sup' property.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 1).end
++        1
++
++        """
++        return self._args[1]
++
++    _sup = right = end
++
++    @property
++    def left_open(self):
++        """
++        True if 'self' is left-open.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 1, left_open=True).left_open
++        True
++        >>> Interval(0, 1, left_open=False).left_open
++        False
++
++        """
++        return self._args[2]
++
++    @property
++    def right_open(self):
++        """
++        True if 'self' is right-open.
++
++        Examples
++        ========
++
++        >>> from sympy import Interval
++        >>> Interval(0, 1, right_open=True).right_open
++        True
++        >>> Interval(0, 1, right_open=False).right_open
++        False
++
++        """
++        return self._args[3]
++
++    def _intersect(self, other):
++        """
++        This function should only be used internally
++
++        See Set._intersect for docstring
++        """
++        if other.is_EmptySet:
++            return other
++        # We only know how to intersect with other intervals
++        if not other.is_Interval:
++            return None
++
++        # handle (-oo, oo)
++        infty = S.NegativeInfinity, S.Infinity
++        if self == Interval(*infty):
++            l, r = self.left, self.right
++            if l.is_real or l in infty or r.is_real or r in infty:
++                return other
++
++        # We can't intersect [0,3] with [x,6] -- we don't know if x>0 or x<0
++        if not self._is_comparable(other):
++            return None
++
++        empty = False
++
++        if self.start <= other.end and other.start <= self.end:
++            # Get topology right.
++            if self.start < other.start:
++                start = other.start
++                left_open = other.left_open
++            elif self.start > other.start:
++                start = self.start
++                left_open = self.left_open
++            else:
++                start = self.start
++                left_open = self.left_open or other.left_open
++
++            if self.end < other.end:
++                end = self.end
++                right_open = self.right_open
++            elif self.end > other.end:
++                end = other.end
++                right_open = other.right_open
++            else:
++                end = self.end
++                right_open = self.right_open or other.right_open
++
++            if end - start == 0 and (left_open or right_open):
++                empty = True
++        else:
++            empty = True
++
++        if empty:
++            return S.EmptySet
++
++        return Interval(start, end, left_open, right_open)
++
++
++    def _complement(self, other):
++        if other == S.Reals:
++            a = Interval(S.NegativeInfinity, self.start,
++                         True, not self.left_open)
++            b = Interval(self.end, S.Infinity, not self.right_open, True)
++            return Union(a, b)
++
++        if isinstance(other, FiniteSet):
++            nums = [m for m in other.args if m.is_number]
++            if nums == []:
++                return None
++
++        return Set._complement(self, other)
++
++
++    def _union(self, other):
++        """
++        This function should only be used internally
++
++        See Set._union for docstring
++        """
++        if other.is_UniversalSet:
++            return S.UniversalSet
++        if other.is_Interval and self._is_comparable(other):
++            from sympy.functions.elementary.miscellaneous import Min, Max
++            # Non-overlapping intervals
++            end = Min(self.end, other.end)
++            start = Max(self.start, other.start)
++            if (end < start or
++               (end == start and (end not in self and end not in other))):
++                return None
++            else:
++                start = Min(self.start, other.start)
++                end = Max(self.end, other.end)
++
++                left_open = ((self.start != start or self.left_open) and
++                             (other.start != start or other.left_open))
++                right_open = ((self.end != end or self.right_open) and
++                              (other.end != end or other.right_open))
++
++                return Interval(start, end, left_open, right_open)
++
++        # If I have open end points and these endpoints are contained in other.
++        # But only in case, when endpoints are finite. Because
++        # interval does not contain oo or -oo.
++        open_left_in_other_and_finite = (self.left_open and
++                                         sympify(other.contains(self.start)) is S.true and
++                                         self.start.is_finite)
++        open_right_in_other_and_finite = (self.right_open and
++                                          sympify(other.contains(self.end)) is S.true and
++                                          self.end.is_finite)
++        if open_left_in_other_and_finite or open_right_in_other_and_finite:
++            # Fill in my end points and return
++            open_left = self.left_open and self.start not in other
++            open_right = self.right_open and self.end not in other
++            new_self = Interval(self.start, self.end, open_left, open_right)
++            return set((new_self, other))
++
++        return None
++
++    @property
++    def _boundary(self):
++        finite_points = [p for p in (self.start, self.end)
++                         if abs(p) != S.Infinity]
++        return FiniteSet(*finite_points)
++
++    def _contains(self, other):
++        if not isinstance(other, Expr) or (
++                other is S.Infinity or
++                other is S.NegativeInfinity or
++                other is S.NaN or
++                other is S.ComplexInfinity) or other.is_real is False:
++            return false
++
++        if self.start is S.NegativeInfinity and self.end is S.Infinity:
++            if not other.is_real is None:
++                return other.is_real
++
++        if self.left_open:
++            expr = other > self.start
++        else:
++            expr = other >= self.start
++
++        if self.right_open:
++            expr = And(expr, other < self.end)
++        else:
++            expr = And(expr, other <= self.end)
++
++        return _sympify(expr)
++
++    def _eval_imageset(self, f):
++        from sympy.functions.elementary.miscellaneous import Min, Max
++        from sympy.solvers.solveset import solveset
++        from sympy.core.function import diff, Lambda
++        from sympy.series import limit
++        from sympy.calculus.singularities import singularities
++        # TODO: handle functions with infinitely many solutions (eg, sin, tan)
++        # TODO: handle multivariate functions
++
++        expr = f.expr
++        if len(expr.free_symbols) > 1 or len(f.variables) != 1:
++            return
++        var = f.variables[0]
++
++        if expr.is_Piecewise:
++            result = S.EmptySet
++            domain_set = self
++            for (p_expr, p_cond) in expr.args:
++                if p_cond is true:
++                    intrvl = domain_set
++                else:
++                    intrvl = p_cond.as_set()
++                    intrvl = Intersection(domain_set, intrvl)
++
++                if p_expr.is_Number:
++                    image = FiniteSet(p_expr)
++                else:
++                    image = imageset(Lambda(var, p_expr), intrvl)
++                result = Union(result, image)
++
++                # remove the part which has been `imaged`
++                domain_set = Complement(domain_set, intrvl)
++                if domain_set.is_EmptySet:
++                    break
++            return result
++
++        if not self.start.is_comparable or not self.end.is_comparable:
++            return
++
++        try:
++            sing = [x for x in singularities(expr, var)
++                if x.is_real and x in self]
++        except NotImplementedError:
++            return
++
++        if self.left_open:
++            _start = limit(expr, var, self.start, dir="+")
++        elif self.start not in sing:
++            _start = f(self.start)
++        if self.right_open:
++            _end = limit(expr, var, self.end, dir="-")
++        elif self.end not in sing:
++            _end = f(self.end)
++
++        if len(sing) == 0:
++            solns = list(solveset(diff(expr, var), var))
++
++            extr = [_start, _end] + [f(x) for x in solns
++                                     if x.is_real and x in self]
++            start, end = Min(*extr), Max(*extr)
++
++            left_open, right_open = False, False
++            if _start <= _end:
++                # the minimum or maximum value can occur simultaneously
++                # on both the edge of the interval and in some interior
++                # point
++                if start == _start and start not in solns:
++                    left_open = self.left_open
++                if end == _end and end not in solns:
++                    right_open = self.right_open
++            else:
++                if start == _end and start not in solns:
++                    left_open = self.right_open
++                if end == _start and end not in solns:
++                    right_open = self.left_open
++
++            return Interval(start, end, left_open, right_open)
++        else:
++            return imageset(f, Interval(self.start, sing[0],
++                                        self.left_open, True)) + \
++                Union(*[imageset(f, Interval(sing[i], sing[i + 1], True, True))
++                        for i in range(0, len(sing) - 1)]) + \
++                imageset(f, Interval(sing[-1], self.end, True, self.right_open))
++
++    @property
++    def _measure(self):
++        return self.end - self.start
++
++    def to_mpi(self, prec=53):
++        return mpi(mpf(self.start._eval_evalf(prec)),
++            mpf(self.end._eval_evalf(prec)))
++
++    def _eval_evalf(self, prec):
++        return Interval(self.left._eval_evalf(prec),
++            self.right._eval_evalf(prec),
++                        left_open=self.left_open, right_open=self.right_open)
++
++    def _is_comparable(self, other):
++        is_comparable = self.start.is_comparable
++        is_comparable &= self.end.is_comparable
++        is_comparable &= other.start.is_comparable
++        is_comparable &= other.end.is_comparable
++
++        return is_comparable
++
++    @property
++    def is_left_unbounded(self):
++        """Return ``True`` if the left endpoint is negative infinity. """
++        return self.left is S.NegativeInfinity or self.left == Float("-inf")
++
++    @property
++    def is_right_unbounded(self):
++        """Return ``True`` if the right endpoint is positive infinity. """
++        return self.right is S.Infinity or self.right == Float("+inf")
++
++    def as_relational(self, x):
++        """Rewrite an interval in terms of inequalities and logic operators."""
++        x = sympify(x)
++        if self.right_open:
++            right = x < self.end
++        else:
++            right = x <= self.end
++        if self.left_open:
++            left = self.start < x
++        else:
++            left = self.start <= x
++        return And(left, right)
++
++    def _eval_Eq(self, other):
++        if not other.is_Interval:
++            if (other.is_Union or other.is_Complement or
++                other.is_Intersection or other.is_ProductSet):
++                return
++
++            return false
++
++        return And(Eq(self.left, other.left),
++                   Eq(self.right, other.right),
++                   self.left_open == other.left_open,
++                   self.right_open == other.right_open)
++
++
++class Union(Set, EvalfMixin):
++    """
++    Represents a union of sets as a :class:`Set`.
++
++    Examples
++    ========
++
++    >>> from sympy import Union, Interval
++    >>> Union(Interval(1, 2), Interval(3, 4))
++    Union(Interval(1, 2), Interval(3, 4))
++
++    The Union constructor will always try to merge overlapping intervals,
++    if possible. For example:
++
++    >>> Union(Interval(1, 2), Interval(2, 3))
++    Interval(1, 3)
++
++    See Also
++    ========
++
++    Intersection
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Union_%28set_theory%29
++    """
++    is_Union = True
++
++    def __new__(cls, *args, **kwargs):
++        evaluate = kwargs.get('evaluate', global_evaluate[0])
++
++        # flatten inputs to merge intersections and iterables
++        args = list(args)
++
++        def flatten(arg):
++            if isinstance(arg, Set):
++                if arg.is_Union:
++                    return sum(map(flatten, arg.args), [])
++                else:
++                    return [arg]
++            if iterable(arg):  # and not isinstance(arg, Set) (implicit)
++                return sum(map(flatten, arg), [])
++            raise TypeError("Input must be Sets or iterables of Sets")
++        args = flatten(args)
++
++        # Union of no sets is EmptySet
++        if len(args) == 0:
++            return S.EmptySet
++
++        # Reduce sets using known rules
++        if evaluate:
++            return Union.reduce(args)
++
++        args = list(ordered(args, Set._infimum_key))
++
++        return Basic.__new__(cls, *args)
++
++    @staticmethod
++    def reduce(args):
++        """
++        Simplify a :class:`Union` using known rules
++
++        We first start with global rules like
++        'Merge all FiniteSets'
++
++        Then we iterate through all pairs and ask the constituent sets if they
++        can simplify themselves with any other constituent
++        """
++
++        # ===== Global Rules =====
++        # Merge all finite sets
++        finite_sets = [x for x in args if x.is_FiniteSet]
++        if len(finite_sets) > 1:
++            a = (x for set in finite_sets for x in set)
++            finite_set = FiniteSet(*a)
++            args = [finite_set] + [x for x in args if not x.is_FiniteSet]
++
++        # ===== Pair-wise Rules =====
++        # Here we depend on rules built into the constituent sets
++        args = set(args)
++        new_args = True
++        while(new_args):
++            for s in args:
++                new_args = False
++                for t in args - set((s,)):
++                    new_set = s._union(t)
++                    # This returns None if s does not know how to intersect
++                    # with t. Returns the newly intersected set otherwise
++                    if new_set is not None:
++                        if not isinstance(new_set, set):
++                            new_set = set((new_set, ))
++                        new_args = (args - set((s, t))).union(new_set)
++                        break
++                if new_args:
++                    args = new_args
++                    break
++
++        if len(args) == 1:
++            return args.pop()
++        else:
++            return Union(args, evaluate=False)
++
++    def _complement(self, universe):
++        # DeMorgan's Law
++        return Intersection(s.complement(universe) for s in self.args)
++
++    @property
++    def _inf(self):
++        # We use Min so that sup is meaningful in combination with symbolic
++        # interval end points.
++        from sympy.functions.elementary.miscellaneous import Min
++        return Min(*[set.inf for set in self.args])
++
++    @property
++    def _sup(self):
++        # We use Max so that sup is meaningful in combination with symbolic
++        # end points.
++        from sympy.functions.elementary.miscellaneous import Max
++        return Max(*[set.sup for set in self.args])
++
++    def _contains(self, other):
++        return Or(*[set.contains(other) for set in self.args])
++
++    @property
++    def _measure(self):
++        # Measure of a union is the sum of the measures of the sets minus
++        # the sum of their pairwise intersections plus the sum of their
++        # triple-wise intersections minus ... etc...
++
++        # Sets is a collection of intersections and a set of elementary
++        # sets which made up those intersections (called "sos" for set of sets)
++        # An example element might of this list might be:
++        #    ( {A,B,C}, A.intersect(B).intersect(C) )
++
++        # Start with just elementary sets (  ({A}, A), ({B}, B), ... )
++        # Then get and subtract (  ({A,B}, (A int B), ... ) while non-zero
++        sets = [(FiniteSet(s), s) for s in self.args]
++        measure = 0
++        parity = 1
++        while sets:
++            # Add up the measure of these sets and add or subtract it to total
++            measure += parity * sum(inter.measure for sos, inter in sets)
++
++            # For each intersection in sets, compute the intersection with every
++            # other set not already part of the intersection.
++            sets = ((sos + FiniteSet(newset), newset.intersect(intersection))
++                    for sos, intersection in sets for newset in self.args
++                    if newset not in sos)
++
++            # Clear out sets with no measure
++            sets = [(sos, inter) for sos, inter in sets if inter.measure != 0]
++
++            # Clear out duplicates
++            sos_list = []
++            sets_list = []
++            for set in sets:
++                if set[0] in sos_list:
++                    continue
++                else:
++                    sos_list.append(set[0])
++                    sets_list.append(set)
++            sets = sets_list
++
++            # Flip Parity - next time subtract/add if we added/subtracted here
++            parity *= -1
++        return measure
++
++    @property
++    def _boundary(self):
++        def boundary_of_set(i):
++            """ The boundary of set i minus interior of all other sets """
++            b = self.args[i].boundary
++            for j, a in enumerate(self.args):
++                if j != i:
++                    b = b - a.interior
++            return b
++        return Union(map(boundary_of_set, range(len(self.args))))
++
++    def _eval_imageset(self, f):
++        return Union(imageset(f, arg) for arg in self.args)
++
++    def as_relational(self, symbol):
++        """Rewrite a Union in terms of equalities and logic operators. """
++        if len(self.args) == 2:
++            a, b = self.args
++            if (a.sup == b.inf and a.inf is S.NegativeInfinity
++                    and b.sup is S.Infinity):
++                return And(Ne(symbol, a.sup), symbol < b.sup, symbol > a.inf)
++        return Or(*[set.as_relational(symbol) for set in self.args])
++
++    @property
++    def is_iterable(self):
++        return all(arg.is_iterable for arg in self.args)
++
++    def _eval_evalf(self, prec):
++        try:
++            return Union(set._eval_evalf(prec) for set in self.args)
++        except (TypeError, ValueError, NotImplementedError):
++            import sys
++            raise (TypeError("Not all sets are evalf-able"),
++                   None,
++                   sys.exc_info()[2])
++
++    def __iter__(self):
++        import itertools
++
++        # roundrobin recipe taken from itertools documentation:
++        # https://docs.python.org/2/library/itertools.html#recipes
++        def roundrobin(*iterables):
++            "roundrobin('ABC', 'D', 'EF') --> A D E B F C"
++            # Recipe credited to George Sakkis
++            pending = len(iterables)
++            if PY3:
++                nexts = itertools.cycle(iter(it).__next__ for it in iterables)
++            else:
++                nexts = itertools.cycle(iter(it).next for it in iterables)
++            while pending:
++                try:
++                    for next in nexts:
++                        yield next()
++                except StopIteration:
++                    pending -= 1
++                    nexts = itertools.cycle(itertools.islice(nexts, pending))
++
++        if all(set.is_iterable for set in self.args):
++            return roundrobin(*(iter(arg) for arg in self.args))
++        else:
++            raise TypeError("Not all constituent sets are iterable")
++
++class Intersection(Set):
++    """
++    Represents an intersection of sets as a :class:`Set`.
++
++    Examples
++    ========
++
++    >>> from sympy import Intersection, Interval
++    >>> Intersection(Interval(1, 3), Interval(2, 4))
++    Interval(2, 3)
++
++    We often use the .intersect method
++
++    >>> Interval(1,3).intersect(Interval(2,4))
++    Interval(2, 3)
++
++    See Also
++    ========
++
++    Union
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Intersection_%28set_theory%29
++    """
++    is_Intersection = True
++
++    def __new__(cls, *args, **kwargs):
++        evaluate = kwargs.get('evaluate', global_evaluate[0])
++
++        # flatten inputs to merge intersections and iterables
++        args = list(args)
++
++        def flatten(arg):
++            if isinstance(arg, Set):
++                if arg.is_Intersection:
++                    return sum(map(flatten, arg.args), [])
++                else:
++                    return [arg]
++            if iterable(arg):  # and not isinstance(arg, Set) (implicit)
++                return sum(map(flatten, arg), [])
++            raise TypeError("Input must be Sets or iterables of Sets")
++        args = flatten(args)
++
++        if len(args) == 0:
++            return S.UniversalSet
++
++        # args can't be ordered for Partition see issue #9608
++        if 'Partition' not in [type(a).__name__ for a in args]:
++            args = list(ordered(args, Set._infimum_key))
++
++        # Reduce sets using known rules
++        if evaluate:
++            return Intersection.reduce(args)
++
++        return Basic.__new__(cls, *args)
++
++    @property
++    def is_iterable(self):
++        return any(arg.is_iterable for arg in self.args)
++
++    @property
++    def _inf(self):
++        raise NotImplementedError()
++
++    @property
++    def _sup(self):
++        raise NotImplementedError()
++
++    def _eval_imageset(self, f):
++        return Intersection(imageset(f, arg) for arg in self.args)
++
++    def _contains(self, other):
++        return And(*[set.contains(other) for set in self.args])
++
++    def __iter__(self):
++        no_iter = True
++        for s in self.args:
++            if s.is_iterable:
++                no_iter = False
++                other_sets = set(self.args) - set((s,))
++                other = Intersection(other_sets, evaluate=False)
++                for x in s:
++                    c = sympify(other.contains(x))
++                    if c is S.true:
++                        yield x
++                    elif c is S.false:
++                        pass
++                    else:
++                        yield c
++
++        if no_iter:
++            raise ValueError("None of the constituent sets are iterable")
++
++    @staticmethod
++    def _handle_finite_sets(args):
++        from sympy.core.logic import fuzzy_and, fuzzy_bool
++        from sympy.core.compatibility import zip_longest
++
++        fs_args, other = sift(args, lambda x: x.is_FiniteSet,
++            binary=True)
++        if not fs_args:
++            return
++        s = fs_args[0]
++        fs_args = fs_args[1:]
++
++        res = []
++        unk = []
++        for x in s:
++            c = fuzzy_and(fuzzy_bool(o.contains(x))
++                for o in fs_args + other)
++            if c:
++                res.append(x)
++            elif c is None:
++                unk.append(x)
++            else:
++                pass  # drop arg
++        res = FiniteSet(
++            *res, evaluate=False) if res else S.EmptySet
++        if unk:
++            symbolic_s_list = [x for x in s if x.has(Symbol)]
++            non_symbolic_s = s - FiniteSet(
++                *symbolic_s_list, evaluate=False)
++            while fs_args:
++                v = fs_args.pop()
++                if all(i == j for i, j in zip_longest(
++                        symbolic_s_list,
++                        (x for x in v if x.has(Symbol)))):
++                    # all the symbolic elements of `v` are the same
++                    # as in `s` so remove the non-symbol containing
++                    # expressions from `unk`, since they cannot be
++                    # contained
++                    for x in non_symbolic_s:
++                        if x in unk:
++                            unk.remove(x)
++                else:
++                    # if only a subset of elements in `s` are
++                    # contained in `v` then remove them from `v`
++                    # and add this as a new arg
++                    contained = [x for x in symbolic_s_list
++                        if sympify(v.contains(x)) is S.true]
++                    if contained != symbolic_s_list:
++                        other.append(
++                            v - FiniteSet(
++                            *contained, evaluate=False))
++                    else:
++                        pass  # for coverage
++
++            other_sets = Intersection(*other)
++            if not other_sets:
++                return S.EmptySet  # b/c we use evaluate=False below
++            res += Intersection(
++                FiniteSet(*unk),
++                other_sets, evaluate=False)
++        return res
++
++    @staticmethod
++    def reduce(args):
++        """
++        Return a simplified intersection by applying rules.
++
++        We first start with global rules like
++        'if any empty sets, return empty set' and 'distribute unions'.
++
++        Then we iterate through all pairs and ask the constituent sets if they
++        can simplify themselves with any other constituent
++        """
++        from sympy.simplify.simplify import clear_coefficients
++
++        # ===== Global Rules =====
++        # If any EmptySets return EmptySet
++        if any(s.is_EmptySet for s in args):
++            return S.EmptySet
++
++        # Handle Finite sets
++        rv = Intersection._handle_finite_sets(args)
++        if rv is not None:
++            return rv
++
++        # If any of the sets are unions, return a Union of Intersections
++        for s in args:
++            if s.is_Union:
++                other_sets = set(args) - set((s,))
++                if len(other_sets) > 0:
++                    other = Intersection(other_sets)
++                    return Union(Intersection(arg, other) for arg in s.args)
++                else:
++                    return Union(arg for arg in s.args)
++
++        for s in args:
++            if s.is_Complement:
++                args.remove(s)
++                other_sets = args + [s.args[0]]
++                return Complement(Intersection(*other_sets), s.args[1])
++
++        # At this stage we are guaranteed not to have any
++        # EmptySets, FiniteSets, or Unions in the intersection
++
++        # ===== Pair-wise Rules =====
++        # Here we depend on rules built into the constituent sets
++        args = set(args)
++        new_args = True
++        while(new_args):
++            for s in args:
++                new_args = False
++                for t in args - set((s,)):
++                    new_set = s._intersect(t)
++                    # This returns None if s does not know how to intersect
++                    # with t. Returns the newly intersected set otherwise
++                    if new_set is not None:
++                        new_args = (args - set((s, t))).union(set((new_set, )))
++                        break
++                if new_args:
++                    args = new_args
++                    break
++
++        if len(args) == 1:
++            return args.pop()
++        else:
++            return Intersection(args, evaluate=False)
++
++    def as_relational(self, symbol):
++        """Rewrite an Intersection in terms of equalities and logic operators"""
++        return And(*[set.as_relational(symbol) for set in self.args])
++
++
++class Complement(Set, EvalfMixin):
++    r"""Represents the set difference or relative complement of a set with
++    another set.
++
++    `A - B = \{x \in A| x \\notin B\}`
++
++
++    Examples
++    ========
++
++    >>> from sympy import Complement, FiniteSet
++    >>> Complement(FiniteSet(0, 1, 2), FiniteSet(1))
++    {0, 2}
++
++    See Also
++    =========
++
++    Intersection, Union
++
++    References
++    ==========
++
++    .. [1] http://mathworld.wolfram.com/ComplementSet.html
++    """
++
++    is_Complement = True
++
++    def __new__(cls, a, b, evaluate=True):
++        if evaluate:
++            return Complement.reduce(a, b)
++
++        return Basic.__new__(cls, a, b)
++
++    @staticmethod
++    def reduce(A, B):
++        """
++        Simplify a :class:`Complement`.
++
++        """
++        if B == S.UniversalSet or A.is_subset(B):
++            return EmptySet()
++
++        if isinstance(B, Union):
++            return Intersection(s.complement(A) for s in B.args)
++
++        result = B._complement(A)
++        if result != None:
++            return result
++        else:
++            return Complement(A, B, evaluate=False)
++
++    def _contains(self, other):
++        A = self.args[0]
++        B = self.args[1]
++        return And(A.contains(other), Not(B.contains(other)))
++
++
++class EmptySet(with_metaclass(Singleton, Set)):
++    """
++    Represents the empty set. The empty set is available as a singleton
++    as S.EmptySet.
++
++    Examples
++    ========
++
++    >>> from sympy import S, Interval
++    >>> S.EmptySet
++    EmptySet()
++
++    >>> Interval(1, 2).intersect(S.EmptySet)
++    EmptySet()
++
++    See Also
++    ========
++
++    UniversalSet
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Empty_set
++    """
++    is_EmptySet = True
++    is_FiniteSet = True
++
++    def _intersect(self, other):
++        return S.EmptySet
++
++    @property
++    def _measure(self):
++        return 0
++
++    def _contains(self, other):
++        return false
++
++    def as_relational(self, symbol):
++        return false
++
++    def __len__(self):
++        return 0
++
++    def _union(self, other):
++        return other
++
++    def __iter__(self):
++        return iter([])
++
++    def _eval_imageset(self, f):
++        return self
++
++    def _eval_powerset(self):
++        return FiniteSet(self)
++
++    @property
++    def _boundary(self):
++        return self
++
++    def _complement(self, other):
++        return other
++
++    def _symmetric_difference(self, other):
++        return other
++
++
++class UniversalSet(with_metaclass(Singleton, Set)):
++    """
++    Represents the set of all things.
++    The universal set is available as a singleton as S.UniversalSet
++
++    Examples
++    ========
++
++    >>> from sympy import S, Interval
++    >>> S.UniversalSet
++    UniversalSet()
++
++    >>> Interval(1, 2).intersect(S.UniversalSet)
++    Interval(1, 2)
++
++    See Also
++    ========
++
++    EmptySet
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Universal_set
++    """
++
++    is_UniversalSet = True
++
++    def _intersect(self, other):
++        return other
++
++    def _complement(self, other):
++        return S.EmptySet
++
++    def _symmetric_difference(self, other):
++        return other
++
++    @property
++    def _measure(self):
++        return S.Infinity
++
++    def _contains(self, other):
++        return true
++
++    def as_relational(self, symbol):
++        return true
++
++    def _union(self, other):
++        return self
++
++    @property
++    def _boundary(self):
++        return EmptySet()
++
++
++class FiniteSet(Set, EvalfMixin):
++    """
++    Represents a finite set of discrete numbers
++
++    Examples
++    ========
++
++    >>> from sympy import FiniteSet
++    >>> FiniteSet(1, 2, 3, 4)
++    {1, 2, 3, 4}
++    >>> 3 in FiniteSet(1, 2, 3, 4)
++    True
++
++    >>> members = [1, 2, 3, 4]
++    >>> f = FiniteSet(*members)
++    >>> f
++    {1, 2, 3, 4}
++    >>> f - FiniteSet(2)
++    {1, 3, 4}
++    >>> f + FiniteSet(2, 5)
++    {1, 2, 3, 4, 5}
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Finite_set
++    """
++    is_FiniteSet = True
++    is_iterable = True
++
++    def __new__(cls, *args, **kwargs):
++        evaluate = kwargs.get('evaluate', global_evaluate[0])
++        if evaluate:
++            args = list(map(sympify, args))
++
++            if len(args) == 0:
++                return EmptySet()
++        else:
++            args = list(map(sympify, args))
++
++        args = list(ordered(frozenset(tuple(args)), Set._infimum_key))
++        obj = Basic.__new__(cls, *args)
++        obj._elements = frozenset(args)
++        return obj
++
++    def _eval_Eq(self, other):
++        if not other.is_FiniteSet:
++            if (other.is_Union or other.is_Complement or
++                other.is_Intersection or other.is_ProductSet):
++                return
++
++            return false
++
++        if len(self) != len(other):
++            return false
++
++        return And(*(Eq(x, y) for x, y in zip(self.args, other.args)))
++
++    def __iter__(self):
++        return iter(self.args)
++
++    def _intersect(self, other):
++        """
++        This function should only be used internally
++
++        See Set._intersect for docstring
++        """
++        if isinstance(other, self.__class__):
++            return self.__class__(*(self._elements & other._elements))
++        return self.__class__(*[el for el in self if el in other])
++
++    def _complement(self, other):
++        if isinstance(other, Interval):
++            nums = sorted(m for m in self.args if m.is_number)
++            if other == S.Reals and nums != []:
++                syms = [m for m in self.args if m.is_Symbol]
++                # Reals cannot contain elements other than numbers and symbols.
++
++                intervals = []  # Build up a list of intervals between the elements
++                intervals += [Interval(S.NegativeInfinity, nums[0], True, True)]
++                for a, b in zip(nums[:-1], nums[1:]):
++                    intervals.append(Interval(a, b, True, True))  # both open
++                intervals.append(Interval(nums[-1], S.Infinity, True, True))
++
++                if syms != []:
++                    return Complement(Union(intervals, evaluate=False),
++                            FiniteSet(*syms), evaluate=False)
++                else:
++                    return Union(intervals, evaluate=False)
++            elif nums == []:
++                return None
++
++        elif isinstance(other, FiniteSet):
++            unk = []
++            for i in self:
++                c = sympify(other.contains(i))
++                if c is not S.true and c is not S.false:
++                    unk.append(i)
++            unk = FiniteSet(*unk)
++            if unk == self:
++                return
++            not_true = []
++            for i in other:
++                c = sympify(self.contains(i))
++                if c is not S.true:
++                    not_true.append(i)
++            return Complement(FiniteSet(*not_true), unk)
++
++        return Set._complement(self, other)
++
++
++    def _union(self, other):
++        """
++        This function should only be used internally
++
++        See Set._union for docstring
++        """
++        if other.is_FiniteSet:
++            return FiniteSet(*(self._elements | other._elements))
++
++        # If other set contains one of my elements, remove it from myself
++        if any(sympify(other.contains(x)) is S.true for x in self):
++            return set((
++                FiniteSet(*[x for x in self
++                    if other.contains(x) != True]), other))
++
++        return None
++
++
++    def _contains(self, other):
++        """
++        Tests whether an element, other, is in the set.
++
++        Relies on Python's set class. This tests for object equality
++        All inputs are sympified
++
++        Examples
++        ========
++
++        >>> from sympy import FiniteSet
++        >>> 1 in FiniteSet(1, 2)
++        True
++        >>> 5 in FiniteSet(1, 2)
++        False
++
++        """
++        r = false
++        for e in self._elements:
++            # override global evaluation so we can use Eq to do
++            # do the evaluation
++            t = Eq(e, other, evaluate=True)
++            if t is true:
++                return t
++            elif t is not false:
++                r = None
++        return r
++
++    def _eval_imageset(self, f):
++        return FiniteSet(*map(f, self))
++
++    @property
++    def _boundary(self):
++        return self
++
++    @property
++    def _inf(self):
++        from sympy.functions.elementary.miscellaneous import Min
++        return Min(*self)
++
++    @property
++    def _sup(self):
++        from sympy.functions.elementary.miscellaneous import Max
++        return Max(*self)
++
++    @property
++    def measure(self):
++        return 0
++
++    def __len__(self):
++        return len(self.args)
++
++    def as_relational(self, symbol):
++        """Rewrite a FiniteSet in terms of equalities and logic operators. """
++        from sympy.core.relational import Eq
++        return Or(*[Eq(symbol, elem) for elem in self])
++
++    def compare(self, other):
++        return (hash(self) - hash(other))
++
++    def _eval_evalf(self, prec):
++        return FiniteSet(*[elem._eval_evalf(prec) for elem in self])
++
++    def _hashable_content(self):
++        return (self._elements,)
++
++    @property
++    def _sorted_args(self):
++        return tuple(ordered(self.args, Set._infimum_key))
++
++    def _eval_powerset(self):
++        return self.func(*[self.func(*s) for s in subsets(self.args)])
++
++    def __ge__(self, other):
++        if not isinstance(other, Set):
++            raise TypeError("Invalid comparison of set with %s" % func_name(other))
++        return other.is_subset(self)
++
++    def __gt__(self, other):
++        if not isinstance(other, Set):
++            raise TypeError("Invalid comparison of set with %s" % func_name(other))
++        return self.is_proper_superset(other)
++
++    def __le__(self, other):
++        if not isinstance(other, Set):
++            raise TypeError("Invalid comparison of set with %s" % func_name(other))
++        return self.is_subset(other)
++
++    def __lt__(self, other):
++        if not isinstance(other, Set):
++            raise TypeError("Invalid comparison of set with %s" % func_name(other))
++        return self.is_proper_subset(other)
++
++
++converter[set] = lambda x: FiniteSet(*x)
++converter[frozenset] = lambda x: FiniteSet(*x)
++
++
++class SymmetricDifference(Set):
++    """Represents the set of elements which are in either of the
++    sets and not in their intersection.
++
++    Examples
++    ========
++
++    >>> from sympy import SymmetricDifference, FiniteSet
++    >>> SymmetricDifference(FiniteSet(1, 2, 3), FiniteSet(3, 4, 5))
++    {1, 2, 4, 5}
++
++    See Also
++    ========
++
++    Complement, Union
++
++    References
++    ==========
++
++    .. [1] http://en.wikipedia.org/wiki/Symmetric_difference
++    """
++
++    is_SymmetricDifference = True
++
++    def __new__(cls, a, b, evaluate=True):
++        if evaluate:
++            return SymmetricDifference.reduce(a, b)
++
++        return Basic.__new__(cls, a, b)
++
++    @staticmethod
++    def reduce(A, B):
++        result = B._symmetric_difference(A)
++        if result is not None:
++            return result
++        else:
++            return SymmetricDifference(A, B, evaluate=False)
++
++
++def imageset(*args):
++    r"""
++    Return an image of the set under transformation ``f``.
++
++    If this function can't compute the image, it returns an
++    unevaluated ImageSet object.
++
++    .. math::
++        { f(x) | x \in self }
++
++    Examples
++    ========
++
++    >>> from sympy import S, Interval, Symbol, imageset, sin, Lambda
++    >>> from sympy.abc import x, y
++
++    >>> imageset(x, 2*x, Interval(0, 2))
++    Interval(0, 4)
++
++    >>> imageset(lambda x: 2*x, Interval(0, 2))
++    Interval(0, 4)
++
++    >>> imageset(Lambda(x, sin(x)), Interval(-2, 1))
++    ImageSet(Lambda(x, sin(x)), Interval(-2, 1))
++
++    >>> imageset(sin, Interval(-2, 1))
++    ImageSet(Lambda(x, sin(x)), Interval(-2, 1))
++    >>> imageset(lambda y: x + y, Interval(-2, 1))
++    ImageSet(Lambda(_x, _x + x), Interval(-2, 1))
++
++    Expressions applied to the set of Integers are simplified
++    to show as few negatives as possible and linear expressions
++    are converted to a canonical form. If this is not desirable
++    then the unevaluated ImageSet should be used.
++
++    >>> imageset(x, -2*x + 5, S.Integers)
++    ImageSet(Lambda(x, 2*x + 1), S.Integers)
++
++    See Also
++    ========
++
++    sympy.sets.fancysets.ImageSet
++
++    """
++    from sympy.core import Lambda
++    from sympy.sets.fancysets import ImageSet
++
++    if len(args) not in (2, 3):
++        raise ValueError('imageset expects 2 or 3 args, got: %s' % len(args))
++
++    set = args[-1]
++    if not isinstance(set, Set):
++        name = func_name(set)
++        raise ValueError(
++            'last argument should be a set, not %s' % name)
++
++    if len(args) == 3:
++        f = Lambda(*args[:2])
++    elif len(args) == 2:
++        f = args[0]
++        if isinstance(f, Lambda):
++            pass
++        elif (
++                isinstance(f, FunctionClass) # like cos
++                or func_name(f) == '<lambda>'
++                ):
++            var = _uniquely_named_symbol(Symbol('x'), f(Dummy()))
++            expr = f(var)
++            f = Lambda(var, expr)
++        else:
++            raise TypeError(filldedent('''
++        expecting lambda, Lambda, or FunctionClass, not \'%s\'''' %
++        func_name(f)))
++
++    r = set._eval_imageset(f)
++    if isinstance(r, ImageSet):
++        f, set = r.args
++
++    if f.variables[0] == f.expr:
++        return set
++
++    if isinstance(set, ImageSet):
++        if len(set.lamda.variables) == 1 and len(f.variables) == 1:
++            return imageset(Lambda(set.lamda.variables[0],
++                                   f.expr.subs(f.variables[0], set.lamda.expr)),
++                            set.base_set)
++
++    if r is not None:
++        return r
++
++    return ImageSet(f, set)
+diff --git a/test_complement_debug.py b/test_complement_debug.py
+new file mode 100644
+index 0000000000..d5bba1d75d
+--- /dev/null
++++ b/test_complement_debug.py
+@@ -0,0 +1,27 @@
++from sympy import symbols, FiniteSet, Interval, Complement, S
++
++x, y = symbols('x y')
++
++# Test case 1: FiniteSet with symbols and numbers, Interval finite
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++print("Test 1: FiniteSet(x, y, 2) - Interval(-10, 10)")
++print("a =", a)
++print("b =", b)
++print("Complement(a, b) =", Complement(a, b))
++print()
++
++# Test case 2: FiniteSet with symbols and numbers, Interval = Reals
++c = FiniteSet(x, y, 2)
++d = S.Reals
++print("Test 2: FiniteSet(x, y, 2) - Reals")
++print("c =", c)
++print("d =", d)
++print("Complement(c, d) =", Complement(c, d))
++print()
++
++# Test case 3: Check what numbers are in the interval
++print("Test 3: Check membership")
++print("2 in Interval(-10, 10) =", 2 in b)
++print("x in Interval(-10, 10) =", b.contains(x))
++print("y in Interval(-10, 10) =", b.contains(y))
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8d34a08156
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,61 @@
++from sympy import symbols, FiniteSet, Interval, Complement, S
++
++x, y = symbols('x y')
++
++print("=== Testing various cases ===")
++
++# Test 1: Original issue - symbols and numbers
++print("\n1. Original issue: FiniteSet(x, y, 2) - Interval(-10, 10)")
++a1 = FiniteSet(x, y, 2)
++b1 = Interval(-10, 10)
++result1 = Complement(a1, b1)
++print(f"Result: {result1}")
++print(f"Type: {type(result1)}")
++
++# Test 2: Only symbols
++print("\n2. Only symbols: FiniteSet(x, y) - Interval(-10, 10)")
++a2 = FiniteSet(x, y)
++b2 = Interval(-10, 10)
++result2 = Complement(a2, b2)
++print(f"Result: {result2}")
++print(f"Type: {type(result2)}")
++
++# Test 3: Only numbers, all in interval
++print("\n3. Only numbers (all in): FiniteSet(2, 5) - Interval(-10, 10)")
++a3 = FiniteSet(2, 5)
++b3 = Interval(-10, 10)
++result3 = Complement(a3, b3)
++print(f"Result: {result3}")
++print(f"Type: {type(result3)}")
++
++# Test 4: Only numbers, none in interval
++print("\n4. Only numbers (none in): FiniteSet(15, 20) - Interval(-10, 10)")
++a4 = FiniteSet(15, 20)
++b4 = Interval(-10, 10)
++result4 = Complement(a4, b4)
++print(f"Result: {result4}")
++print(f"Type: {type(result4)}")
++
++# Test 5: Mixed - some numbers in, some out, plus symbols
++print("\n5. Mixed case: FiniteSet(x, y, 2, 15) - Interval(-10, 10)")
++a5 = FiniteSet(x, y, 2, 15)
++b5 = Interval(-10, 10)
++result5 = Complement(a5, b5)
++print(f"Result: {result5}")
++print(f"Type: {type(result5)}")
++
++# Test 6: Empty set
++print("\n6. Empty set: FiniteSet() - Interval(-10, 10)")
++a6 = FiniteSet()
++b6 = Interval(-10, 10)
++result6 = Complement(a6, b6)
++print(f"Result: {result6}")
++print(f"Type: {type(result6)}")
++
++# Test 7: Reals case (should still work)
++print("\n7. Reals case: FiniteSet(x, y, 2) - S.Reals")
++a7 = FiniteSet(x, y, 2)
++b7 = S.Reals
++result7 = Complement(a7, b7)
++print(f"Result: {result7}")
++print(f"Type: {type(result7)}")
+diff --git a/test_debug_numbers.py b/test_debug_numbers.py
+new file mode 100644
+index 0000000000..ec2391180b
+--- /dev/null
++++ b/test_debug_numbers.py
+@@ -0,0 +1,33 @@
++from sympy import symbols, FiniteSet, Interval, Complement, S
++
++x, y = symbols('x y')
++
++# Test case: FiniteSet with both symbols and numbers
++a = FiniteSet(x, y, 2, 15)
++b = Interval(-10, 10)
++
++print("Test: FiniteSet(x, y, 2, 15) - Interval(-10, 10)")
++print("a =", a)
++print("b =", b)
++print()
++
++# Let's manually trace what _complement should do
++nums = sorted([m for m in a.args if m.is_number])
++syms = [m for m in a.args if m.is_Symbol]
++
++print("nums =", nums)
++print("syms =", syms)
++print()
++
++# Filter numbers that are in the interval
++in_interval = [n for n in nums if n in b]
++not_in_interval = [n for n in nums if n not in b]
++
++print("Numbers in interval:", in_interval)
++print("Numbers not in interval:", not_in_interval)
++print()
++
++# What should the result be?
++result_elements = syms + not_in_interval
++print("Expected result elements:", result_elements)
++print("Expected result:", FiniteSet(*result_elements))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..9920fdad7c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,57 @@
++from sympy import symbols, FiniteSet, Interval, Complement, S, pi, sqrt
++
++print("=== Testing edge cases ===")
++
++# Test 1: Symbols with assumptions
++x_real = symbols('x', real=True)
++y_complex = symbols('y', complex=True)
++
++print("\n1. Symbols with assumptions:")
++a1 = FiniteSet(x_real, y_complex, 2)
++b1 = Interval(-10, 10)
++result1 = Complement(a1, b1)
++print(f"Complement(FiniteSet(x_real, y_complex, 2), Interval(-10, 10)) = {result1}")
++
++# Test 2: Complex expressions
++print("\n2. Complex expressions:")
++a2 = FiniteSet(pi, sqrt(2), 2)
++b2 = Interval(0, 4)
++result2 = Complement(a2, b2)
++print(f"Complement(FiniteSet(pi, sqrt(2), 2), Interval(0, 4)) = {result2}")
++
++# Test 3: Open interval
++print("\n3. Open interval:")
++a3 = FiniteSet(x_real, 2, 5)
++b3 = Interval(0, 10, left_open=True, right_open=True)
++result3 = Complement(a3, b3)
++print(f"Complement(FiniteSet(x_real, 2, 5), Interval.open(0, 10)) = {result3}")
++
++# Test 4: Half-open interval
++print("\n4. Half-open interval:")
++a4 = FiniteSet(x_real, 0, 10)
++b4 = Interval(0, 10, left_open=False, right_open=True)
++result4 = Complement(a4, b4)
++print(f"Complement(FiniteSet(x_real, 0, 10), Interval(0, 10, False, True)) = {result4}")
++
++# Test 5: Boundary cases
++print("\n5. Boundary cases:")
++a5 = FiniteSet(x_real, -10, 10)
++b5 = Interval(-10, 10)
++result5 = Complement(a5, b5)
++print(f"Complement(FiniteSet(x_real, -10, 10), Interval(-10, 10)) = {result5}")
++
++# Test 6: Negative numbers
++print("\n6. Negative numbers:")
++a6 = FiniteSet(x_real, -5, -15)
++b6 = Interval(-10, 10)
++result6 = Complement(a6, b6)
++print(f"Complement(FiniteSet(x_real, -5, -15), Interval(-10, 10)) = {result6}")
++
++# Test 7: Only symbols with different types
++print("\n7. Different symbol types:")
++a7 = FiniteSet(x_real, y_complex)
++b7 = Interval(-10, 10)
++result7 = Complement(a7, b7)
++print(f"Complement(FiniteSet(x_real, y_complex), Interval(-10, 10)) = {result7}")
++
++print("\n=== All edge case tests completed ===")
+diff --git a/test_final_cases.py b/test_final_cases.py
+new file mode 100644
+index 0000000000..6b8408aa39
+--- /dev/null
++++ b/test_final_cases.py
+@@ -0,0 +1,31 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++print("=== Testing final edge cases ===")
++
++# Test the exact example from the PR description
++x, y = symbols('x y')
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++
++print("PR Example:")
++print("a = FiniteSet(x, y, 2)")
++print("b = Interval(-10, 10)")
++result = Complement(a, b)
++print(f"Complement(a, b) = {result}")
++
++# Verify this is what we expect
++print(f"\nIs Complement object: {result.is_Complement}")
++print(f"String representation: {str(result)}")
++
++# Test with evaluate=False to ensure we get unevaluated Complement
++print("\nTesting with evaluate=False:")
++result2 = Complement(FiniteSet(x, y), b, evaluate=False)
++print(f"Complement(FiniteSet(x, y), Interval(-10, 10), evaluate=False) = {result2}")
++
++# Test membership to ensure the logic is sound
++print(f"\nMembership checks:")
++print(f"2 in Interval(-10, 10): {2 in b}")
++print(f"x in Interval(-10, 10): {b.contains(x)}")
++print(f"y in Interval(-10, 10): {b.contains(y)}")
++
++print("\n✅ All tests completed successfully!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..aa1e7c8331
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,17 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++x, y = symbols('x y')
++
++# Current behavior (buggy)
++a = FiniteSet(x, y, 2, 15)
++b = Interval(-10, 10)
++print("Current behavior:")
++print("Complement(FiniteSet(x, y, 2, 15), Interval(-10, 10)) =", Complement(a, b))
++print()
++
++# What we expect:
++# 2 is in [-10, 10], so it should be removed
++# 15 is not in [-10, 10], so it should be kept
++# x and y can't be determined, so they should be in the complement
++# Result should be: {x, y, 15} or {15, x, y}
++print("Expected: {15, x, y}")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..e284e9f544
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,26 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++x, y = symbols('x y')
++
++# Original issue from PR description
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++
++print("Original issue:")
++print("a = FiniteSet(x, y, 2)")
++print("b = Interval(-10, 10)")
++print("Complement(a, b) =", Complement(a, b))
++print("Expected: {x, y} \\ [-10, 10] or similar")
++print()
++
++# Check what the representation looks like
++print("Repr:", repr(Complement(a, b)))
++print("Type:", type(Complement(a, b)))
++print()
++
++# Let's check if this is actually the right representation
++# The issue might be that we get a FiniteSet instead of a Complement
++if Complement(a, b).is_FiniteSet:
++    print("Result is a FiniteSet - this might be the issue!")
++else:
++    print("Result is NOT a FiniteSet - the complement is preserved")
+diff --git a/test_simple_numbers.py b/test_simple_numbers.py
+new file mode 100644
+index 0000000000..3e0a4a3b0f
+--- /dev/null
++++ b/test_simple_numbers.py
+@@ -0,0 +1,18 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++# Test case from the failing test
++print("Testing FiniteSet(2, 3, 4) - Interval(1, 3)")
++a = FiniteSet(2, 3, 4)
++b = Interval(1, 3)
++
++print("2 in Interval(1, 3):", 2 in b)
++print("3 in Interval(1, 3):", 3 in b) 
++print("4 in Interval(1, 3):", 4 in b)
++
++# Check what my Interval._complement does
++result = b._complement(a)
++print("b._complement(a):", result)
++
++# Check what the original should be
++# Only 4 should be in the result since 2 and 3 are in the interval
++print("Expected result: FiniteSet(4)")
+diff --git a/test_symbols_only.py b/test_symbols_only.py
+new file mode 100644
+index 0000000000..fa45e78d42
+--- /dev/null
++++ b/test_symbols_only.py
+@@ -0,0 +1,20 @@
++from sympy import symbols, FiniteSet, Interval, Complement, S
++
++x, y = symbols('x y')
++
++# Test case: FiniteSet with only symbols
++a = FiniteSet(x, y)
++b = Interval(-10, 10)
++print("Test: FiniteSet(x, y) - Interval(-10, 10)")
++print("a =", a)
++print("b =", b)
++print("Complement(a, b) =", Complement(a, b))
++print()
++
++# Test case: FiniteSet with only symbols, Interval = Reals
++c = FiniteSet(x, y)
++d = S.Reals
++print("Test: FiniteSet(x, y) - Reals")
++print("c =", c)
++print("d =", d)
++print("Complement(c, d) =", Complement(c, d))
+diff --git a/trace_complement.py b/trace_complement.py
+new file mode 100644
+index 0000000000..7d785f2308
+--- /dev/null
++++ b/trace_complement.py
+@@ -0,0 +1,32 @@
++from sympy import symbols, FiniteSet, Interval, Complement
++
++x, y = symbols('x y')
++
++# Original issue
++a = FiniteSet(x, y, 2)
++b = Interval(-10, 10)
++
++print("=== Tracing Complement ===")
++print("a =", a)
++print("b =", b)
++print()
++
++# What Complement.reduce does
++print("Calling Complement.reduce(a, b)...")
++result = Complement.reduce(a, b)
++print("Result =", result)
++print("Type =", type(result))
++print()
++
++# What b._complement(a) does
++print("Calling b._complement(a)...")
++result2 = b._complement(a)
++print("Result =", result2)
++print("Type =", type(result2))
++print()
++
++# What a._complement(b) does
++print("Calling a._complement(b)...")
++result3 = a._complement(b)
++print("Result =", result3)
++print("Type =", type(result3))

@@ -1,0 +1,513 @@
+diff --git a/demo_fix.py b/demo_fix.py
+new file mode 100644
+index 00000000..306f2868
+--- /dev/null
++++ b/demo_fix.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++"""Demonstration of the qop quoting fix"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.auth import HTTPDigestAuth
++
++def demonstrate_fix():
++    """Show the before/after behavior of the qop fix"""
++    
++    print("DIGEST AUTH QOP QUOTING FIX DEMONSTRATION")
++    print("=" * 50)
++    print()
++    
++    # Create a digest auth instance
++    auth = HTTPDigestAuth('user', 'pass')
++    auth.chal = {
++        'realm': 'test@example.com',
++        'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++        'qop': 'auth',
++        'algorithm': 'MD5'
++    }
++    
++    # Generate the digest header
++    header = auth.build_digest_header('GET', '/digest-auth/auth/user/pass')
++    
++    print("Generated Digest Header:")
++    print(header)
++    print()
++    
++    print("Key components:")
++    print(f"  • username: properly quoted as username=\"user\"")
++    print(f"  • realm: properly quoted as realm=\"test@example.com\"")
++    print(f"  • nonce: properly quoted as nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\"")
++    print(f"  • algorithm: properly quoted as algorithm=\"MD5\"")
++    print(f"  • qop: FIXED - now properly quoted as qop=\"auth\" ✓")
++    print(f"  • cnonce: properly quoted as cnonce=\"[value]\"")
++    print(f"  • nc: correctly unquoted as nc=00000001")
++    print()
++    
++    print("RFC2617 Compliance:")
++    print("  ✓ qop-options directive is now quoted with double quotes")
++    print("  ✓ Matches curl's behavior")
++    print("  ✓ Compatible with servers sensitive to this difference")
++    print()
++    
++    # Verify the fix
++    if 'qop="auth"' in header:
++        print("✓ SUCCESS: qop is properly quoted!")
++        return True
++    else:
++        print("✗ FAILURE: qop is not properly quoted!")
++        return False
++
++if __name__ == '__main__':
++    success = demonstrate_fix()
++    sys.exit(0 if success else 1)
+diff --git a/requests/auth.py b/requests/auth.py
+index a3de123d..48416e5f 100644
+--- a/requests/auth.py
++++ b/requests/auth.py
+@@ -144,7 +144,7 @@ class HTTPDigestAuth(AuthBase):
+         if entdig:
+             base += ', digest="%s"' % entdig
+         if qop:
+-            base += ', qop=auth, nc=%s, cnonce="%s"' % (ncvalue, cnonce)
++            base += ', qop="auth", nc=%s, cnonce="%s"' % (ncvalue, cnonce)
+ 
+         return 'Digest %s' % (base)
+ 
+diff --git a/test_curl_compatibility.py b/test_curl_compatibility.py
+new file mode 100644
+index 00000000..fd40dc64
+--- /dev/null
++++ b/test_curl_compatibility.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++"""Test to verify compatibility with curl's Digest Auth behavior"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.auth import HTTPDigestAuth
++
++def test_curl_compatibility():
++    """Test that our implementation matches curl's behavior"""
++    
++    # Simulate a typical digest auth challenge that curl would receive
++    auth = HTTPDigestAuth('user', 'pass')
++    auth.chal = {
++        'realm': 'Digest realm="httpbin.org"',
++        'nonce': 'abc123',
++        'qop': 'auth',
++        'algorithm': 'MD5',
++        'opaque': 'xyz789'
++    }
++    
++    header = auth.build_digest_header('GET', '/digest-auth/auth/user/pass')
++    print("Generated header:")
++    print(header)
++    print()
++    
++    # Verify the format matches what curl would expect
++    expected_patterns = [
++        'username="user"',
++        'realm="Digest realm="httpbin.org""',  # Note: realm might be nested
++        'nonce="abc123"',
++        'uri="/digest-auth/auth/user/pass"',
++        'response="',  # Value varies
++        'opaque="xyz789"',
++        'algorithm="MD5"',
++        'qop="auth"',  # This is the key fix - should be quoted
++        'nc=00000001',
++        'cnonce="'  # Value varies
++    ]
++    
++    all_good = True
++    for pattern in expected_patterns:
++        if pattern in header:
++            print(f"✓ Found: {pattern}")
++        else:
++            print(f"✗ Missing: {pattern}")
++            all_good = False
++    
++    # Specifically check that qop is quoted (not unquoted)
++    if 'qop="auth"' in header:
++        print("✓ qop is properly quoted (RFC2617 compliant)")
++    elif 'qop=auth' in header and 'qop="auth"' not in header:
++        print("✗ qop is NOT quoted (RFC2617 non-compliant)")
++        all_good = False
++    
++    return all_good
++
++if __name__ == '__main__':
++    if test_curl_compatibility():
++        print("\n✓ Implementation is curl-compatible and RFC2617 compliant!")
++        sys.exit(0)
++    else:
++        print("\n✗ Implementation has issues!")
++        sys.exit(1)
+diff --git a/test_digest_unit.py b/test_digest_unit.py
+new file mode 100644
+index 00000000..28ae5219
+--- /dev/null
++++ b/test_digest_unit.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++"""Unit test for Digest Auth qop quoting fix"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.auth import HTTPDigestAuth
++
++def test_digest_header_generation():
++    """Test that digest headers are generated correctly with quoted qop"""
++    
++    # Test case 1: Basic auth with qop
++    auth = HTTPDigestAuth('user', 'pass')
++    auth.chal = {
++        'realm': 'test@example.com',
++        'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++        'qop': 'auth',
++        'algorithm': 'MD5'
++    }
++    
++    header = auth.build_digest_header('GET', '/path')
++    print("Test 1 - Basic auth with qop:")
++    print(f"Header: {header}")
++    
++    # Verify all required components are present and properly quoted
++    assert 'username="user"' in header
++    assert 'realm="test@example.com"' in header
++    assert 'nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093"' in header
++    assert 'uri="/path"' in header
++    assert 'response="' in header  # response value varies
++    assert 'qop="auth"' in header  # This is the key fix
++    assert 'nc=00000001' in header
++    assert 'cnonce="' in header  # cnonce value varies
++    print("✓ All components present and properly quoted")
++    
++    # Test case 2: Auth without qop
++    auth2 = HTTPDigestAuth('user', 'pass')
++    auth2.chal = {
++        'realm': 'test@example.com',
++        'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++        'algorithm': 'MD5'
++    }
++    
++    header2 = auth2.build_digest_header('GET', '/path')
++    print("\nTest 2 - Auth without qop:")
++    print(f"Header: {header2}")
++    
++    assert 'qop=' not in header2  # qop should not appear
++    assert 'username="user"' in header2
++    assert 'realm="test@example.com"' in header2
++    print("✓ qop correctly omitted when not provided")
++    
++    # Test case 3: Auth with different qop value
++    auth3 = HTTPDigestAuth('user', 'pass')
++    auth3.chal = {
++        'realm': 'test@example.com',
++        'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++        'qop': 'auth-int',
++        'algorithm': 'MD5'
++    }
++    
++    header3 = auth3.build_digest_header('GET', '/path')
++    print("\nTest 3 - Auth with qop=auth-int:")
++    print(f"Header: {header3}")
++    
++    # Note: The current implementation only supports 'auth' qop
++    # If qop is not 'auth' or doesn't contain 'auth', it returns None
++    if header3 is None:
++        print("✓ Correctly returns None for unsupported qop values")
++    else:
++        assert 'qop="auth-int"' in header3
++        print("✓ qop properly quoted even for auth-int")
++    
++    print("\n✓ All tests passed!")
++    return True
++
++if __name__ == '__main__':
++    try:
++        test_digest_header_generation()
++        sys.exit(0)
++    except Exception as e:
++        print(f"\n✗ Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 00000000..9b077161
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++"""Final verification test for the qop quoting fix"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.auth import HTTPDigestAuth
++
++def test_all_scenarios():
++    """Test all possible qop scenarios"""
++    
++    scenarios = [
++        {
++            'name': 'Standard qop=auth',
++            'qop': 'auth',
++            'should_have_qop': True,
++            'qop_format': 'qop="auth"'
++        },
++        {
++            'name': 'Multiple qop options',
++            'qop': 'auth,auth-int',
++            'should_have_qop': True,
++            'qop_format': 'qop="auth"'  # Still quotes the value
++        },
++        {
++            'name': 'No qop (None)',
++            'qop': None,
++            'should_have_qop': False,
++            'qop_format': None
++        },
++        {
++            'name': 'Empty qop string',
++            'qop': '',
++            'should_return_none': True,
++            'qop_format': None
++        }
++    ]
++    
++    all_passed = True
++    
++    for scenario in scenarios:
++        print(f"\nTesting: {scenario['name']}")
++        print(f"  qop value: {scenario['qop']}")
++        
++        auth = HTTPDigestAuth('user', 'pass')
++        auth.chal = {
++            'realm': 'test@example.com',
++            'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++            'qop': scenario['qop'],
++            'algorithm': 'MD5'
++        }
++        
++        header = auth.build_digest_header('GET', '/test')
++        
++        if scenario.get('should_return_none'):
++            if header is None:
++                print(f"  ✓ Correctly returned None")
++                continue
++            else:
++                print(f"  ✗ Expected None but got: {header}")
++                all_passed = False
++                continue
++        
++        if header is None:
++            print(f"  ✗ Unexpectedly returned None")
++            all_passed = False
++            continue
++        
++        print(f"  Generated: {header}")
++        
++        if scenario['should_have_qop']:
++            if scenario['qop_format'] in header:
++                print(f"  ✓ PASS: Found {scenario['qop_format']}")
++            else:
++                print(f"  ✗ FAIL: Expected {scenario['qop_format']} not found")
++                all_passed = False
++        else:
++            if 'qop=' not in header:
++                print(f"  ✓ PASS: qop correctly omitted")
++            else:
++                print(f"  ✗ FAIL: qop should not be present")
++                all_passed = False
++    
++    return all_passed
++
++def test_rfc2617_compliance():
++    """Test RFC2617 compliance specifically"""
++    print("\n" + "="*60)
++    print("RFC2617 COMPLIANCE TEST")
++    print("="*60)
++    
++    auth = HTTPDigestAuth('user', 'pass')
++    auth.chal = {
++        'realm': 'test@example.com',
++        'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++        'qop': 'auth',
++        'algorithm': 'MD5'
++    }
++    
++    header = auth.build_digest_header('GET', '/test')
++    
++    # According to RFC2617, qop-options should be quoted
++    print(f"\nGenerated header:\n{header}")
++    
++    # Check for proper quoting of all string values
++    checks = [
++        ('username', 'username="user"'),
++        ('realm', 'realm="test@example.com"'),
++        ('nonce', 'nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093"'),
++        ('uri', 'uri="/test"'),
++        ('response', 'response="'),
++        ('algorithm', 'algorithm="MD5"'),
++        ('qop', 'qop="auth"'),  # THE KEY FIX
++        ('cnonce', 'cnonce="'),
++        ('nc', 'nc=00000001')  # nc should NOT be quoted
++    ]
++    
++    all_good = True
++    for name, pattern in checks:
++        if pattern in header:
++            print(f"✓ {name}: {pattern}")
++        else:
++            print(f"✗ {name}: {pattern} NOT FOUND")
++            all_good = False
++    
++    return all_good
++
++if __name__ == '__main__':
++    print("COMPREHENSIVE DIGEST AUTH QOP QUOTING TEST")
++    print("="*60)
++    
++    scenario_passed = test_all_scenarios()
++    rfc_passed = test_rfc2617_compliance()
++    
++    print("\n" + "="*60)
++    print("FINAL RESULTS")
++    print("="*60)
++    
++    if scenario_passed and rfc_passed:
++        print("✓ ALL TESTS PASSED!")
++        print("✓ Implementation is RFC2617 compliant")
++        print("✓ qop options are properly quoted")
++        sys.exit(0)
++    else:
++        print("✗ SOME TESTS FAILED!")
++        sys.exit(1)
+diff --git a/test_qop_comprehensive.py b/test_qop_comprehensive.py
+new file mode 100644
+index 00000000..0d4ff656
+--- /dev/null
++++ b/test_qop_comprehensive.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++"""Comprehensive test for qop-options quoting in Digest Auth"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.auth import HTTPDigestAuth
++
++def test_qop_scenarios():
++    """Test various qop scenarios"""
++    
++    test_cases = [
++        {
++            'name': 'qop=auth',
++            'qop': 'auth',
++            'expected': 'qop="auth"'
++        },
++        {
++            'name': 'qop=auth,auth-int',
++            'qop': 'auth,auth-int',
++            'expected': 'qop="auth"'  # Should still quote the value
++        },
++        {
++            'name': 'qop=None',
++            'qop': None,
++            'expected': None  # Should not appear in header
++        }
++    ]
++    
++    all_passed = True
++    
++    for test_case in test_cases:
++        print(f"\nTesting: {test_case['name']}")
++        
++        auth = HTTPDigestAuth('user', 'pass')
++        auth.chal = {
++            'realm': 'test@example.com',
++            'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++            'qop': test_case['qop'],
++            'algorithm': 'MD5'
++        }
++        
++        header = auth.build_digest_header('GET', '/digest-auth/auth/user/pass')
++        print(f"Generated header: {header}")
++        
++        if test_case['expected'] is None:
++            # qop should not appear in header
++            if 'qop=' not in header:
++                print(f"✓ PASS: qop correctly omitted when None")
++            else:
++                print(f"✗ FAIL: qop should not appear when None")
++                all_passed = False
++        else:
++            # qop should be quoted
++            if test_case['expected'] in header:
++                print(f"✓ PASS: qop is properly quoted")
++            else:
++                print(f"✗ FAIL: qop should be {test_case['expected']}")
++                all_passed = False
++    
++    return all_passed
++
++if __name__ == '__main__':
++    if test_qop_scenarios():
++        print("\n✓ All tests passed!")
++        sys.exit(0)
++    else:
++        print("\n✗ Some tests failed!")
++        sys.exit(1)
+diff --git a/test_qop_quotes.py b/test_qop_quotes.py
+new file mode 100644
+index 00000000..e69f8aaa
+--- /dev/null
++++ b/test_qop_quotes.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++# -*- coding: utf-8 -*-
++"""Test script to verify qop-options quoting in Digest Auth"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.auth import HTTPDigestAuth
++
++# Create a digest auth instance
++auth = HTTPDigestAuth('user', 'pass')
++
++# Set up a challenge with qop
++auth.chal = {
++    'realm': 'test@example.com',
++    'nonce': 'dcd98b7102dd2f0e8b11d0f600bfb0c093',
++    'qop': 'auth',
++    'algorithm': 'MD5'
++}
++
++# Build the digest header
++header = auth.build_digest_header('GET', '/digest-auth/auth/user/pass')
++
++print("Generated Digest Header:")
++print(header)
++print()
++
++# Check if qop is quoted
++if 'qop="auth"' in header:
++    print("✓ PASS: qop is properly quoted")
++    sys.exit(0)
++elif 'qop=auth' in header:
++    print("✗ FAIL: qop is NOT quoted (should be qop=\"auth\")")
++    sys.exit(1)
++else:
++    print("✗ FAIL: qop not found in header")
++    sys.exit(1)

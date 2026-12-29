@@ -1,0 +1,206 @@
+diff --git a/django/core/serializers/base.py b/django/core/serializers/base.py
+index da85cb4b92..436b04a7a2 100644
+--- a/django/core/serializers/base.py
++++ b/django/core/serializers/base.py
+@@ -336,7 +336,28 @@ def build_instance(Model, data, db):
+         and hasattr(default_manager, "get_by_natural_key")
+         and hasattr(Model, "natural_key")
+     ):
+-        natural_key = Model(**data).natural_key()
++        # Create a minimal instance to get the natural key, avoiding database lookups
++        # for foreign key relationships that use natural keys
++        temp_data = {}
++        for field_name, value in data.items():
++            field = Model._meta.get_field(field_name)
++            # Skip foreign key fields that contain natural keys (lists/tuples)
++            if (field.remote_field and 
++                isinstance(field.remote_field, models.ManyToOneRel) and
++                hasattr(value, "__iter__") and 
++                not isinstance(value, str)):
++                # This is likely a natural key for a foreign key relationship
++                temp_data[field_name] = None
++            else:
++                temp_data[field_name] = value
++        
++        try:
++            # Get natural key using minimal data to avoid database queries
++            natural_key = Model(**temp_data).natural_key()
++        except Exception:
++            # If that fails, fall back to original behavior
++            natural_key = Model(**data).natural_key()
++        
+         try:
+             data[Model._meta.pk.attname] = Model._meta.pk.to_python(
+                 default_manager.db_manager(db).get_by_natural_key(*natural_key).pk
+@@ -393,12 +414,20 @@ def deserialize_fk_value(field, field_value, using, handle_forward_references):
+         and not isinstance(field_value, str)
+     ):
+         try:
++            # First try to find the object in the target database
+             obj = default_manager.db_manager(using).get_by_natural_key(*field_value)
+         except ObjectDoesNotExist:
+-            if handle_forward_references:
+-                return DEFER_FIELD
+-            else:
+-                raise
++            # If not found in target database, try the default database
++            # This handles the case where we're loading data into a non-default database
++            # and the referenced objects exist in the default database
++            try:
++                obj = default_manager.get_by_natural_key(*field_value)
++            except ObjectDoesNotExist:
++                # If not found in default database either, handle forward references
++                if handle_forward_references:
++                    return DEFER_FIELD
++                else:
++                    raise
+         value = getattr(obj, field_name)
+         # If this is a natural foreign key to an object that has a FK/O2O as
+         # the foreign key, use the FK value.
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..42f18a6dc6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,141 @@
++#!/usr/bin/env python
++"""
++Script to reproduce the loaddata issue with non-default database and natural keys.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import serializers
++from django.db import connections
++
++# Define models
++class AuthorManager(models.Manager):
++    def get_by_natural_key(self, name):
++        return self.get(name=name)
++
++class Author(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=255, unique=True)
++    objects = AuthorManager()
++    
++    def natural_key(self):
++        return (self.name,)
++    
++    def __str__(self):
++        return f"{self.id} {self.name}"
++    
++    class Meta:
++        app_label = '__main__'
++
++class BookManager(models.Manager):
++    def get_by_natural_key(self, title, author):
++        return self.get(title=title, author__name=author)
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=255)
++    author = models.ForeignKey(Author, models.DO_NOTHING, related_name="books")
++    objects = BookManager()
++    
++    def natural_key(self):
++        return (self.title,) + self.author.natural_key()
++    
++    natural_key.dependencies = ["__main__.Author"]
++    
++    class Meta:
++        unique_together = [["title", "author"]]
++        app_label = '__main__'
++    
++    def __str__(self):
++        return f"{self.id}: '{self.title}' by {self.author}"
++
++# Create tables in both databases
++for db_name in ['default', 'other']:
++    connection = connections[db_name]
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(Author)
++        schema_editor.create_model(Book)
++
++# Create test data in default database
++author = Author.objects.create(name="JR Tolkien")
++book = Book.objects.create(title="The Ring", author=author)
++
++print("Created test data in default database:")
++print(f"Author: {author}")
++print(f"Book: {book}")
++
++# Serialize the data
++serialized_data = [
++    {
++        "model": "__main__.author",
++        "fields": {
++            "name": "JR Tolkien"
++        }
++    },
++    {
++        "model": "__main__.book",
++        "fields": {
++            "title": "The Ring",
++            "author": ["JR Tolkien"]
++        }
++    }
++]
++
++import json
++json_data = json.dumps(serialized_data, indent=2)
++print("\nSerialized data:")
++print(json_data)
++
++# Clear the 'other' database and try to load data
++print("\nClearing 'other' database...")
++Author.objects.using('other').all().delete()
++Book.objects.using('other').all().delete()
++
++print("Attempting to load data into 'other' database...")
++
++try:
++    # This should fail with the bug
++    for obj in serializers.deserialize('json', json_data, using='other'):
++        print(f"Processing object: {obj.object}")
++        obj.save()
++    print("SUCCESS: Data loaded successfully!")
++    
++    # Verify the data was loaded correctly
++    print("\nVerifying loaded data:")
++    other_author = Author.objects.using('other').get(name="JR Tolkien")
++    other_book = Book.objects.using('other').get(title="The Ring")
++    print(f"Author in 'other' database: {other_author}")
++    print(f"Book in 'other' database: {other_book}")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()

@@ -1,0 +1,467 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index d913658291..46412610e8 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -480,6 +480,27 @@ class CombinedExpression(SQLiteNumericMixin, Expression):
+         c.rhs = c.rhs.resolve_expression(query, allow_joins, reuse, summarize, for_save)
+         return c
+ 
++    def _resolve_output_field(self):
++        """
++        Attempt to infer the output type of the expression.
++        For temporal subtraction, return DurationField.
++        """
++        try:
++            lhs_type = self.lhs.output_field.get_internal_type()
++        except (AttributeError, FieldError):
++            lhs_type = None
++        try:
++            rhs_type = self.rhs.output_field.get_internal_type()
++        except (AttributeError, FieldError):
++            rhs_type = None
++        
++        datetime_fields = {"DateField", "DateTimeField", "TimeField"}
++        if self.connector == self.SUB and lhs_type in datetime_fields and lhs_type == rhs_type:
++            return fields.DurationField()
++        
++        # Fall back to the parent implementation
++        return super()._resolve_output_field()
++
+ 
+ class DurationExpression(CombinedExpression):
+     def compile(self, side, compiler, connection):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..41e984d1cd
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,154 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test for the temporal subtraction fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import F, Value, DurationField, DateField, TimeField, DateTimeField, ExpressionWrapper
++import datetime
++
++# Configure Django settings
++settings.configure(
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define test models
++class TestModel(models.Model):
++    start = models.DateTimeField()
++    end = models.DateTimeField()
++    date_start = models.DateField()
++    date_end = models.DateField()
++    time_start = models.TimeField()
++    time_end = models.TimeField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables directly
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data
++TestModel.objects.create(
++    start=datetime.datetime(2023, 1, 1, 10, 0, 0),
++    end=datetime.datetime(2023, 1, 1, 12, 0, 0),
++    date_start=datetime.date(2023, 1, 1),
++    date_end=datetime.date(2023, 1, 2),
++    time_start=datetime.time(10, 0, 0),
++    time_end=datetime.time(12, 0, 0)
++)
++
++print("=== COMPREHENSIVE TEMPORAL SUBTRACTION TESTS ===")
++
++test_cases = [
++    # Test 1: Original PR issue - DateTime subtraction with addition
++    {
++        'name': 'DateTime subtraction with addition (PR issue)',
++        'query': lambda: TestModel.objects.annotate(
++            delta=F('end') - F('start') + Value(datetime.timedelta(), output_field=DurationField())
++        ),
++        'expected_type': datetime.timedelta,
++        'description': 'Should work without ExpressionWrapper'
++    },
++    
++    # Test 2: Simple DateTime subtraction
++    {
++        'name': 'Simple DateTime subtraction',
++        'query': lambda: TestModel.objects.annotate(
++            delta=F('end') - F('start')
++        ),
++        'expected_type': datetime.timedelta,
++        'description': 'Should return DurationField'
++    },
++    
++    # Test 3: Date subtraction
++    {
++        'name': 'Date subtraction',
++        'query': lambda: TestModel.objects.annotate(
++            delta=F('date_end') - F('date_start')
++        ),
++        'expected_type': datetime.timedelta,
++        'description': 'Should work for Date fields too'
++    },
++    
++    # Test 4: Time subtraction
++    {
++        'name': 'Time subtraction',
++        'query': lambda: TestModel.objects.annotate(
++            delta=F('time_end') - F('time_start')
++        ),
++        'expected_type': datetime.timedelta,
++        'description': 'Should work for Time fields too'
++    },
++    
++    # Test 5: ExpressionWrapper should still work
++    {
++        'name': 'ExpressionWrapper (backwards compatibility)',
++        'query': lambda: TestModel.objects.annotate(
++            delta=ExpressionWrapper(F('end') - F('start'), output_field=DurationField())
++        ),
++        'expected_type': datetime.timedelta,
++        'description': 'ExpressionWrapper should still work'
++    },
++    
++    # Test 6: Complex temporal operations
++    {
++        'name': 'Complex temporal operations',
++        'query': lambda: TestModel.objects.annotate(
++            delta=F('end') - F('start') + Value(datetime.timedelta(hours=1), output_field=DurationField())
++        ),
++        'expected_type': datetime.timedelta,
++        'description': 'Complex temporal operations should work'
++    },
++]
++
++passed = 0
++failed = 0
++
++for test_case in test_cases:
++    print(f"\n--- {test_case['name']} ---")
++    print(f"Description: {test_case['description']}")
++    
++    try:
++        result = test_case['query']()
++        obj = result.first()
++        
++        if obj.delta is not None and isinstance(obj.delta, test_case['expected_type']):
++            print(f"PASSED - Result: {obj.delta} (type: {type(obj.delta).__name__})")
++            passed += 1
++        else:
++            print(f"FAILED - Unexpected result: {obj.delta} (type: {type(obj.delta).__name__})")
++            failed += 1
++            
++    except Exception as e:
++        print(f"FAILED - Exception: {e}")
++        failed += 1
++
++print(f"\n=== TEST SUMMARY ===")
++print(f"Passed: {passed}")
++print(f"Failed: {failed}")
++print(f"Total: {passed + failed}")
++
++if failed == 0:
++    print("\nALL TESTS PASSED! The temporal subtraction issue has been successfully fixed.")
++    print("\nUsers can now use temporal subtraction without ExpressionWrapper:")
++    print("  Experiment.objects.annotate(delta=F('end') - F('start') + Value(datetime.timedelta(), output_field=DurationField()))")
++    print("\nThis will work seamlessly without requiring ExpressionWrapper!")
++else:
++    print(f"\n{failed} tests failed. Please review the implementation.")
++
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..dbcf36ff45
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import F, Value, DurationField
++import datetime
++
++# Configure Django settings first
++settings.configure(
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define test model
++class Experiment(models.Model):
++    start = models.DateTimeField()
++    end = models.DateTimeField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables directly
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Experiment)
++
++# Create test data
++Experiment.objects.create(
++    start=datetime.datetime(2023, 1, 1, 10, 0, 0),
++    end=datetime.datetime(2023, 1, 1, 12, 0, 0)
++)
++
++# Try to reproduce the issue
++try:
++    result = Experiment.objects.annotate(
++        delta=F('end') - F('start') + Value(datetime.timedelta(), output_field=DurationField())
++    )
++    print("SUCCESS: Query executed without error")
++    for obj in result:
++        print(f"Delta: {obj.delta}")
++except Exception as e:
++    print(f"ERROR: {e}")
++    print(f"Error type: {type(e).__name__}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..6f47418e5b
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import F, Value, DurationField, DateField, TimeField, ExpressionWrapper
++import datetime
++
++# Configure Django settings
++settings.configure(
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define test models
++class TestModel(models.Model):
++    start = models.DateTimeField()
++    end = models.DateTimeField()
++    date_start = models.DateField()
++    date_end = models.DateField()
++    time_start = models.TimeField()
++    time_end = models.TimeField()
++    year_field = models.IntegerField(default=2023)
++    another_year_field = models.IntegerField(default=2024)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables directly
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data
++TestModel.objects.create(
++    start=datetime.datetime(2023, 1, 1, 10, 0, 0),
++    end=datetime.datetime(2023, 1, 1, 12, 0, 0),
++    date_start=datetime.date(2023, 1, 1),
++    date_end=datetime.date(2023, 1, 2),
++    time_start=datetime.time(10, 0, 0),
++    time_end=datetime.time(12, 0, 0)
++)
++
++print("Testing edge cases...")
++
++# Test 1: DateTime subtraction (original issue)
++try:
++    result = TestModel.objects.annotate(
++        delta=F('end') - F('start') + Value(datetime.timedelta(), output_field=DurationField())
++    )
++    print("PASS Test 1: DateTime subtraction with addition")
++    for obj in result:
++        print(f"  Delta: {obj.delta}")
++except Exception as e:
++    print(f"FAIL Test 1: {e}")
++
++# Test 2: Date subtraction
++try:
++    result = TestModel.objects.annotate(
++        delta=F('date_end') - F('date_start')
++    )
++    print("PASS Test 2: Date subtraction")
++    for obj in result:
++        print(f"  Delta: {obj.delta}")
++except Exception as e:
++    print(f"FAIL Test 2: {e}")
++
++# Test 3: Time subtraction
++try:
++    result = TestModel.objects.annotate(
++        delta=F('time_end') - F('time_start')
++    )
++    print("PASS Test 3: Time subtraction")
++    for obj in result:
++        print(f"  Delta: {obj.delta}")
++except Exception as e:
++    print(f"FAIL Test 3: {e}")
++
++# Test 4: Non-temporal subtraction (should still work)
++try:
++    result = TestModel.objects.annotate(
++        value=F('another_year_field') - F('year_field')
++    )
++    print("PASS Test 4: Non-temporal subtraction")
++    for obj in result:
++        print(f"  Value: {obj.value}")
++except Exception as e:
++    print(f"FAIL Test 4: {e}")
++
++# Test 5: ExpressionWrapper (should still work)
++try:
++    result = TestModel.objects.annotate(
++        delta=ExpressionWrapper(F('end') - F('start'), output_field=DurationField())
++    )
++    print("PASS Test 5: ExpressionWrapper")
++    for obj in result:
++        print(f"  Delta: {obj.delta}")
++except Exception as e:
++    print(f"FAIL Test 5: {e}")
++
++# Test 6: Mixed operations with temporal subtraction
++try:
++    result = TestModel.objects.annotate(
++        delta=F('end') - F('start') + Value(datetime.timedelta(hours=1), output_field=DurationField())
++    )
++    print("PASS Test 6: Mixed operations with temporal subtraction")
++    for obj in result:
++        print(f"  Delta: {obj.delta}")
++except Exception as e:
++    print(f"FAIL Test 6: {e}")
++
++print("All tests completed!")
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..d8a391d827
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++"""
++Test for the specific issue mentioned in the PR description:
++make temporal subtraction work without ExpressionWrapper
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import F, Value, DurationField
++import datetime
++
++# Configure Django settings
++settings.configure(
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define test model exactly as in PR description
++class Experiment(models.Model):
++    start = models.DateTimeField()
++    end = models.DateTimeField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables directly
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Experiment)
++
++# Create test data
++Experiment.objects.create(
++    start=datetime.datetime(2023, 1, 1, 10, 0, 0),
++    end=datetime.datetime(2023, 1, 1, 12, 0, 0)
++)
++
++print("Testing the exact issue from PR description...")
++
++# Test the exact code from the PR description
++try:
++    result = Experiment.objects.annotate(
++        delta=F('end') - F('start') + Value(datetime.timedelta(), output_field=DurationField())
++    )
++    print("SUCCESS: The issue is fixed!")
++    print("The query executed without requiring ExpressionWrapper")
++    for obj in result:
++        print(f"Delta: {obj.delta}")
++        print(f"Delta type: {type(obj.delta)}")
++except Exception as e:
++    print(f"FAILED: {e}")
++    print(f"Error type: {type(e).__name__}")
++
++print("\nTesting simpler cases too...")
++
++# Test simple temporal subtraction (should also work without ExpressionWrapper)
++try:
++    result = Experiment.objects.annotate(
++        delta=F('end') - F('start')
++    )
++    print("SUCCESS: Simple temporal subtraction works")
++    for obj in result:
++        print(f"Delta: {obj.delta}")
++        print(f"Delta type: {type(obj.delta)}")
++except Exception as e:
++    print(f"FAILED: Simple temporal subtraction failed: {e}")
++
++print("\nAll tests completed!")

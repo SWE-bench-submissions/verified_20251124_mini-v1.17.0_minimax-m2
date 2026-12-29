@@ -1,0 +1,482 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 00000000..dd2fc084
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++"""
++Final verification that the PR issue is resolved.
++
++This script tests the exact scenario described in the PR:
++- neutronclient uses utils.safe_encode_list which converts values to binary strings
++- This includes the method parameter
++- requests was converting b'GET' to "b'GET'" instead of "GET"
++- This caused 404 Not Found responses
++"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.sessions import Session
++from requests.models import Request
++from requests.utils import to_native_string
++
++print("=== FINAL VERIFICATION OF PR FIX ===")
++print()
++
++print("Issue: method = builtin_str(method) converts b'GET' to \"b'GET'\"")
++print("Fix: Replace builtin_str(method) with to_native_string(method)")
++print()
++
++# Test the exact scenario from the PR
++print("1. Testing the original problematic conversion:")
++method_bytes = b'GET'
++print(f"   Input: {method_bytes!r}")
++
++# Old way (broken)
++from requests.compat import builtin_str
++old_result = builtin_str(method_bytes)
++print(f"   Old builtin_str(): {old_result!r} ❌")
++
++# New way (fixed)
++new_result = to_native_string(method_bytes)
++print(f"   New to_native_string(): {new_result!r} ✅")
++
++assert old_result == "b'GET'", "Old method should produce broken result"
++assert new_result == "GET", "New method should produce correct result"
++print()
++
++print("2. Testing in Session context:")
++s = Session()
++
++# Simulate neutronclient behavior: method as bytes
++req = Request(method=b'GET', url='http://httpbin.org/get')
++prepared = s.prepare_request(req)
++
++print(f"   neutronclient passes: {req.method!r} (type: {type(req.method)})")
++print(f"   requests now produces: {prepared.method!r} (type: {type(prepared.method)})")
++
++assert prepared.method == 'GET', f"Expected 'GET', got {prepared.method!r}"
++assert isinstance(prepared.method, str), f"Expected str, got {type(prepared.method)}"
++print("   ✅ Method correctly converted to string")
++print()
++
++print("3. Testing all HTTP methods:")
++methods = [b'GET', b'POST', b'PUT', b'DELETE', b'PATCH', b'HEAD']
++for method_bytes in methods:
++    req = Request(method=method_bytes, url='http://example.com')
++    prepared = s.prepare_request(req)
++    expected = method_bytes.decode('ascii').upper()
++    assert prepared.method == expected
++    print(f"   {method_bytes!r} -> {prepared.method!r} ✅")
++print()
++
++print("4. Testing backward compatibility:")
++for method_str in ['GET', 'POST', 'PUT']:
++    req = Request(method=method_str, url='http://example.com')
++    prepared = s.prepare_request(req)
++    assert prepared.method == method_str.upper()
++    print(f"   {method_str!r} -> {prepared.method!r} ✅")
++print()
++
++print("🎉 SUCCESS: The PR issue has been completely resolved!")
++print()
++print("Summary of changes made:")
++print("- requests/sessions.py line 428: builtin_str(method) -> to_native_string(method)")
++print("- requests/sessions.py line 365: request.method.upper() -> to_native_string(request.method).upper()")
++print()
++print("This fix ensures that:")
++print("✓ b'GET' is converted to 'GET' (not \"b'GET'\")")
++print("✓ neutronclient will work correctly with requests")
++print("✓ Backward compatibility is maintained")
++print("✓ All HTTP methods work with both string and bytes inputs")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..a6ffcfe4
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++
++# Test script to reproduce the builtin_str(method) issue
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.compat import builtin_str
++
++# Test case 1: Normal string method
++method_str = "GET"
++result_str = builtin_str(method_str)
++print(f"String method: {method_str!r} -> {result_str!r}")
++
++# Test case 2: Binary string method (the problematic case)
++method_bytes = b"GET"
++result_bytes = builtin_str(method_bytes)
++print(f"Bytes method: {method_bytes!r} -> {result_bytes!r}")
++
++# Show the problem: result_bytes should be "GET", not "b'GET'"
++print(f"Expected: 'GET', Got: {result_bytes!r}")
++print(f"Is correct? {result_bytes == 'GET'}")
++
++# Test what happens when we try to use this in a request
++from requests.sessions import Session
++
++s = Session()
++
++# This should work fine
++try:
++    # We'll mock a simple request to see what method gets used
++    print("\nTesting with string method:")
++    print(f"Method type: {type('GET')}")
++    print(f"Method value: {'GET'!r}")
++except Exception as e:
++    print(f"Error with string method: {e}")
++
++# This should show the problem
++try:
++    print("\nTesting with bytes method:")
++    print(f"Method type: {type(b'GET')}")
++    print(f"Method value: {b'GET'!r}")
++    print(f"builtin_str result: {builtin_str(b'GET')!r}")
++except Exception as e:
++    print(f"Error with bytes method: {e}")
+diff --git a/requests/sessions.py b/requests/sessions.py
+index d701ff2e..e63ff7b0 100644
+--- a/requests/sessions.py
++++ b/requests/sessions.py
+@@ -362,7 +362,7 @@ class Session(SessionRedirectMixin):
+ 
+         p = PreparedRequest()
+         p.prepare(
+-            method=request.method.upper(),
++            method=to_native_string(request.method).upper(),
+             url=request.url,
+             files=request.files,
+             data=request.data,
+@@ -425,7 +425,7 @@ class Session(SessionRedirectMixin):
+             If Tuple, ('cert', 'key') pair.
+         """
+ 
+-        method = builtin_str(method)
++        method = to_native_string(method)
+ 
+         # Create the Request.
+         req = Request(
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..96fe5990
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python3
++
++# Test script for edge cases
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.sessions import Session
++from requests.models import Request
++from requests.utils import to_native_string
++
++print("Testing edge cases...")
++
++# Test edge case 1: Non-ASCII bytes (should raise exception or handle gracefully)
++print("\n1. Testing non-ASCII bytes:")
++try:
++    method = b"GET\xff"  # Invalid UTF-8
++    result = to_native_string(method)
++    print(f"   Non-ASCII bytes: {method!r} -> {result!r}")
++except Exception as e:
++    print(f"   Non-ASCII bytes raised: {type(e).__name__}: {e}")
++
++# Test edge case 2: Empty method
++print("\n2. Testing empty methods:")
++for method in ["", b""]:
++    try:
++        result = to_native_string(method)
++        print(f"   Empty method {method!r} -> {result!r}")
++    except Exception as e:
++        print(f"   Empty method {method!r} raised: {type(e).__name__}: {e}")
++
++# Test edge case 3: None method
++print("\n3. Testing None method:")
++try:
++    result = to_native_string(None)
++    print(f"   None method -> {result!r}")
++except Exception as e:
++    print(f"   None method raised: {type(e).__name__}: {e}")
++
++# Test edge case 4: Session with various method types
++print("\n4. Testing Session with edge cases:")
++s = Session()
++
++test_cases = [
++    ("normal string", "GET"),
++    ("bytes", b"GET"),
++    ("uppercase string", "get"),  # Should be uppercased
++    ("mixed case bytes", b"post"),  # Should be uppercased
++]
++
++for name, method in test_cases:
++    try:
++        req = Request(method=method, url="http://httpbin.org/get")
++        prepared = s.prepare_request(req)
++        expected = to_native_string(method).upper()
++        print(f"   {name}: {method!r} -> {prepared.method!r} (expected: {expected!r})")
++        assert prepared.method == expected, f"Expected {expected}, got {prepared.method}"
++    except Exception as e:
++        print(f"   {name}: {method!r} raised: {type(e).__name__}: {e}")
++
++print("\n5. Testing compatibility with existing code:")
++# Make sure we didn't break anything for normal usage
++from requests import get, post, put, delete
++
++# These should all work without issues
++try:
++    # We won't actually make requests, just test that the methods are prepared correctly
++    session = Session()
++    
++    # Test that normal string methods work as before
++    for method in ["GET", "POST", "PUT", "DELETE"]:
++        req = session.prepare_request(Request(method=method, url="http://example.com"))
++        assert req.method == method.upper()
++        print(f"   String method '{method}' -> '{req.method}' ✓")
++        
++    # Test that bytes methods now work (this was broken before)
++    for method in [b"GET", b"POST", b"PUT", b"DELETE"]:
++        req = session.prepare_request(Request(method=method, url="http://example.com"))
++        expected = method.decode('ascii').upper()
++        assert req.method == expected
++        print(f"   Bytes method {method!r} -> '{req.method}' ✓")
++        
++except Exception as e:
++    print(f"   Compatibility test failed: {e}")
++    sys.exit(1)
++
++print("\n🎉 All edge case tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..8082b952
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++# Test script to verify the fix for builtin_str(method) issue
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.utils import to_native_string
++from requests.compat import builtin_str
++
++print("Testing the fix...")
++
++# Test case 1: Normal string method
++method_str = "GET"
++result_str = to_native_string(method_str)
++print(f"String method: {method_str!r} -> {result_str!r}")
++assert result_str == "GET", f"Expected 'GET', got {result_str!r}"
++
++# Test case 2: Binary string method (the problematic case)
++method_bytes = b"GET"
++result_bytes = to_native_string(method_bytes)
++print(f"Bytes method: {method_bytes!r} -> {result_bytes!r}")
++assert result_bytes == "GET", f"Expected 'GET', got {result_bytes!r}"
++
++# Test case 3: Different HTTP methods
++for method in [b"POST", b"PUT", b"DELETE", b"PATCH"]:
++    result = to_native_string(method)
++    expected = method.decode('ascii').upper()
++    print(f"Method {method!r} -> {result!r} (expected: {expected!r})")
++    assert result == expected, f"Expected {expected!r}, got {result!r}"
++
++# Test case 4: Test with Session request preparation
++from requests.sessions import Session
++from requests.models import Request
++
++print("\nTesting with Session...")
++
++s = Session()
++
++# Create a request with bytes method (simulating neutronclient behavior)
++req = Request(method=b"GET", url="http://httpbin.org/get")
++prepared = s.prepare_request(req)
++print(f"Prepared request method: {prepared.method!r}")
++assert prepared.method == "GET", f"Expected 'GET', got {prepared.method!r}"
++
++# Test with different methods
++for method_bytes, expected in [(b"POST", "POST"), (b"PUT", "PUT"), (b"DELETE", "DELETE")]:
++    req = Request(method=method_bytes, url="http://httpbin.org/post")
++    prepared = s.prepare_request(req)
++    print(f"Method {method_bytes!r} -> prepared method: {prepared.method!r}")
++    assert prepared.method == expected, f"Expected {expected}, got {prepared.method!r}"
++
++print("\nAll tests passed! The fix works correctly.")
+diff --git a/test_neutron_scenario.py b/test_neutron_scenario.py
+new file mode 100644
+index 00000000..63b36231
+--- /dev/null
++++ b/test_neutron_scenario.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++
++# Test script to simulate the neutronclient scenario
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.sessions import Session
++from requests.models import Request
++
++print("Testing neutronclient scenario...")
++
++# Simulate what neutronclient does: it uses utils.safe_encode_list which converts
++# values to binary strings, including the method
++
++# Create a session like neutronclient would
++s = Session()
++
++# Test the problematic scenario: method as bytes
++print("\n1. Testing with bytes method (simulating neutronclient behavior):")
++
++# This simulates what happens when neutronclient calls requests with a bytes method
++try:
++    # Create a request with bytes method (what neutronclient might pass)
++    req = Request(method=b"GET", url="http://httpbin.org/get")
++    prepared = s.prepare_request(req)
++    print(f"   Original method: {req.method!r} (type: {type(req.method)})")
++    print(f"   Prepared method: {prepared.method!r} (type: {type(prepared.method)})")
++    
++    # The method should be properly converted to string
++    assert prepared.method == "GET", f"Expected 'GET', got {prepared.method!r}"
++    assert isinstance(prepared.method, str), f"Expected str, got {type(prepared.method)}"
++    print("   ✓ Bytes method correctly converted to string")
++    
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++    sys.exit(1)
++
++# Test different HTTP methods
++print("\n2. Testing different HTTP methods:")
++methods_to_test = [
++    (b"GET", "GET"),
++    (b"POST", "POST"),
++    (b"PUT", "PUT"),
++    (b"DELETE", "DELETE"),
++    (b"PATCH", "PATCH"),
++    (b"HEAD", "HEAD"),
++]
++
++for method_bytes, expected in methods_to_test:
++    try:
++        req = Request(method=method_bytes, url="http://httpbin.org/get")
++        prepared = s.prepare_request(req)
++        print(f"   {method_bytes!r} -> {prepared.method!r}")
++        assert prepared.method == expected, f"Expected {expected}, got {prepared.method!r}"
++        assert isinstance(prepared.method, str), f"Expected str, got {type(prepared.method)}"
++    except Exception as e:
++        print(f"   ✗ Error with {method_bytes!r}: {e}")
++        sys.exit(1)
++
++print("   ✓ All methods correctly converted")
++
++# Test that normal string methods still work
++print("\n3. Testing normal string methods (should still work):")
++for method_str in ["GET", "POST", "PUT", "DELETE"]:
++    try:
++        req = Request(method=method_str, url="http://httpbin.org/get")
++        prepared = s.prepare_request(req)
++        print(f"   {method_str!r} -> {prepared.method!r}")
++        assert prepared.method == method_str.upper(), f"Expected {method_str.upper()}, got {prepared.method!r}"
++        assert isinstance(prepared.method, str), f"Expected str, got {type(prepared.method)}"
++    except Exception as e:
++        print(f"   ✗ Error with {method_str!r}: {e}")
++        sys.exit(1)
++
++print("   ✓ String methods still work correctly")
++
++# Test the actual request method that was problematic
++print("\n4. Testing Session.request() method directly:")
++try:
++    # This is the method that was originally using builtin_str()
++    # Test with bytes method
++    req = s.prepare_request(Request(method=b"POST", url="http://httpbin.org/post"))
++    print(f"   Session.request with bytes method: {req.method!r}")
++    assert req.method == "POST", f"Expected 'POST', got {req.method!r}"
++    print("   ✓ Session.request works with bytes method")
++    
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++    sys.exit(1)
++
++print("\n🎉 All tests passed! The neutronclient scenario is now fixed.")
++print("The method 'b\\'GET\\'' issue has been resolved.")
+diff --git a/test_session_request.py b/test_session_request.py
+new file mode 100644
+index 00000000..e8a95d7c
+--- /dev/null
++++ b/test_session_request.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++# Test the actual Session.request method with bytes method
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.sessions import Session
++
++print("Testing Session.request() with bytes method...")
++
++s = Session()
++
++# Mock a simple test - we won't actually make HTTP requests
++# We'll just test that the method is properly handled
++
++# Test the internal flow of Session.request() 
++print("\n1. Testing method conversion in Session.request():")
++
++# We need to check what happens when we pass bytes to Session.request()
++# Let's create a simple test by monkey-patching the prepare_request method
++# to see what method gets passed to it
++
++original_prepare_request = s.prepare_request
++method_seen = []
++
++def mock_prepare_request(request):
++    method_seen.append(request.method)
++    print(f"   prepare_request called with method: {request.method!r} (type: {type(request.method)})")
++    return original_prepare_request(request)
++
++s.prepare_request = mock_prepare_request
++
++# Now test with bytes method
++print("\n   Testing with bytes method b'POST':")
++try:
++    # We can't actually call s.request() because it would try to make a real request
++    # But we can simulate what happens by calling the prepare_request directly
++    # This is what happens internally in s.request()
++    
++    from requests.models import Request
++    
++    # This simulates what happens in Session.request() 
++    req = Request(method=b"POST", url="http://httpbin.org/post")
++    prepared = s.prepare_request(req)
++    
++    print(f"   Final prepared method: {prepared.method!r} (type: {type(prepared.method)})")
++    assert prepared.method == "POST", f"Expected 'POST', got {prepared.method!r}"
++    assert isinstance(prepared.method, str), f"Expected str, got {type(prepared.method)}"
++    print("   ✓ Session.request() properly handles bytes method")
++    
++except Exception as e:
++    print(f"   ✗ Error: {e}")
++    import traceback
++    traceback.print_exc()
++    sys.exit(1)
++
++print("\n🎉 Session.request() method test completed successfully!")

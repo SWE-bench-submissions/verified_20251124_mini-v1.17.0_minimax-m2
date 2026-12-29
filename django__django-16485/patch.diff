@@ -1,0 +1,484 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..7aeeb14946
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from decimal import Decimal
++from django.template.defaultfilters import floatformat
++
++def test_floatformat_cases():
++    """Test various floatformat cases to ensure the fix works correctly"""
++    
++    test_cases = [
++        # Original problematic cases
++        ('0.00', 0, '0'),
++        (Decimal('0.00'), 0, '0'),
++        
++        # Edge cases with zero
++        ('0', 0, '0'),
++        ('0.0', 0, '0'),
++        ('0.000', 0, '0'),
++        (Decimal('0'), 0, '0'),
++        (Decimal('0.0'), 0, '0'),
++        (Decimal('0.000'), 0, '0'),
++        
++        # Positive precision cases
++        ('0.00', 1, '0.0'),
++        ('0.00', 2, '0.00'),
++        ('0.00', 3, '0.000'),
++        (Decimal('0.00'), 1, '0.0'),
++        (Decimal('0.00'), 2, '0.00'),
++        (Decimal('0.00'), 3, '0.000'),
++        
++        # Negative precision cases
++        ('0.00', -1, '0'),
++        ('0.00', -2, '0'),
++        ('0.00', -3, '0'),
++        (Decimal('0.00'), -1, '0'),
++        (Decimal('0.00'), -2, '0'),
++        (Decimal('0.00'), -3, '0'),
++        
++        # Non-zero cases to ensure we didn't break anything
++        ('1.23', 0, '1'),
++        ('1.23', 1, '1.2'),
++        ('1.23', 2, '1.23'),
++        ('1.23', -1, '1.2'),
++        ('1.23', -2, '1.23'),
++        (Decimal('1.23'), 0, '1'),
++        (Decimal('1.23'), 1, '1.2'),
++        (Decimal('1.23'), 2, '1.23'),
++        (Decimal('1.23'), -1, '1.2'),
++        (Decimal('1.23'), -2, '1.23'),
++        
++        # Cases with trailing zeros
++        ('10.00', 0, '10'),
++        ('10.00', 1, '10.0'),
++        ('10.00', 2, '10.00'),
++        (Decimal('10.00'), 0, '10'),
++        (Decimal('10.00'), 1, '10.0'),
++        (Decimal('10.00'), 2, '10.00'),
++        
++        # Cases with negative numbers
++        ('-0.00', 0, '0'),
++        ('-0.00', 1, '0.0'),
++        ('-0.00', 2, '0.00'),
++        (Decimal('-0.00'), 0, '0'),
++        (Decimal('-0.00'), 1, '0.0'),
++        (Decimal('-0.00'), 2, '0.00'),
++    ]
++    
++    print("Testing floatformat with various cases...")
++    print("=" * 60)
++    
++    failed_tests = []
++    
++    for value, precision, expected in test_cases:
++        try:
++            result = floatformat(value, precision)
++            if result == expected:
++                print(f"✓ floatformat({value}, {precision}) = '{result}'")
++            else:
++                print(f"✗ floatformat({value}, {precision}) = '{result}' (expected '{expected}')")
++                failed_tests.append((value, precision, result, expected))
++        except Exception as e:
++            print(f"✗ floatformat({value}, {precision}) failed: {e}")
++            failed_tests.append((value, precision, f"Error: {e}", expected))
++    
++    print("=" * 60)
++    if failed_tests:
++        print(f"FAILED: {len(failed_tests)} tests failed:")
++        for value, precision, result, expected in failed_tests:
++            print(f"  floatformat({value}, {precision}) = '{result}' (expected '{expected}')")
++        return False
++    else:
++        print(f"SUCCESS: All {len(test_cases)} tests passed!")
++        return True
++
++if __name__ == "__main__":
++    success = test_floatformat_cases()
++    exit(0 if success else 1)
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..b94a501d13
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from decimal import Decimal, ROUND_HALF_UP, Context
++
++# Let's manually debug the floatformat logic for the problematic case
++text = '0.00'
++arg = 0
++
++print(f"Debugging floatformat logic for: text='{text}', arg={arg}")
++
++# Step by step through the floatformat logic
++input_val = str(text)
++print(f"input_val: '{input_val}'")
++
++try:
++    d = Decimal(input_val)
++    print(f"d: {d}")
++except Exception as e:
++    print(f"Error creating Decimal: {e}")
++    exit(1)
++
++p = int(arg)
++print(f"p: {p}")
++
++# Check the special case handling
++try:
++    m = int(d) - d
++    print(f"m: {m}")
++except (ValueError, OverflowError, InvalidOperation) as e:
++    print(f"Error calculating m: {e}")
++
++print(f"m == 0: {m == 0}")
++print(f"p < 0: {p < 0}")
++
++# If this were the special case, it should return early
++if not m and p < 0:
++    print("Would take early return path")
++else:
++    print("Not taking early return path")
++
++# Now let's see what happens with the precision calculation
++exp = Decimal(1).scaleb(-abs(p))
++print(f"exp: {exp}")
++
++tupl = d.as_tuple()
++print(f"d.as_tuple(): {tupl}")
++print(f"tupl[0] (sign): {tupl[0]}")
++print(f"tupl[1] (digits): {tupl[1]}")
++print(f"tupl[2] (exponent): {tupl[2]}")
++
++units = len(tupl[1])
++print(f"len(tupl[1]) (units): {units}")
++
++units += -tupl[2] if m else tupl[2]
++print(f"units += {-tupl[2] if m else tupl[2]} -> units: {units}")
++
++prec = abs(p) + units + 1
++print(f"prec = abs({p}) + {units} + 1 = {prec}")
++
++print(f"Context(prec={prec})")
++
++try:
++    context = Context(prec=prec)
++    print(f"Context created successfully: {context}")
++    rounded_d = d.quantize(exp, ROUND_HALF_UP, context)
++    print(f"Quantize successful: {rounded_d}")
++except Exception as e:
++    print(f"Error with Context or quantize: {e}")
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 23c3a08c67..3032a36f76 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -183,7 +183,7 @@ def floatformat(text, arg=-1):
+     tupl = d.as_tuple()
+     units = len(tupl[1])
+     units += -tupl[2] if m else tupl[2]
+-    prec = abs(p) + units + 1
++    prec = max(1, abs(p) + units + 1)
+ 
+     # Avoid conversion to scientific notation by accessing `sign`, `digits`,
+     # and `exponent` from Decimal.as_tuple() directly.
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..56d2c5e81e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from decimal import Decimal
++from django.template.defaultfilters import floatformat
++
++print("Testing floatformat with '0.00' and 0...")
++
++try:
++    result = floatformat('0.00', 0)
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Error type: {type(e)}")
++
++print("\nTesting floatformat with Decimal('0.00') and 0...")
++
++try:
++    result = floatformat(Decimal('0.00'), 0)
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"Error type: {type(e)}")
++
++print("\nTesting other cases...")
++
++# Test with different values
++test_cases = [
++    ('0.00', -1),
++    ('0.00', 1),
++    ('0.00', 2),
++    (Decimal('0.00'), -1),
++    (Decimal('0.00'), 1),
++    (Decimal('0.00'), 2),
++]
++
++for value, precision in test_cases:
++    try:
++        result = floatformat(value, precision)
++        print(f"floatformat({value}, {precision}) = '{result}'")
++    except Exception as e:
++        print(f"floatformat({value}, {precision}) failed: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..891a30d869
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from decimal import Decimal
++from django.template.defaultfilters import floatformat
++
++def test_edge_cases():
++    """Test edge cases to ensure the fix is robust"""
++    
++    print("Testing edge cases for floatformat precision fix...")
++    print("=" * 60)
++    
++    # Edge cases that might trigger precision issues
++    test_cases = [
++        # Cases that could result in prec <= 0
++        ('0.00', 0, "Original issue case"),
++        ('0.000', 0, "More trailing zeros"),
++        ('0.0', 0, "Single trailing zero"),
++        ('0', 0, "Integer zero"),
++        (Decimal('0.00'), 0, "Decimal zero with trailing zeros"),
++        (Decimal('0.000'), 0, "Decimal zero with more trailing zeros"),
++        (Decimal('0.0'), 0, "Decimal zero with single trailing zero"),
++        (Decimal('0'), 0, "Decimal integer zero"),
++        
++        # Cases with negative precision
++        ('0.00', -1, "Negative precision with zero"),
++        ('0.00', -2, "More negative precision with zero"),
++        (Decimal('0.00'), -1, "Decimal negative precision with zero"),
++        (Decimal('0.00'), -2, "Decimal more negative precision with zero"),
++        
++        # Cases with positive precision
++        ('0.00', 1, "Positive precision with zero"),
++        ('0.00', 2, "More positive precision with zero"),
++        (Decimal('0.00'), 1, "Decimal positive precision with zero"),
++        (Decimal('0.00'), 2, "Decimal more positive precision with zero"),
++        
++        # Cases with very small numbers that might have similar precision issues
++        ('0.001', 0, "Small number with precision 0"),
++        ('0.0001', 0, "Smaller number with precision 0"),
++        (Decimal('0.001'), 0, "Decimal small number with precision 0"),
++        (Decimal('0.0001'), 0, "Decimal smaller number with precision 0"),
++        
++        # Cases with negative numbers
++        ('-0.00', 0, "Negative zero string"),
++        ('-0.000', 0, "Negative zero with more zeros"),
++        (Decimal('-0.00'), 0, "Decimal negative zero"),
++        (Decimal('-0.000'), 0, "Decimal negative zero with more zeros"),
++        
++        # Make sure we didn't break non-zero cases
++        ('1.23', 0, "Non-zero case with precision 0"),
++        ('1.23', 1, "Non-zero case with precision 1"),
++        ('1.23', -1, "Non-zero case with negative precision"),
++        (Decimal('1.23'), 0, "Decimal non-zero case with precision 0"),
++        (Decimal('1.23'), 1, "Decimal non-zero case with precision 1"),
++        (Decimal('1.23'), -1, "Decimal non-zero case with negative precision"),
++    ]
++    
++    failed_tests = []
++    
++    for value, precision, description in test_cases:
++        try:
++            result = floatformat(value, precision)
++            print(f"✓ {description}: floatformat({repr(value)}, {precision}) = '{result}'")
++        except Exception as e:
++            print(f"✗ {description}: floatformat({repr(value)}, {precision}) failed with {type(e).__name__}: {e}")
++            failed_tests.append((value, precision, description, str(e)))
++    
++    print("=" * 60)
++    if failed_tests:
++        print(f"FAILURE: {len(failed_tests)} edge case tests failed:")
++        for value, precision, description, error in failed_tests:
++            print(f"  {description}: floatformat({repr(value)}, {precision}) - {error}")
++        return False
++    else:
++        print(f"SUCCESS: All {len(test_cases)} edge case tests passed!")
++        return True
++
++if __name__ == "__main__":
++    success = test_edge_cases()
++    exit(0 if success else 1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..49b7f89d2b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from decimal import Decimal, ROUND_HALF_UP, Context
++
++# Test the fix
++def test_precision_calculation(p, units):
++    """Test the precision calculation"""
++    prec = abs(p) + units + 1
++    fixed_prec = max(1, abs(p) + units + 1)
++    
++    print(f"p={p}, units={units}")
++    print(f"Original prec: {prec}")
++    print(f"Fixed prec: {fixed_prec}")
++    print(f"Context(prec={prec}): {'✓ Valid' if prec >= 1 else '✗ Invalid'}")
++    print(f"Context(prec={fixed_prec}): {'✓ Valid' if fixed_prec >= 1 else '✗ Invalid'}")
++    print()
++
++# Test various cases
++test_cases = [
++    (0, -1),   # The problematic case
++    (0, 0),    # Another case
++    (0, 1),    # Positive units
++    (-1, -1),  # Negative precision
++    (1, -1),   # Positive precision, negative units
++    (2, 0),    # Higher precision
++]
++
++for p, units in test_cases:
++    test_precision_calculation(p, units)
+diff --git a/test_regression.py b/test_regression.py
+new file mode 100644
+index 0000000000..846ae7062f
+--- /dev/null
++++ b/test_regression.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_I18N=True,
++        USE_L10N=True,
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from decimal import Decimal
++from django.template.defaultfilters import floatformat
++
++def test_regression_issue():
++    """Test the specific regression issue from the bug report"""
++    
++    print("Testing the specific regression issue...")
++    print("=" * 50)
++    
++    # These are the exact cases from the bug report that were failing
++    test_cases = [
++        ('0.00', 0, "String '0.00' with precision 0"),
++        (Decimal('0.00'), 0, "Decimal('0.00') with precision 0"),
++    ]
++    
++    all_passed = True
++    
++    for value, precision, description in test_cases:
++        try:
++            result = floatformat(value, precision)
++            print(f"✓ {description}: floatformat({repr(value)}, {precision}) = '{result}'")
++        except Exception as e:
++            print(f"✗ {description}: floatformat({repr(value)}, {precision}) failed with {type(e).__name__}: {e}")
++            all_passed = False
++    
++    print("=" * 50)
++    if all_passed:
++        print("SUCCESS: All regression tests passed!")
++    else:
++        print("FAILURE: Some regression tests failed!")
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = test_regression_issue()
++    exit(0 if success else 1)

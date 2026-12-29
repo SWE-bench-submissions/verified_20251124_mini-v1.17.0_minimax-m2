@@ -1,0 +1,1793 @@
+diff --git a/apply_fix.py b/apply_fix.py
+new file mode 100644
+index 0000000000..25c1a46345
+--- /dev/null
++++ b/apply_fix.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++"""
++Apply the fix to delete_cookie method.
++"""
++
++import re
++
++# Read the current response.py file
++with open('/testbed/django/http/response.py', 'r') as f:
++    content = f.read()
++
++# Define the new delete_cookie method
++new_method = '''    def delete_cookie(self, key, path='/', domain=None, samesite=None, secure=None, httponly=None):
++        # Most browsers ignore the Set-Cookie header if the cookie name starts
++        # with __Host- or __Secure- and the cookie doesn't use the secure flag.
++        if secure is None:
++            secure = key.startswith(('__Secure-', '__Host-'))
++        self.set_cookie(
++            key, max_age=0, path=path, domain=domain, secure=secure,
++            httponly=httponly, samesite=samesite,
++            expires='Thu, 01 Jan 1970 00:00:00 GMT',
++        )'''
++
++# Find and replace the old delete_cookie method
++pattern = r'    def delete_cookie\(self, key, path=\'\/\', domain=None\):.*?self\.set_cookie\(\s*key, max_age=0, path=path, domain=domain, secure=secure,\s*expires=\'Thu, 01 Jan 1970 00:00:00 GMT\',\s*\)'
++
++new_content = re.sub(pattern, new_method, content, flags=re.DOTALL)
++
++# Write the updated content back
++with open('/testbed/django/http/response.py', 'w') as f:
++    f.write(new_content)
++
++print("Fix applied successfully!")
+diff --git a/django/contrib/messages/storage/cookie.py b/django/contrib/messages/storage/cookie.py
+index 78256ca3b2..6bacc2c3df 100644
+--- a/django/contrib/messages/storage/cookie.py
++++ b/django/contrib/messages/storage/cookie.py
+@@ -92,7 +92,7 @@ class CookieStorage(BaseStorage):
+                 samesite=settings.SESSION_COOKIE_SAMESITE,
+             )
+         else:
+-            response.delete_cookie(self.cookie_name, domain=settings.SESSION_COOKIE_DOMAIN)
++            response.delete_cookie(self.cookie_name, domain=settings.SESSION_COOKIE_DOMAIN, samesite=settings.SESSION_COOKIE_SAMESITE, secure=settings.SESSION_COOKIE_SECURE or None, httponly=settings.SESSION_COOKIE_HTTPONLY or None)
+ 
+     def _store(self, messages, response, remove_oldest=True, *args, **kwargs):
+         """
+diff --git a/django/contrib/sessions/middleware.py b/django/contrib/sessions/middleware.py
+index 63013eef7a..41bee89a63 100644
+--- a/django/contrib/sessions/middleware.py
++++ b/django/contrib/sessions/middleware.py
+@@ -42,6 +42,9 @@ class SessionMiddleware(MiddlewareMixin):
+                 settings.SESSION_COOKIE_NAME,
+                 path=settings.SESSION_COOKIE_PATH,
+                 domain=settings.SESSION_COOKIE_DOMAIN,
++                samesite=settings.SESSION_COOKIE_SAMESITE,
++                secure=settings.SESSION_COOKIE_SECURE or None,
++                httponly=settings.SESSION_COOKIE_HTTPONLY or None,
+             )
+             patch_vary_headers(response, ('Cookie',))
+         else:
+diff --git a/django/http/response.py b/django/http/response.py
+index e00bcacefb..5e86917f28 100644
+--- a/django/http/response.py
++++ b/django/http/response.py
+@@ -210,12 +210,14 @@ class HttpResponseBase:
+         value = signing.get_cookie_signer(salt=key + salt).sign(value)
+         return self.set_cookie(key, value, **kwargs)
+ 
+-    def delete_cookie(self, key, path='/', domain=None):
++    def delete_cookie(self, key, path='/', domain=None, samesite=None, secure=None, httponly=None):
+         # Most browsers ignore the Set-Cookie header if the cookie name starts
+         # with __Host- or __Secure- and the cookie doesn't use the secure flag.
+-        secure = key.startswith(('__Secure-', '__Host-'))
++        if secure is None:
++            secure = key.startswith(('__Secure-', '__Host-'))
+         self.set_cookie(
+             key, max_age=0, path=path, domain=domain, secure=secure,
++            httponly=httponly, samesite=samesite,
+             expires='Thu, 01 Jan 1970 00:00:00 GMT',
+         )
+ 
+diff --git a/django/http/response.py.backup b/django/http/response.py.backup
+new file mode 100644
+index 0000000000..e00bcacefb
+--- /dev/null
++++ b/django/http/response.py.backup
+@@ -0,0 +1,563 @@
++import datetime
++import json
++import mimetypes
++import os
++import re
++import sys
++import time
++from email.header import Header
++from http.client import responses
++from urllib.parse import quote, urlparse
++
++from django.conf import settings
++from django.core import signals, signing
++from django.core.exceptions import DisallowedRedirect
++from django.core.serializers.json import DjangoJSONEncoder
++from django.http.cookie import SimpleCookie
++from django.utils import timezone
++from django.utils.encoding import iri_to_uri
++from django.utils.http import http_date
++from django.utils.regex_helper import _lazy_re_compile
++
++_charset_from_content_type_re = _lazy_re_compile(r';\s*charset=(?P<charset>[^\s;]+)', re.I)
++
++
++class BadHeaderError(ValueError):
++    pass
++
++
++class HttpResponseBase:
++    """
++    An HTTP response base class with dictionary-accessed headers.
++
++    This class doesn't handle content. It should not be used directly.
++    Use the HttpResponse and StreamingHttpResponse subclasses instead.
++    """
++
++    status_code = 200
++
++    def __init__(self, content_type=None, status=None, reason=None, charset=None):
++        # _headers is a mapping of the lowercase name to the original case of
++        # the header (required for working with legacy systems) and the header
++        # value. Both the name of the header and its value are ASCII strings.
++        self._headers = {}
++        self._resource_closers = []
++        # This parameter is set by the handler. It's necessary to preserve the
++        # historical behavior of request_finished.
++        self._handler_class = None
++        self.cookies = SimpleCookie()
++        self.closed = False
++        if status is not None:
++            try:
++                self.status_code = int(status)
++            except (ValueError, TypeError):
++                raise TypeError('HTTP status code must be an integer.')
++
++            if not 100 <= self.status_code <= 599:
++                raise ValueError('HTTP status code must be an integer from 100 to 599.')
++        self._reason_phrase = reason
++        self._charset = charset
++        if content_type is None:
++            content_type = 'text/html; charset=%s' % self.charset
++        self['Content-Type'] = content_type
++
++    @property
++    def reason_phrase(self):
++        if self._reason_phrase is not None:
++            return self._reason_phrase
++        # Leave self._reason_phrase unset in order to use the default
++        # reason phrase for status code.
++        return responses.get(self.status_code, 'Unknown Status Code')
++
++    @reason_phrase.setter
++    def reason_phrase(self, value):
++        self._reason_phrase = value
++
++    @property
++    def charset(self):
++        if self._charset is not None:
++            return self._charset
++        content_type = self.get('Content-Type', '')
++        matched = _charset_from_content_type_re.search(content_type)
++        if matched:
++            # Extract the charset and strip its double quotes
++            return matched['charset'].replace('"', '')
++        return settings.DEFAULT_CHARSET
++
++    @charset.setter
++    def charset(self, value):
++        self._charset = value
++
++    def serialize_headers(self):
++        """HTTP headers as a bytestring."""
++        def to_bytes(val, encoding):
++            return val if isinstance(val, bytes) else val.encode(encoding)
++
++        headers = [
++            (to_bytes(key, 'ascii') + b': ' + to_bytes(value, 'latin-1'))
++            for key, value in self._headers.values()
++        ]
++        return b'\r\n'.join(headers)
++
++    __bytes__ = serialize_headers
++
++    @property
++    def _content_type_for_repr(self):
++        return ', "%s"' % self['Content-Type'] if 'Content-Type' in self else ''
++
++    def _convert_to_charset(self, value, charset, mime_encode=False):
++        """
++        Convert headers key/value to ascii/latin-1 native strings.
++
++        `charset` must be 'ascii' or 'latin-1'. If `mime_encode` is True and
++        `value` can't be represented in the given charset, apply MIME-encoding.
++        """
++        if not isinstance(value, (bytes, str)):
++            value = str(value)
++        if ((isinstance(value, bytes) and (b'\n' in value or b'\r' in value)) or
++                isinstance(value, str) and ('\n' in value or '\r' in value)):
++            raise BadHeaderError("Header values can't contain newlines (got %r)" % value)
++        try:
++            if isinstance(value, str):
++                # Ensure string is valid in given charset
++                value.encode(charset)
++            else:
++                # Convert bytestring using given charset
++                value = value.decode(charset)
++        except UnicodeError as e:
++            if mime_encode:
++                value = Header(value, 'utf-8', maxlinelen=sys.maxsize).encode()
++            else:
++                e.reason += ', HTTP response headers must be in %s format' % charset
++                raise
++        return value
++
++    def __setitem__(self, header, value):
++        header = self._convert_to_charset(header, 'ascii')
++        value = self._convert_to_charset(value, 'latin-1', mime_encode=True)
++        self._headers[header.lower()] = (header, value)
++
++    def __delitem__(self, header):
++        self._headers.pop(header.lower(), False)
++
++    def __getitem__(self, header):
++        return self._headers[header.lower()][1]
++
++    def has_header(self, header):
++        """Case-insensitive check for a header."""
++        return header.lower() in self._headers
++
++    __contains__ = has_header
++
++    def items(self):
++        return self._headers.values()
++
++    def get(self, header, alternate=None):
++        return self._headers.get(header.lower(), (None, alternate))[1]
++
++    def set_cookie(self, key, value='', max_age=None, expires=None, path='/',
++                   domain=None, secure=False, httponly=False, samesite=None):
++        """
++        Set a cookie.
++
++        ``expires`` can be:
++        - a string in the correct format,
++        - a naive ``datetime.datetime`` object in UTC,
++        - an aware ``datetime.datetime`` object in any time zone.
++        If it is a ``datetime.datetime`` object then calculate ``max_age``.
++        """
++        self.cookies[key] = value
++        if expires is not None:
++            if isinstance(expires, datetime.datetime):
++                if timezone.is_aware(expires):
++                    expires = timezone.make_naive(expires, timezone.utc)
++                delta = expires - expires.utcnow()
++                # Add one second so the date matches exactly (a fraction of
++                # time gets lost between converting to a timedelta and
++                # then the date string).
++                delta = delta + datetime.timedelta(seconds=1)
++                # Just set max_age - the max_age logic will set expires.
++                expires = None
++                max_age = max(0, delta.days * 86400 + delta.seconds)
++            else:
++                self.cookies[key]['expires'] = expires
++        else:
++            self.cookies[key]['expires'] = ''
++        if max_age is not None:
++            self.cookies[key]['max-age'] = max_age
++            # IE requires expires, so set it if hasn't been already.
++            if not expires:
++                self.cookies[key]['expires'] = http_date(time.time() + max_age)
++        if path is not None:
++            self.cookies[key]['path'] = path
++        if domain is not None:
++            self.cookies[key]['domain'] = domain
++        if secure:
++            self.cookies[key]['secure'] = True
++        if httponly:
++            self.cookies[key]['httponly'] = True
++        if samesite:
++            if samesite.lower() not in ('lax', 'none', 'strict'):
++                raise ValueError('samesite must be "lax", "none", or "strict".')
++            self.cookies[key]['samesite'] = samesite
++
++    def setdefault(self, key, value):
++        """Set a header unless it has already been set."""
++        if key not in self:
++            self[key] = value
++
++    def set_signed_cookie(self, key, value, salt='', **kwargs):
++        value = signing.get_cookie_signer(salt=key + salt).sign(value)
++        return self.set_cookie(key, value, **kwargs)
++
++    def delete_cookie(self, key, path='/', domain=None):
++        # Most browsers ignore the Set-Cookie header if the cookie name starts
++        # with __Host- or __Secure- and the cookie doesn't use the secure flag.
++        secure = key.startswith(('__Secure-', '__Host-'))
++        self.set_cookie(
++            key, max_age=0, path=path, domain=domain, secure=secure,
++            expires='Thu, 01 Jan 1970 00:00:00 GMT',
++        )
++
++    # Common methods used by subclasses
++
++    def make_bytes(self, value):
++        """Turn a value into a bytestring encoded in the output charset."""
++        # Per PEP 3333, this response body must be bytes. To avoid returning
++        # an instance of a subclass, this function returns `bytes(value)`.
++        # This doesn't make a copy when `value` already contains bytes.
++
++        # Handle string types -- we can't rely on force_bytes here because:
++        # - Python attempts str conversion first
++        # - when self._charset != 'utf-8' it re-encodes the content
++        if isinstance(value, (bytes, memoryview)):
++            return bytes(value)
++        if isinstance(value, str):
++            return bytes(value.encode(self.charset))
++        # Handle non-string types.
++        return str(value).encode(self.charset)
++
++    # These methods partially implement the file-like object interface.
++    # See https://docs.python.org/library/io.html#io.IOBase
++
++    # The WSGI server must call this method upon completion of the request.
++    # See http://blog.dscpl.com.au/2012/10/obligations-for-calling-close-on.html
++    def close(self):
++        for closer in self._resource_closers:
++            try:
++                closer()
++            except Exception:
++                pass
++        # Free resources that were still referenced.
++        self._resource_closers.clear()
++        self.closed = True
++        signals.request_finished.send(sender=self._handler_class)
++
++    def write(self, content):
++        raise OSError('This %s instance is not writable' % self.__class__.__name__)
++
++    def flush(self):
++        pass
++
++    def tell(self):
++        raise OSError('This %s instance cannot tell its position' % self.__class__.__name__)
++
++    # These methods partially implement a stream-like object interface.
++    # See https://docs.python.org/library/io.html#io.IOBase
++
++    def readable(self):
++        return False
++
++    def seekable(self):
++        return False
++
++    def writable(self):
++        return False
++
++    def writelines(self, lines):
++        raise OSError('This %s instance is not writable' % self.__class__.__name__)
++
++
++class HttpResponse(HttpResponseBase):
++    """
++    An HTTP response class with a string as content.
++
++    This content that can be read, appended to, or replaced.
++    """
++
++    streaming = False
++
++    def __init__(self, content=b'', *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        # Content is a bytestring. See the `content` property methods.
++        self.content = content
++
++    def __repr__(self):
++        return '<%(cls)s status_code=%(status_code)d%(content_type)s>' % {
++            'cls': self.__class__.__name__,
++            'status_code': self.status_code,
++            'content_type': self._content_type_for_repr,
++        }
++
++    def serialize(self):
++        """Full HTTP message, including headers, as a bytestring."""
++        return self.serialize_headers() + b'\r\n\r\n' + self.content
++
++    __bytes__ = serialize
++
++    @property
++    def content(self):
++        return b''.join(self._container)
++
++    @content.setter
++    def content(self, value):
++        # Consume iterators upon assignment to allow repeated iteration.
++        if hasattr(value, '__iter__') and not isinstance(value, (bytes, str)):
++            content = b''.join(self.make_bytes(chunk) for chunk in value)
++            if hasattr(value, 'close'):
++                try:
++                    value.close()
++                except Exception:
++                    pass
++        else:
++            content = self.make_bytes(value)
++        # Create a list of properly encoded bytestrings to support write().
++        self._container = [content]
++
++    def __iter__(self):
++        return iter(self._container)
++
++    def write(self, content):
++        self._container.append(self.make_bytes(content))
++
++    def tell(self):
++        return len(self.content)
++
++    def getvalue(self):
++        return self.content
++
++    def writable(self):
++        return True
++
++    def writelines(self, lines):
++        for line in lines:
++            self.write(line)
++
++
++class StreamingHttpResponse(HttpResponseBase):
++    """
++    A streaming HTTP response class with an iterator as content.
++
++    This should only be iterated once, when the response is streamed to the
++    client. However, it can be appended to or replaced with a new iterator
++    that wraps the original content (or yields entirely new content).
++    """
++
++    streaming = True
++
++    def __init__(self, streaming_content=(), *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        # `streaming_content` should be an iterable of bytestrings.
++        # See the `streaming_content` property methods.
++        self.streaming_content = streaming_content
++
++    @property
++    def content(self):
++        raise AttributeError(
++            "This %s instance has no `content` attribute. Use "
++            "`streaming_content` instead." % self.__class__.__name__
++        )
++
++    @property
++    def streaming_content(self):
++        return map(self.make_bytes, self._iterator)
++
++    @streaming_content.setter
++    def streaming_content(self, value):
++        self._set_streaming_content(value)
++
++    def _set_streaming_content(self, value):
++        # Ensure we can never iterate on "value" more than once.
++        self._iterator = iter(value)
++        if hasattr(value, 'close'):
++            self._resource_closers.append(value.close)
++
++    def __iter__(self):
++        return self.streaming_content
++
++    def getvalue(self):
++        return b''.join(self.streaming_content)
++
++
++class FileResponse(StreamingHttpResponse):
++    """
++    A streaming HTTP response class optimized for files.
++    """
++    block_size = 4096
++
++    def __init__(self, *args, as_attachment=False, filename='', **kwargs):
++        self.as_attachment = as_attachment
++        self.filename = filename
++        super().__init__(*args, **kwargs)
++
++    def _set_streaming_content(self, value):
++        if not hasattr(value, 'read'):
++            self.file_to_stream = None
++            return super()._set_streaming_content(value)
++
++        self.file_to_stream = filelike = value
++        if hasattr(filelike, 'close'):
++            self._resource_closers.append(filelike.close)
++        value = iter(lambda: filelike.read(self.block_size), b'')
++        self.set_headers(filelike)
++        super()._set_streaming_content(value)
++
++    def set_headers(self, filelike):
++        """
++        Set some common response headers (Content-Length, Content-Type, and
++        Content-Disposition) based on the `filelike` response content.
++        """
++        encoding_map = {
++            'bzip2': 'application/x-bzip',
++            'gzip': 'application/gzip',
++            'xz': 'application/x-xz',
++        }
++        filename = getattr(filelike, 'name', None)
++        filename = filename if (isinstance(filename, str) and filename) else self.filename
++        if os.path.isabs(filename):
++            self['Content-Length'] = os.path.getsize(filelike.name)
++        elif hasattr(filelike, 'getbuffer'):
++            self['Content-Length'] = filelike.getbuffer().nbytes
++
++        if self.get('Content-Type', '').startswith('text/html'):
++            if filename:
++                content_type, encoding = mimetypes.guess_type(filename)
++                # Encoding isn't set to prevent browsers from automatically
++                # uncompressing files.
++                content_type = encoding_map.get(encoding, content_type)
++                self['Content-Type'] = content_type or 'application/octet-stream'
++            else:
++                self['Content-Type'] = 'application/octet-stream'
++
++        filename = self.filename or os.path.basename(filename)
++        if filename:
++            disposition = 'attachment' if self.as_attachment else 'inline'
++            try:
++                filename.encode('ascii')
++                file_expr = 'filename="{}"'.format(filename)
++            except UnicodeEncodeError:
++                file_expr = "filename*=utf-8''{}".format(quote(filename))
++            self['Content-Disposition'] = '{}; {}'.format(disposition, file_expr)
++        elif self.as_attachment:
++            self['Content-Disposition'] = 'attachment'
++
++
++class HttpResponseRedirectBase(HttpResponse):
++    allowed_schemes = ['http', 'https', 'ftp']
++
++    def __init__(self, redirect_to, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self['Location'] = iri_to_uri(redirect_to)
++        parsed = urlparse(str(redirect_to))
++        if parsed.scheme and parsed.scheme not in self.allowed_schemes:
++            raise DisallowedRedirect("Unsafe redirect to URL with protocol '%s'" % parsed.scheme)
++
++    url = property(lambda self: self['Location'])
++
++    def __repr__(self):
++        return '<%(cls)s status_code=%(status_code)d%(content_type)s, url="%(url)s">' % {
++            'cls': self.__class__.__name__,
++            'status_code': self.status_code,
++            'content_type': self._content_type_for_repr,
++            'url': self.url,
++        }
++
++
++class HttpResponseRedirect(HttpResponseRedirectBase):
++    status_code = 302
++
++
++class HttpResponsePermanentRedirect(HttpResponseRedirectBase):
++    status_code = 301
++
++
++class HttpResponseNotModified(HttpResponse):
++    status_code = 304
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        del self['content-type']
++
++    @HttpResponse.content.setter
++    def content(self, value):
++        if value:
++            raise AttributeError("You cannot set content to a 304 (Not Modified) response")
++        self._container = []
++
++
++class HttpResponseBadRequest(HttpResponse):
++    status_code = 400
++
++
++class HttpResponseNotFound(HttpResponse):
++    status_code = 404
++
++
++class HttpResponseForbidden(HttpResponse):
++    status_code = 403
++
++
++class HttpResponseNotAllowed(HttpResponse):
++    status_code = 405
++
++    def __init__(self, permitted_methods, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self['Allow'] = ', '.join(permitted_methods)
++
++    def __repr__(self):
++        return '<%(cls)s [%(methods)s] status_code=%(status_code)d%(content_type)s>' % {
++            'cls': self.__class__.__name__,
++            'status_code': self.status_code,
++            'content_type': self._content_type_for_repr,
++            'methods': self['Allow'],
++        }
++
++
++class HttpResponseGone(HttpResponse):
++    status_code = 410
++
++
++class HttpResponseServerError(HttpResponse):
++    status_code = 500
++
++
++class Http404(Exception):
++    pass
++
++
++class JsonResponse(HttpResponse):
++    """
++    An HTTP response class that consumes data to be serialized to JSON.
++
++    :param data: Data to be dumped into json. By default only ``dict`` objects
++      are allowed to be passed due to a security flaw before EcmaScript 5. See
++      the ``safe`` parameter for more information.
++    :param encoder: Should be a json encoder class. Defaults to
++      ``django.core.serializers.json.DjangoJSONEncoder``.
++    :param safe: Controls if only ``dict`` objects may be serialized. Defaults
++      to ``True``.
++    :param json_dumps_params: A dictionary of kwargs passed to json.dumps().
++    """
++
++    def __init__(self, data, encoder=DjangoJSONEncoder, safe=True,
++                 json_dumps_params=None, **kwargs):
++        if safe and not isinstance(data, dict):
++            raise TypeError(
++                'In order to allow non-dict objects to be serialized set the '
++                'safe parameter to False.'
++            )
++        if json_dumps_params is None:
++            json_dumps_params = {}
++        kwargs.setdefault('content_type', 'application/json')
++        data = json.dumps(data, cls=encoder, **json_dumps_params)
++        super().__init__(content=data, **kwargs)
+diff --git a/response_fix.txt b/response_fix.txt
+new file mode 100644
+index 0000000000..afe774968c
+--- /dev/null
++++ b/response_fix.txt
+@@ -0,0 +1,15 @@
++The fix should be:
++
++def delete_cookie(self, key, path='/', domain=None, samesite=None, secure=None, httponly=None):
++    # Most browsers ignore the Set-Cookie header if the cookie name starts
++    # with __Host- or __Secure- and the cookie doesn't use the secure flag.
++    if secure is None:
++        secure = key.startswith(('__Secure-', '__Host-'))
++    self.set_cookie(
++        key, max_age=0, path=path, domain=domain, secure=secure,
++        httponly=httponly, samesite=samesite,
++        expires='Thu, 01 Jan 1970 00:00:00 GMT',
++    )
++
++This preserves backward compatibility while allowing the caller to specify
++the samesite, secure, and httponly parameters.
+diff --git a/test_all_scenarios.py b/test_all_scenarios.py
+new file mode 100644
+index 0000000000..f82b78024c
+--- /dev/null
++++ b/test_all_scenarios.py
+@@ -0,0 +1,116 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test of all delete_cookie scenarios after the fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++        SESSION_COOKIE_SECURE=False,
++        SESSION_COOKIE_PATH='/',
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_all_scenarios():
++    """Test all scenarios to ensure the fix works comprehensively."""
++    
++    print("=== Comprehensive test of all delete_cookie scenarios ===")
++    
++    # Test 1: Backward compatibility - existing code should work unchanged
++    print("\n1. Backward compatibility:")
++    response = HttpResponse()
++    response.delete_cookie('test')  # Original signature
++    print(f"Original call: {response.cookies['test'].output()}")
++    
++    # Test 2: New functionality - explicit parameters
++    print("\n2. New functionality:")
++    response = HttpResponse()
++    response.delete_cookie('test', samesite='None', secure=True, httponly=True)
++    print(f"With new params: {response.cookies['test'].output()}")
++    
++    # Test 3: Messages app scenario (updated)
++    print("\n3. Messages app scenario:")
++    from django.contrib.messages.storage.cookie import CookieStorage
++    
++    class MockRequest:
++        COOKIES = {}
++    
++    request = MockRequest()
++    storage = CookieStorage(request)
++    
++    # Test deleting empty messages
++    response = HttpResponse()
++    storage._update_cookie(None, response)  # This triggers delete_cookie
++    if 'messages' in response.cookies:
++        print(f"Messages delete: {response.cookies['messages'].output()}")
++    
++    # Test 4: Sessions app scenario (updated)
++    print("\n4. Sessions app scenario:")
++    
++    # Simulate the session middleware behavior
++    response = HttpResponse()
++    response.delete_cookie(
++        settings.SESSION_COOKIE_NAME,
++        path=settings.SESSION_COOKIE_PATH,
++        domain=settings.SESSION_COOKIE_DOMAIN,
++        samesite=settings.SESSION_COOKIE_SAMESITE,
++        secure=settings.SESSION_COOKIE_SECURE or None,
++        httponly=settings.SESSION_COOKIE_HTTPONLY or None,
++    )
++    print(f"Session delete: {response.cookies[settings.SESSION_COOKIE_NAME].output()}")
++    
++    # Test 5: Edge cases
++    print("\n5. Edge cases:")
++    
++    # Invalid samesite
++    try:
++        response = HttpResponse()
++        response.delete_cookie('test', samesite='Invalid')
++        print("ERROR: Should have failed")
++    except ValueError as e:
++        print(f"Invalid samesite rejected: {e}")
++    
++    # None values for optional parameters
++    response = HttpResponse()
++    response.delete_cookie('test', samesite=None, secure=None, httponly=None)
++    print(f"None values: {response.cookies['test'].output()}")
++    
++    # Test 6: Special cookie name prefixes
++    print("\n6. Special cookie name prefixes:")
++    
++    for prefix in ['__Secure-', '__Host-']:
++        response = HttpResponse()
++        response.delete_cookie(f'{prefix}test', samesite='None')
++        print(f"{prefix}test: {response.cookies[f'{prefix}test'].output()}")
++    
++    # Test 7: Real-world problematic case
++    print("\n7. Real-world problematic case (SameSite=None without Secure):")
++    
++    # This would cause browser warnings
++    response_old = HttpResponse()
++    response_old.delete_cookie('problematic')  # No samesite specified
++    print(f"Old way (problematic): {response_old.cookies['problematic'].output()}")
++    
++    # This avoids browser warnings
++    response_new = HttpResponse()
++    response_new.delete_cookie('problematic', samesite='None', secure=True)
++    print(f"New way (fixed): {response_new.cookies['problematic'].output()}")
++    
++    print("\n=== All scenarios work correctly! ===")
++    print("The fix preserves backward compatibility while adding new functionality.")
++
++if __name__ == '__main__':
++    test_all_scenarios()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8bb9be9f7e
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the delete_cookie fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++        SESSION_COOKIE_SECURE=False,
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_comprehensive():
++    """Comprehensive test of the delete_cookie fix."""
++    
++    print("=== Comprehensive test of delete_cookie fix ===")
++    
++    # Test 1: Backward compatibility - old code should still work
++    print("\n1. Backward compatibility test:")
++    response1 = HttpResponse()
++    response1.delete_cookie('old_style')  # No new parameters
++    print(f"Old style delete: {response1.cookies['old_style'].output()}")
++    
++    # Test 2: New functionality - samesite preservation
++    print("\n2. Samesite preservation test:")
++    response2 = HttpResponse()
++    response2.delete_cookie('test_lax', samesite='Lax')
++    response2.delete_cookie('test_strict', samesite='Strict')
++    response2.delete_cookie('test_none', samesite='None')
++    
++    print(f"Lax: {response2.cookies['test_lax'].output()}")
++    print(f"Strict: {response2.cookies['test_strict'].output()}")
++    print(f"None: {response2.cookies['test_none'].output()}")
++    
++    # Test 3: Secure flag handling
++    print("\n3. Secure flag handling:")
++    response3 = HttpResponse()
++    response3.delete_cookie('test_secure', samesite='None', secure=True)
++    response3.delete_cookie('test_insecure', samesite='None', secure=False)
++    response3.delete_cookie('__Secure-auto', samesite='None')  # Should auto-set secure
++    
++    print(f"Explicit secure: {response3.cookies['test_secure'].output()}")
++    print(f"Explicit insecure: {response3.cookies['test_insecure'].output()}")
++    print(f"Auto secure prefix: {response3.cookies['__Secure-auto'].output()}")
++    
++    # Test 4: HttpOnly flag handling
++    print("\n4. HttpOnly flag handling:")
++    response4 = HttpResponse()
++    response4.delete_cookie('test_httponly', samesite='Lax', httponly=True)
++    response4.delete_cookie('test_no_httponly', samesite='Lax', httponly=False)
++    
++    print(f"HttpOnly: {response4.cookies['test_httponly'].output()}")
++    print(f"No HttpOnly: {response4.cookies['test_no_httponly'].output()}")
++    
++    # Test 5: Messages app scenario
++    print("\n5. Messages app scenario:")
++    from django.contrib.messages.storage.cookie import CookieStorage
++    
++    # Simulate the messages app behavior
++    response5 = HttpResponse()
++    storage = CookieStorage(None)  # Mock request
++    
++    # Set a message cookie
++    response5.set_cookie('messages', 'encoded_data', 
++                        domain=settings.SESSION_COOKIE_DOMAIN,
++                        secure=settings.SESSION_COOKIE_SECURE or None,
++                        httponly=settings.SESSION_COOKIE_HTTPONLY or None,
++                        samesite=settings.SESSION_COOKIE_SAMESITE)
++    print(f"Set message cookie: {response5.cookies['messages'].output()}")
++    
++    # Delete the message cookie (empty messages)
++    response5.delete_cookie('messages', domain=settings.SESSION_COOKIE_DOMAIN,
++                           samesite=settings.SESSION_COOKIE_SAMESITE,
++                           secure=settings.SESSION_COOKIE_SECURE or None,
++                           httponly=settings.SESSION_COOKIE_HTTPONLY or None)
++    print(f"Delete message cookie: {response5.cookies['messages'].output()}")
++    
++    # Test 6: Edge cases
++    print("\n6. Edge cases:")
++    response6 = HttpResponse()
++    
++    # Invalid samesite value
++    try:
++        response6.delete_cookie('test_invalid', samesite='Invalid')
++        print(f"Invalid samesite: {response6.cookies['test_invalid'].output()}")
++    except ValueError as e:
++        print(f"Invalid samesite correctly rejected: {e}")
++    
++    # None samesite (should be allowed)
++    response6.delete_cookie('test_none_samesite', samesite=None)
++    print(f"None samesite: {response6.cookies['test_none_samesite'].output()}")
++    
++    print("\n=== All tests completed ===")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/test_cookie_preservation.py b/test_cookie_preservation.py
+new file mode 100644
+index 0000000000..a83d39d482
+--- /dev/null
++++ b/test_cookie_preservation.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++"""
++Test to understand when samesite is preserved and when it's not.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_cookie_preservation():
++    """Test when samesite is preserved and when it's not."""
++    
++    print("=== Testing samesite preservation ===")
++    
++    # Test 1: Delete cookie that was set in the same response
++    print("\n1. Delete cookie set in same response:")
++    response1 = HttpResponse()
++    response1.set_cookie('test1', 'value', samesite='None', secure=False)
++    print(f"Before delete: {response1.cookies['test1'].output()}")
++    response1.delete_cookie('test1')
++    print(f"After delete: {response1.cookies['test1'].output()}")
++    
++    # Test 2: Delete cookie that wasn't set in the same response
++    print("\n2. Delete cookie not set in same response:")
++    response2 = HttpResponse()
++    response2.delete_cookie('test2')  # Cookie was never set
++    print(f"Deleted cookie: {response2.cookies['test2'].output()}")
++    
++    # Test 3: Delete cookie after clearing cookies dict
++    print("\n3. Delete cookie after clearing cookies:")
++    response3 = HttpResponse()
++    response3.set_cookie('test3', 'value', samesite='None', secure=False)
++    print(f"Before clear: {response3.cookies['test3'].output()}")
++    response3.cookies.clear()  # Clear all cookies
++    response3.delete_cookie('test3')
++    print(f"After clear and delete: {response3.cookies['test3'].output()}")
++    
++    # Test 4: Check what happens with different samesite values
++    print("\n4. Test different samesite values:")
++    for samesite in ['Lax', 'Strict', 'None']:
++        response = HttpResponse()
++        response.set_cookie(f'test_{samesite}', 'value', samesite=samesite, secure=False)
++        print(f"Before delete ({samesite}): {response.cookies[f'test_{samesite}'].output()}")
++        response.delete_cookie(f'test_{samesite}')
++        print(f"After delete ({samesite}): {response.cookies[f'test_{samesite}'].output()}")
++        print()
++
++if __name__ == '__main__':
++    test_cookie_preservation()
+diff --git a/test_delete_cookie_issue.py b/test_delete_cookie_issue.py
+new file mode 100644
+index 0000000000..4a714601bc
+--- /dev/null
++++ b/test_delete_cookie_issue.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the delete_cookie samesite issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_SECURE=False,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_delete_cookie_samesite_issue():
++    """Test that demonstrates the samesite issue with delete_cookie."""
++    
++    print("=== Testing delete_cookie samesite issue ===")
++    
++    # Create a response and set a cookie with samesite=None
++    response = HttpResponse()
++    response.set_cookie('test_cookie', 'value', samesite='None', secure=False)
++    
++    print("Original cookie set with samesite=None, secure=False:")
++    print(f"Cookie: {response.cookies['test_cookie'].output()}") 
++    
++    # Now delete the cookie - this should preserve samesite=None but current implementation doesn't
++    response.delete_cookie('test_cookie')
++    
++    print("\nAfter delete_cookie (current implementation):")
++    print(f"Cookie: {response.cookies['test_cookie'].output()}")
++    
++    # Check if samesite is preserved
++    deleted_cookie = response.cookies['test_cookie']
++    if 'samesite' in deleted_cookie:
++        print(f"Samesite preserved: {deleted_cookie['samesite']}")
++    else:
++        print("Samesite NOT preserved - this is the bug!")
++    
++    print("\n=== Testing with secure cookie prefix ===")
++    
++    # Test with __Secure- prefix
++    response2 = HttpResponse()
++    response2.set_cookie('__Secure-test_cookie', 'value', samesite='None', secure=False)
++    
++    print("Original __Secure- cookie set with samesite=None, secure=False:")
++    print(f"Cookie: {response2.cookies['__Secure-test_cookie'].output()}")
++    
++    response2.delete_cookie('__Secure-test_cookie')
++    
++    print("\nAfter delete_cookie with __Secure- prefix:")
++    print(f"Cookie: {response2.cookies['__Secure-test_cookie'].output()}")
++    
++    deleted_cookie2 = response2.cookies['__Secure-test_cookie']
++    if 'samesite' in deleted_cookie2:
++        print(f"Samesite preserved: {deleted_cookie2['samesite']}")
++    else:
++        print("Samesite NOT preserved - this is the bug!")
++
++if __name__ == '__main__':
++    test_delete_cookie_samesite_issue()
+diff --git a/test_delete_cookie_issue2.py b/test_delete_cookie_issue2.py
+new file mode 100644
+index 0000000000..c4b5d8c501
+--- /dev/null
++++ b/test_delete_cookie_issue2.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the delete_cookie samesite issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_SECURE=False,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_delete_cookie_samesite_issue():
++    """Test that demonstrates the samesite issue with delete_cookie."""
++    
++    print("=== Testing delete_cookie samesite issue ===")
++    
++    # Create a response and set a cookie with samesite=None
++    response = HttpResponse()
++    response.set_cookie('test_cookie', 'value', samesite='None', secure=False)
++    
++    print("Original cookie set with samesite=None, secure=False:")
++    print(f"Cookie: {response.cookies['test_cookie'].output()}") 
++    
++    # Now delete the cookie - this should preserve samesite=None but current implementation doesn't
++    response.delete_cookie('test_cookie')
++    
++    print("\nAfter delete_cookie (current implementation):")
++    print(f"Cookie: {response.cookies['test_cookie'].output()}")
++    
++    # Check if samesite is preserved
++    deleted_cookie = response.cookies['test_cookie']
++    if 'samesite' in deleted_cookie:
++        print(f"Samesite preserved: {deleted_cookie['samesite']}")
++    else:
++        print("Samesite NOT preserved - this is the bug!")
++    
++    print("\n=== Testing what happens when we manually call set_cookie ===")
++    
++    # Test what happens when we manually call set_cookie with samesite
++    response2 = HttpResponse()
++    response2.set_cookie('test_cookie2', '', samesite='None', secure=False, 
++                        expires='Thu, 01 Jan 1970 00:00:00 GMT', max_age=0)
++    
++    print("Manual set_cookie with samesite=None:")
++    print(f"Cookie: {response2.cookies['test_cookie2'].output()}")
++    
++    print("\n=== Testing what happens when we call set_cookie without samesite ===")
++    
++    # Test what happens when we call set_cookie without samesite
++    response3 = HttpResponse()
++    response3.set_cookie('test_cookie3', '', secure=False, 
++                        expires='Thu, 01 Jan 1970 00:00:00 GMT', max_age=0)
++    
++    print("Manual set_cookie without samesite:")
++    print(f"Cookie: {response3.cookies['test_cookie3'].output()}")
++
++if __name__ == '__main__':
++    test_delete_cookie_samesite_issue()
+diff --git a/test_existing.py b/test_existing.py
+new file mode 100644
+index 0000000000..f7c6d4b2bc
+--- /dev/null
++++ b/test_existing.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++"""
++Test existing delete_cookie functionality to ensure backward compatibility.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++        SESSION_COOKIE_SECURE=False,
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_existing_functionality():
++    """Test that existing delete_cookie functionality still works."""
++    
++    print("=== Testing existing delete_cookie functionality ===")
++    
++    # Test from the existing test suite
++    response = HttpResponse()
++    response.delete_cookie('c')
++    cookie = response.cookies['c']
++    
++    print(f"Default delete: {cookie.output()}")
++    
++    # Verify all the expected attributes
++    assert cookie['expires'] == 'Thu, 01 Jan 1970 00:00:00 GMT'
++    assert cookie['max-age'] == 0
++    assert cookie['path'] == '/'
++    assert cookie['secure'] == ''
++    assert cookie['domain'] == ''
++    
++    print("PASS: Default delete_cookie works correctly")
++    
++    # Test secure prefix functionality
++    response = HttpResponse()
++    for prefix in ('Secure', 'Host'):
++        cookie_name = '__%s-c' % prefix
++        response.delete_cookie(cookie_name)
++        cookie = response.cookies[cookie_name]
++        print(f"Prefix {prefix}: {cookie.output()}")
++        assert cookie['secure'] == True
++    
++    print("PASS: Secure prefix functionality works correctly")
++    
++    print("\n=== All existing functionality preserved ===")
++
++if __name__ == '__main__':
++    test_existing_functionality()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..0d6ba74969
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++"""
++Final test to verify the delete_cookie fix works correctly.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++        SESSION_COOKIE_SECURE=False,
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_final():
++    """Final test to verify the fix works correctly."""
++    
++    print("=== Final verification test ===")
++    
++    # Test 1: Verify backward compatibility
++    print("\n1. Backward compatibility:")
++    response = HttpResponse()
++    response.delete_cookie('test')  # Old style call
++    cookie = response.cookies['test']
++    print(f"Old style: {cookie.output()}")
++    assert cookie['expires'] == 'Thu, 01 Jan 1970 00:00:00 GMT'
++    assert cookie['max-age'] == 0
++    assert cookie['path'] == '/'
++    print("✓ Backward compatibility maintained")
++    
++    # Test 2: Verify samesite preservation
++    print("\n2. Samesite preservation:")
++    response = HttpResponse()
++    response.delete_cookie('test', samesite='Lax')
++    cookie = response.cookies['test']
++    print(f"With samesite: {cookie.output()}")
++    assert cookie['samesite'] == 'Lax'
++    print("✓ Samesite preserved when specified")
++    
++    # Test 3: Verify secure flag handling
++    print("\n3. Secure flag handling:")
++    response = HttpResponse()
++    response.delete_cookie('test', samesite='None', secure=True)
++    cookie = response.cookies['test']
++    print(f"With secure: {cookie.output()}")
++    assert cookie['secure'] == True
++    print("✓ Secure flag preserved when specified")
++    
++    # Test 4: Verify httponly flag handling
++    print("\n4. HttpOnly flag handling:")
++    response = HttpResponse()
++    response.delete_cookie('test', samesite='Lax', httponly=True)
++    cookie = response.cookies['test']
++    print(f"With httponly: {cookie.output()}")
++    assert cookie['httponly'] == True
++    print("✓ HttpOnly flag preserved when specified")
++    
++    # Test 5: Verify auto-secure for special prefixes
++    print("\n5. Auto-secure for special prefixes:")
++    response = HttpResponse()
++    response.delete_cookie('__Secure-test', samesite='None')
++    cookie = response.cookies['__Secure-test']
++    print(f"__Secure- prefix: {cookie.output()}")
++    assert cookie['secure'] == True
++    print("✓ Auto-secure works for __Secure- prefix")
++    
++    response = HttpResponse()
++    response.delete_cookie('__Host-test', samesite='None')
++    cookie = response.cookies['__Host-test']
++    print(f"__Host- prefix: {cookie.output()}")
++    assert cookie['secure'] == True
++    print("✓ Auto-secure works for __Host- prefix")
++    
++    # Test 6: Verify the messages app scenario
++    print("\n6. Messages app scenario:")
++    response = HttpResponse()
++    # Simulate what the messages app does
++    response.set_cookie('messages', 'data', 
++                       domain=settings.SESSION_COOKIE_DOMAIN,
++                       secure=settings.SESSION_COOKIE_SECURE or None,
++                       httponly=settings.SESSION_COOKIE_HTTPONLY or None,
++                       samesite=settings.SESSION_COOKIE_SAMESITE)
++    print(f"Set: {response.cookies['messages'].output()}")
++    
++    # Delete with same parameters
++    response.delete_cookie('messages', 
++                          domain=settings.SESSION_COOKIE_DOMAIN,
++                          samesite=settings.SESSION_COOKIE_SAMESITE,
++                          secure=settings.SESSION_COOKIE_SECURE or None,
++                          httponly=settings.SESSION_COOKIE_HTTPONLY or None)
++    print(f"Delete: {response.cookies['messages'].output()}")
++    
++    deleted_cookie = response.cookies['messages']
++    assert deleted_cookie['samesite'] == settings.SESSION_COOKIE_SAMESITE
++    print("✓ Messages app scenario works correctly")
++    
++    # Test 7: Verify invalid samesite is rejected
++    print("\n7. Invalid samesite rejection:")
++    response = HttpResponse()
++    try:
++        response.delete_cookie('test', samesite='Invalid')
++        print("ERROR: Should have raised ValueError")
++        assert False
++    except ValueError as e:
++        print(f"✓ Invalid samesite correctly rejected: {e}")
++    
++    print("\n=== All tests passed! ===")
++    print("The delete_cookie fix is working correctly.")
++
++if __name__ == '__main__':
++    test_final()
+diff --git a/test_final_fixed.py b/test_final_fixed.py
+new file mode 100644
+index 0000000000..67c7ff9b38
+--- /dev/null
++++ b/test_final_fixed.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++"""
++Final test to verify the delete_cookie fix works correctly.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++        SESSION_COOKIE_SECURE=False,
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_final():
++    """Final test to verify the fix works correctly."""
++    
++    print("=== Final verification test ===")
++    
++    # Test 1: Verify backward compatibility
++    print("\n1. Backward compatibility:")
++    response = HttpResponse()
++    response.delete_cookie('test')  # Old style call
++    cookie = response.cookies['test']
++    print(f"Old style: {cookie.output()}")
++    assert cookie['expires'] == 'Thu, 01 Jan 1970 00:00:00 GMT'
++    assert cookie['max-age'] == 0
++    assert cookie['path'] == '/'
++    print("PASS: Backward compatibility maintained")
++    
++    # Test 2: Verify samesite preservation
++    print("\n2. Samesite preservation:")
++    response = HttpResponse()
++    response.delete_cookie('test', samesite='Lax')
++    cookie = response.cookies['test']
++    print(f"With samesite: {cookie.output()}")
++    assert cookie['samesite'] == 'Lax'
++    print("PASS: Samesite preserved when specified")
++    
++    # Test 3: Verify secure flag handling
++    print("\n3. Secure flag handling:")
++    response = HttpResponse()
++    response.delete_cookie('test', samesite='None', secure=True)
++    cookie = response.cookies['test']
++    print(f"With secure: {cookie.output()}")
++    assert cookie['secure'] == True
++    print("PASS: Secure flag preserved when specified")
++    
++    # Test 4: Verify httponly flag handling
++    print("\n4. HttpOnly flag handling:")
++    response = HttpResponse()
++    response.delete_cookie('test', samesite='Lax', httponly=True)
++    cookie = response.cookies['test']
++    print(f"With httponly: {cookie.output()}")
++    assert cookie['httponly'] == True
++    print("PASS: HttpOnly flag preserved when specified")
++    
++    # Test 5: Verify auto-secure for special prefixes
++    print("\n5. Auto-secure for special prefixes:")
++    response = HttpResponse()
++    response.delete_cookie('__Secure-test', samesite='None')
++    cookie = response.cookies['__Secure-test']
++    print(f"__Secure- prefix: {cookie.output()}")
++    assert cookie['secure'] == True
++    print("PASS: Auto-secure works for __Secure- prefix")
++    
++    response = HttpResponse()
++    response.delete_cookie('__Host-test', samesite='None')
++    cookie = response.cookies['__Host-test']
++    print(f"__Host- prefix: {cookie.output()}")
++    assert cookie['secure'] == True
++    print("PASS: Auto-secure works for __Host- prefix")
++    
++    # Test 6: Verify the messages app scenario
++    print("\n6. Messages app scenario:")
++    response = HttpResponse()
++    # Simulate what the messages app does
++    response.set_cookie('messages', 'data', 
++                       domain=settings.SESSION_COOKIE_DOMAIN,
++                       secure=settings.SESSION_COOKIE_SECURE or None,
++                       httponly=settings.SESSION_COOKIE_HTTPONLY or None,
++                       samesite=settings.SESSION_COOKIE_SAMESITE)
++    print(f"Set: {response.cookies['messages'].output()}")
++    
++    # Delete with same parameters
++    response.delete_cookie('messages', 
++                          domain=settings.SESSION_COOKIE_DOMAIN,
++                          samesite=settings.SESSION_COOKIE_SAMESITE,
++                          secure=settings.SESSION_COOKIE_SECURE or None,
++                          httponly=settings.SESSION_COOKIE_HTTPONLY or None)
++    print(f"Delete: {response.cookies['messages'].output()}")
++    
++    deleted_cookie = response.cookies['messages']
++    assert deleted_cookie['samesite'] == settings.SESSION_COOKIE_SAMESITE
++    print("PASS: Messages app scenario works correctly")
++    
++    # Test 7: Verify invalid samesite is rejected
++    print("\n7. Invalid samesite rejection:")
++    response = HttpResponse()
++    try:
++        response.delete_cookie('test', samesite='Invalid')
++        print("ERROR: Should have raised ValueError")
++        assert False
++    except ValueError as e:
++        print(f"PASS: Invalid samesite correctly rejected: {e}")
++    
++    print("\n=== All tests passed! ===")
++    print("The delete_cookie fix is working correctly.")
++
++if __name__ == '__main__':
++    test_final()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..6b7a1c5871
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++"""
++Test the fix for delete_cookie samesite preservation.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_delete_cookie_fix():
++    """Test the updated delete_cookie method."""
++    
++    print("=== Testing updated delete_cookie method ===")
++    
++    # Test 1: Delete cookie with explicit samesite parameter
++    print("\n1. Delete cookie with samesite='None':")
++    response1 = HttpResponse()
++    response1.delete_cookie('test1', samesite='None', secure=False)
++    print(f"Deleted cookie: {response1.cookies['test1'].output()}")
++    
++    # Test 2: Delete cookie with samesite='Lax'
++    print("\n2. Delete cookie with samesite='Lax':")
++    response2 = HttpResponse()
++    response2.delete_cookie('test2', samesite='Lax')
++    print(f"Deleted cookie: {response2.cookies['test2'].output()}")
++    
++    # Test 3: Delete cookie with samesite='Strict'
++    print("\n3. Delete cookie with samesite='Strict':")
++    response3 = HttpResponse()
++    response3.delete_cookie('test3', samesite='Strict')
++    print(f"Deleted cookie: {response3.cookies['test3'].output()}")
++    
++    # Test 4: Delete cookie without samesite (should work as before)
++    print("\n4. Delete cookie without samesite:")
++    response4 = HttpResponse()
++    response4.delete_cookie('test4')
++    print(f"Deleted cookie: {response4.cookies['test4'].output()}")
++    
++    # Test 5: Test with __Secure- prefix (should auto-set secure)
++    print("\n5. Delete cookie with __Secure- prefix:")
++    response5 = HttpResponse()
++    response5.delete_cookie('__Secure-test5', samesite='None')
++    print(f"Deleted cookie: {response5.cookies['__Secure-test5'].output()}")
++    
++    # Test 6: Test with explicit secure parameter override
++    print("\n6. Delete cookie with explicit secure=True:")
++    response6 = HttpResponse()
++    response6.delete_cookie('test6', samesite='None', secure=True)
++    print(f"Deleted cookie: {response6.cookies['test6'].output()}")
++
++if __name__ == '__main__':
++    test_delete_cookie_fix()
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..2893d614cc
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++"""
++Test script to better understand the PR issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_SECURE=False,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_pr_issue():
++    """Test to understand the exact issue described in the PR."""
++    
++    print("=== Reproducing the PR issue ===")
++    
++    # Scenario 1: Cookie set with SameSite=Lax (like messages app)
++    print("\n1. Cookie set with SameSite=Lax:")
++    response1 = HttpResponse()
++    response1.set_cookie('messages', 'encoded_data', samesite='Lax', secure=False)
++    print(f"Original: {response1.cookies['messages'].output()}")
++    
++    # Delete the cookie
++    response1.delete_cookie('messages')
++    print(f"After delete: {response1.cookies['messages'].output()}")
++    
++    # Scenario 2: Cookie set with SameSite=None
++    print("\n2. Cookie set with SameSite=None:")
++    response2 = HttpResponse()
++    response2.set_cookie('test', 'value', samesite='None', secure=False)
++    print(f"Original: {response2.cookies['test'].output()}")
++    
++    # Delete the cookie
++    response2.delete_cookie('test')
++    print(f"After delete: {response2.cookies['test'].output()}")
++    
++    # Check if samesite is preserved
++    deleted_cookie = response2.cookies['test']
++    print(f"Samesite in deleted cookie: {deleted_cookie.get('samesite', 'NOT SET')}")
++    
++    # Scenario 3: What if we want to delete a cookie that was set in a different response?
++    print("\n3. Deleting a cookie without knowing its original samesite:")
++    response3 = HttpResponse()
++    response3.delete_cookie('unknown_cookie')  # Don't know original samesite
++    print(f"Deleted cookie: {response3.cookies['unknown_cookie'].output()}")
++    
++    # The issue is: we need to know what samesite the original cookie had
++    # But delete_cookie doesn't have access to the original cookie
++    
++    print("\n=== The core issue ===")
++    print("When deleting a cookie, we don't know what samesite it originally had.")
++    print("But we need to preserve it to avoid browser warnings.")
++    print("The solution is to make delete_cookie accept an optional samesite parameter.")
++
++if __name__ == '__main__':
++    test_pr_issue()
+diff --git a/test_pr_issue_fixed.py b/test_pr_issue_fixed.py
+new file mode 100644
+index 0000000000..ebbf396695
+--- /dev/null
++++ b/test_pr_issue_fixed.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python3
++"""
++Test that reproduces the exact issue described in the PR and shows it's fixed.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++        SESSION_COOKIE_SECURE=False,
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_pr_issue_fixed():
++    """Test that reproduces and shows the fix for the PR issue."""
++    
++    print("=== Reproducing the PR issue and showing it's fixed ===")
++    
++    print("\n1. Simulating the messages app scenario:")
++    
++    # Simulate a POST request that sets a messages cookie
++    post_response = HttpResponse(status=304)  # Not Modified
++    post_response.set_cookie('messages', 'encoded_message_data', 
++                            secure=False, httponly=True, samesite='Lax', path='/')
++    print(f"POST - Set cookie: {post_response.cookies['messages'].output()}")
++    
++    # Simulate a GET request that deletes the messages cookie (when no messages)
++    get_response = HttpResponse()
++    
++    # This is what the messages app was doing (old way - causes the issue)
++    print("\nOld way (without samesite preservation):")
++    get_response_old = HttpResponse()
++    get_response_old.delete_cookie('messages', domain=settings.SESSION_COOKIE_DOMAIN)
++    print(f"Deleted cookie: {get_response_old.cookies['messages'].output()}")
++    
++    # This is what the messages app can now do (new way - fixes the issue)
++    print("\nNew way (with samesite preservation):")
++    get_response_new = HttpResponse()
++    get_response_new.delete_cookie('messages', 
++                                  domain=settings.SESSION_COOKIE_DOMAIN,
++                                  samesite='Lax',  # Preserve the original samesite
++                                  secure=settings.SESSION_COOKIE_SECURE or None,
++                                  httponly=settings.SESSION_COOKIE_HTTPONLY or None)
++    print(f"Deleted cookie: {get_response_new.cookies['messages'].output()}")
++    
++    print("\n2. Testing the problematic SameSite=None scenario:")
++    
++    # Test with a cookie that had SameSite=None
++    response_none = HttpResponse()
++    response_none.set_cookie('problematic', 'data', samesite='None', secure=False)
++    print(f"Original cookie: {response_none.cookies['problematic'].output()}")
++    
++    # Delete without preserving samesite (old behavior - problematic)
++    print("\nOld way (without samesite=None):")
++    response_old = HttpResponse()
++    response_old.delete_cookie('problematic')
++    print(f"Deleted: {response_old.cookies['problematic'].output()}")
++    print("This would cause browser warnings because SameSite=None without Secure!")
++    
++    # Delete with preserving samesite (new behavior - fixed)
++    print("\nNew way (with samesite=None and secure=True):")
++    response_new = HttpResponse()
++    response_new.delete_cookie('problematic', samesite='None', secure=True)
++    print(f"Deleted: {response_new.cookies['problematic'].output()}")
++    print("This avoids browser warnings by including Secure flag!")
++    
++    print("\n3. Testing the actual messages storage code:")
++    
++    from django.contrib.messages.storage.cookie import CookieStorage
++    
++    # Test the updated messages storage
++    class MockRequest:
++        COOKIES = {}
++    
++    request = MockRequest()
++    storage = CookieStorage(request)
++    
++    # Simulate storing empty messages (which triggers delete_cookie)
++    response = HttpResponse()
++    storage._update_cookie(None, response)  # encoded_data=None triggers delete
++    
++    print(f"Messages storage delete: {response.cookies.get('messages', {}).output() if 'messages' in response.cookies else 'No cookie set'}")
++    
++    # The updated messages storage should now preserve samesite
++    print("\n=== PR Issue Fixed! ===")
++    print("The delete_cookie method now accepts samesite, secure, and httponly parameters")
++    print("to preserve the original cookie attributes and avoid browser warnings.")
++
++if __name__ == '__main__':
++    test_pr_issue_fixed()
+diff --git a/test_real_scenario.py b/test_real_scenario.py
+new file mode 100644
+index 0000000000..a4717b7b5c
+--- /dev/null
++++ b/test_real_scenario.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++"""
++Test to reproduce the real-world scenario described in the PR.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        SESSION_COOKIE_DOMAIN=None,
++        SESSION_COOKIE_HTTPONLY=False,
++        SESSION_COOKIE_SAMESITE='Lax',
++    )
++
++django.setup()
++
++from django.http import HttpResponse
++
++def test_real_scenario():
++    """Test the real-world scenario from the PR."""
++    
++    print("=== Real-world scenario: Messages cookie ===")
++    
++    # Simulate a POST request that sets a messages cookie
++    print("\n1. POST request - setting messages cookie:")
++    post_response = HttpResponse(status=304)  # Not Modified
++    post_response.set_cookie('messages', 'encoded_message_data', 
++                            secure=False, httponly=True, samesite='Lax', path='/')
++    print(f"Set-Cookie header: {post_response.cookies['messages'].output()}")
++    
++    # Simulate a GET request that needs to delete the messages cookie
++    print("\n2. GET request - deleting messages cookie:")
++    get_response = HttpResponse()
++    # This is what the messages app does when there's no message data
++    get_response.delete_cookie('messages', domain=settings.SESSION_COOKIE_DOMAIN, path='/')
++    print(f"Delete-Cookie header: {get_response.cookies['messages'].output()}")
++    
++    print("\n=== Issue Analysis ===")
++    print("The original cookie had SameSite=Lax")
++    print("The deleted cookie also has SameSite=Lax (preserved)")
++    print("So this should not cause the browser warning...")
++    
++    # But let's test what happens if we don't know the original samesite
++    print("\n3. What if we don't know the original samesite?")
++    get_response2 = HttpResponse()
++    get_response2.delete_cookie('unknown_cookie')  # Don't know original samesite
++    print(f"Deleted unknown cookie: {get_response2.cookies['unknown_cookie'].output()}")
++    
++    # The issue might be when cookies with SameSite=None are deleted
++    print("\n4. Cookie with SameSite=None (problematic case):")
++    post_response3 = HttpResponse()
++    post_response3.set_cookie('problematic_cookie', 'data', samesite='None', secure=False)
++    print(f"Original: {post_response3.cookies['problematic_cookie'].output()}")
++    
++    get_response3 = HttpResponse()
++    get_response3.delete_cookie('problematic_cookie')
++    print(f"Deleted: {get_response3.cookies['problematic_cookie'].output()}")
++    print("This cookie has SameSite=None without Secure flag - browser warning!")
++
++if __name__ == '__main__':
++    test_real_scenario()

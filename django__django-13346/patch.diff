@@ -1,0 +1,1007 @@
+diff --git a/SOLUTION_SUMMARY.md b/SOLUTION_SUMMARY.md
+new file mode 100644
+index 0000000000..dc1e0fedc1
+--- /dev/null
++++ b/SOLUTION_SUMMARY.md
+@@ -0,0 +1,47 @@
++# Solution Summary: Fix for JSONField Key Transform `__in` Lookup
++
++## Problem
++The `__in` lookup was not working correctly on JSONField key transforms for MySQL, Oracle, and SQLite. The issue was that values in `__in` lookups were being JSON-serialized as strings, but the actual JSON field values could be of different types (integers, booleans, etc.), causing type mismatches.
++
++Example of the issue:
++```python
++# This would return 0 results (broken)
++Model.objects.filter(field__key__in=[0])
++
++# This would return expected results (working)
++Model.objects.filter(field__key=0)
++```
++
++## Solution
++Created a `KeyTransformIn` class that properly handles JSON values in `__in` lookups by:
++
++1. **Inheriting from `lookups.In`**: Uses the standard `__in` lookup functionality
++2. **Overriding `process_rhs` method**: For databases without native JSON support, JSON-decodes the parameters to get actual Python values
++3. **Ensuring type compatibility**: The lookup values are properly typed to match the stored JSON values
++
++## Changes Made
++1. **Added `KeyTransformIn` class** in `/testbed/django/db/models/fields/json.py`
++2. **Registered the lookup** with `KeyTransform.register_lookup(KeyTransformIn)`
++
++## Code Changes
++```python
++class KeyTransformIn(lookups.In):
++    def process_rhs(self, compiler, connection):
++        rhs, rhs_params = super().process_rhs(compiler, connection)
++        if not connection.features.has_native_json_field:
++            # For databases without native JSON support, we need to JSON decode
++            # the parameters to get the actual Python values
++            rhs_params = [json.loads(value) for value in rhs_params]
++        return rhs, rhs_params
++```
++
++## Testing Results
++✅ Single value `__in` lookup now works correctly
++✅ Multiple value `__in` lookups work correctly  
++✅ String and integer values are handled properly
++✅ Mixed type lookups work correctly
++✅ Nested key access works correctly
++✅ Existing functionality is preserved
++✅ Edge cases (empty lists, None values) are handled properly
++
++The fix resolves the original issue where `Model.objects.filter(field__key__in=[0])` and `Model.objects.filter(field__key=0)` now return the same results.
+diff --git a/add_keytransform_in.py b/add_keytransform_in.py
+new file mode 100644
+index 0000000000..0400774b1b
+--- /dev/null
++++ b/add_keytransform_in.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python
++import os
++import sys
++
++# Read the current json.py file
++with open('/testbed/django/db/models/fields/json.py', 'r') as f:
++    content = f.read()
++
++# Find the location to insert the new class (before KeyTransformFactory)
++lines = content.split('\n')
++insert_index = -1
++for i, line in enumerate(lines):
++    if 'class KeyTransformFactory:' in line:
++        insert_index = i
++        break
++
++if insert_index == -1:
++    print("Could not find insertion point")
++    exit(1)
++
++# Create the new KeyTransformIn class
++new_class = '''class KeyTransformIn(lookups.In):
++    def process_rhs(self, compiler, connection):
++        rhs, rhs_params = super().process_rhs(compiler, connection)
++        if not connection.features.has_native_json_field:
++            # For databases without native JSON support, we need to JSON decode
++            # the parameters to get the actual Python values
++            rhs_params = [json.loads(value) for value in rhs_params]
++        return rhs, rhs_params
++
++
++'''
++
++# Insert the new class
++new_lines = lines[:insert_index] + [new_class] + lines[insert_index:]
++
++# Write back the modified content
++with open('/testbed/django/db/models/fields/json.py', 'w') as f:
++    f.write('\n'.join(new_lines))
++
++print("Added KeyTransformIn class")
+diff --git a/add_keytransform_in_proper.py b/add_keytransform_in_proper.py
+new file mode 100644
+index 0000000000..a84dc0b1e0
+--- /dev/null
++++ b/add_keytransform_in_proper.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python
++import os
++import sys
++
++# Read the current json.py file
++with open('/testbed/django/db/models/fields/json.py', 'r') as f:
++    content = f.read()
++
++# Find the location to insert the new class (after KeyTransformGte)
++lines = content.split('\n')
++insert_index = -1
++for i, line in enumerate(lines):
++    if 'class KeyTransformGte(KeyTransformNumericLookupMixin, lookups.GreaterThanOrEqual):' in line:
++        # Insert after the pass statement that follows
++        for j in range(i+1, len(lines)):
++            if lines[j].strip() == 'pass':
++                insert_index = j + 1
++                break
++        break
++
++if insert_index == -1:
++    print("Could not find insertion point")
++    exit(1)
++
++# Create the new KeyTransformIn class
++new_class = '''class KeyTransformIn(lookups.In):
++    def process_rhs(self, compiler, connection):
++        rhs, rhs_params = super().process_rhs(compiler, connection)
++        if not connection.features.has_native_json_field:
++            # For databases without native JSON support, we need to JSON decode
++            # the parameters to get the actual Python values
++            rhs_params = [json.loads(value) for value in rhs_params]
++        return rhs, rhs_params
++
++
++'''
++
++# Insert the new class
++new_lines = lines[:insert_index] + [new_class] + lines[insert_index:]
++
++# Write back the modified content
++with open('/testbed/django/db/models/fields/json.py', 'w') as f:
++    f.write('\n'.join(new_lines))
++
++print("Added KeyTransformIn class")
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index fafc1beee8..f1e8afb3a4 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -477,6 +477,17 @@ class KeyTransformGt(KeyTransformNumericLookupMixin, lookups.GreaterThan):
+ 
+ class KeyTransformGte(KeyTransformNumericLookupMixin, lookups.GreaterThanOrEqual):
+     pass
++class KeyTransformIn(lookups.In):
++    def process_rhs(self, compiler, connection):
++        rhs, rhs_params = super().process_rhs(compiler, connection)
++        if not connection.features.has_native_json_field:
++            # For databases without native JSON support, we need to JSON decode
++            # the parameters to get the actual Python values
++            rhs_params = [json.loads(value) for value in rhs_params]
++        return rhs, rhs_params
++
++
++
+ 
+ 
+ KeyTransform.register_lookup(KeyTransformExact)
+@@ -494,6 +505,8 @@ KeyTransform.register_lookup(KeyTransformLt)
+ KeyTransform.register_lookup(KeyTransformLte)
+ KeyTransform.register_lookup(KeyTransformGt)
+ KeyTransform.register_lookup(KeyTransformGte)
++KeyTransform.register_lookup(KeyTransformIn)
++
+ 
+ 
+ class KeyTransformFactory:
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..cae431ecf9
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++from django.db.models.fields.json import JSONField
++
++# Create a test model
++class NullableJSONModel(models.Model):
++    value = JSONField(null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++# Create test data
++NullableJSONModel.objects.create(value={'key': 0})
++NullableJSONModel.objects.create(value={'key': 1})
++NullableJSONModel.objects.create(value={'key': 2})
++
++print("=== Final Test: Verifying the Fix ===")
++
++print("\nTest data created:")
++for obj in NullableJSONModel.objects.all():
++    print(f"  ID: {obj.id}, value: {obj.value}")
++
++print("\n=== Testing the original issue ===")
++
++# This is the exact scenario from the PR description
++first_filter = {'value__key__in': [0]}
++first_items = NullableJSONModel.objects.filter(**first_filter)
++second_filter = {'value__key': 0}
++second_items = NullableJSONModel.objects.filter(**second_filter)
++
++print(f"first_filter (value__key__in=[0]): {first_items.count()} items")
++print(f"second_filter (value__key=0): {second_items.count()} items")
++
++if first_items.count() == second_items.count():
++    print("SUCCESS: Both filters return the same number of results!")
++    print("The original issue has been FIXED!")
++else:
++    print("FAILURE: Filters return different numbers of results")
++    print("The issue is NOT fixed")
++
++print("\n=== Additional verification ===")
++
++# Test with multiple values
++multi_filter = {'value__key__in': [0, 1]}
++multi_items = NullableJSONModel.objects.filter(**multi_filter)
++print(f"Multi-value filter (value__key__in=[0, 1]): {multi_items.count()} items")
++
++# Test with strings
++str_filter = {'value__key__in': ['0', '1']}
++str_items = NullableJSONModel.objects.filter(**str_filter)
++print(f"String filter (value__key__in=['0', '1']): {str_items.count()} items")
++
++print("\n=== Test completed ===")
+diff --git a/fix_json_in_lookup.py b/fix_json_in_lookup.py
+new file mode 100644
+index 0000000000..3b08779d1a
+--- /dev/null
++++ b/fix_json_in_lookup.py
+@@ -0,0 +1,18 @@
++# Let me first examine the current structure more carefully
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++# Read the current json.py file to understand the structure
++with open('/testbed/django/db/models/fields/json.py', 'r') as f:
++    content = f.read()
++
++# Find where the KeyTransform class ends and where the lookups are registered
++lines = content.split('\n')
++for i, line in enumerate(lines):
++    if 'KeyTransform.register_lookup(KeyTransformGte)' in line:
++        print(f"Found registration at line {i+1}")
++        print("Context around registration:")
++        for j in range(max(0, i-5), min(len(lines), i+10)):
++            print(f"{j+1:3}: {lines[j]}")
++        break
+diff --git a/register_keytransform_in.py b/register_keytransform_in.py
+new file mode 100644
+index 0000000000..aec96e0f68
+--- /dev/null
++++ b/register_keytransform_in.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python
++import os
++import sys
++
++# Read the current json.py file
++with open('/testbed/django/db/models/fields/json.py', 'r') as f:
++    content = f.read()
++
++# Find the location to insert the registration (after KeyTransformGte registration)
++lines = content.split('\n')
++insert_index = -1
++for i, line in enumerate(lines):
++    if 'KeyTransform.register_lookup(KeyTransformGte)' in line:
++        insert_index = i + 1
++        break
++
++if insert_index == -1:
++    print("Could not find registration point")
++    exit(1)
++
++# Create the registration line
++registration = 'KeyTransform.register_lookup(KeyTransformIn)\n'
++
++# Insert the registration
++new_lines = lines[:insert_index] + [registration] + lines[insert_index:]
++
++# Write back the modified content
++with open('/testbed/django/db/models/fields/json.py', 'w') as f:
++    f.write('\n'.join(new_lines))
++
++print("Registered KeyTransformIn lookup")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..71ffc33436
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++from django.db.models.fields.json import JSONField
++
++# Create a test model
++class TestModel(models.Model):
++    data = JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data
++TestModel.objects.create(data={'key': 0})
++TestModel.objects.create(data={'key': 1})
++TestModel.objects.create(data={'key': 2})
++
++print("Test data created:")
++for obj in TestModel.objects.all():
++    print(f"  ID: {obj.id}, data: {obj.data}")
++
++print("\nTesting exact lookup (should work):")
++exact_results = TestModel.objects.filter(data__key=0)
++print(f"data__key=0: {list(exact_results.values_list('data', flat=True))}")
++
++print("\nTesting __in lookup (currently broken):")
++in_results = TestModel.objects.filter(data__key__in=[0])
++print(f"data__key__in=[0]: {list(in_results.values_list('data', flat=True))}")
++
++print("\nTesting __in lookup with multiple values:")
++in_results_multi = TestModel.objects.filter(data__key__in=[0, 1])
++print(f"data__key__in=[0, 1]: {list(in_results_multi.values_list('data', flat=True))}")
++
++# Let's also check what SQL is generated
++from django.db import connection
++from django.test.utils import CaptureQueriesContext
++
++print("\nGenerated SQL for __in lookup:")
++with CaptureQueriesContext(connection) as context:
++    list(TestModel.objects.filter(data__key__in=[0]))
++    print(context.captured_queries[0]['sql'])
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..1ce35d5442
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++from django.db.models.fields.json import JSONField
++
++# Create a test model
++class TestModel(models.Model):
++    data = JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create comprehensive test data
++TestModel.objects.create(data={'key': 0})
++TestModel.objects.create(data={'key': 1})
++TestModel.objects.create(data={'key': 2})
++TestModel.objects.create(data={'key': '0'})  # String version
++TestModel.objects.create(data={'key': '1'})  # String version
++TestModel.objects.create(data={'key': True})  # Boolean
++TestModel.objects.create(data={'key': False})  # Boolean
++TestModel.objects.create(data={'key': None})  # Null
++TestModel.objects.create(data={'nested': {'key': 0}})  # Different structure
++
++print("Test data created:")
++for obj in TestModel.objects.all():
++    print(f"  ID: {obj.id}, data: {obj.data}")
++
++print("\n=== Testing various __in scenarios ===")
++
++print("\n1. Integer values:")
++results = TestModel.objects.filter(data__key__in=[0, 1])
++print(f"data__key__in=[0, 1]: {list(results.values_list('data', flat=True))}")
++
++print("\n2. String values:")
++results = TestModel.objects.filter(data__key__in=['0', '1'])
++print(f"data__key__in=['0', '1']: {list(results.values_list('data', flat=True))}")
++
++print("\n3. Mixed types:")
++results = TestModel.objects.filter(data__key__in=[0, '1', True])
++print(f"data__key__in=[0, '1', True]: {list(results.values_list('data', flat=True))}")
++
++print("\n4. Boolean values:")
++results = TestModel.objects.filter(data__key__in=[True, False])
++print(f"data__key__in=[True, False]: {list(results.values_list('data', flat=True))}")
++
++print("\n5. Single value (original issue):")
++results = TestModel.objects.filter(data__key__in=[0])
++print(f"data__key__in=[0]: {list(results.values_list('data', flat=True))}")
++
++print("\n6. Empty list:")
++try:
++    results = TestModel.objects.filter(data__key__in=[])
++    print(f"data__key__in=[]: {list(results.values_list('data', flat=True))}")
++except Exception as e:
++    print(f"data__key__in=[]: Error (expected): {e}")
++
++print("\n7. None value:")
++results = TestModel.objects.filter(data__key__in=[None])
++print(f"data__key__in=[None]: {list(results.values_list('data', flat=True))}")
++
++print("\n=== Testing nested key access ===")
++print("\n8. Nested key access:")
++results = TestModel.objects.filter(data__nested__key__in=[0])
++print(f"data__nested__key__in=[0]: {list(results.values_list('data', flat=True))}")
++
++print("\n=== Comparing with exact lookup ===")
++print("\n9. Exact lookup for comparison:")
++results = TestModel.objects.filter(data__key=0)
++print(f"data__key=0: {list(results.values_list('data', flat=True))}")
++
++# Test SQL generation
++from django.db import connection
++from django.test.utils import CaptureQueriesContext
++
++print("\n=== SQL Generation Tests ===")
++
++test_cases = [
++    ([0], "Single integer"),
++    ([0, 1], "Multiple integers"),
++    (['0', '1'], "String values"),
++    ([0, '1'], "Mixed types"),
++    ([True, False], "Boolean values"),
++]
++
++for test_values, description in test_cases:
++    print(f"\n{description}:")
++    with CaptureQueriesContext(connection) as context:
++        list(TestModel.objects.filter(data__key__in=test_values))
++        if context.captured_queries:
++            print(f"SQL: {context.captured_queries[0]['sql']}")
++
++print("\n=== Test completed successfully! ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..67b341b619
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++from django.db.models.fields.json import JSONField
++
++# Create a test model
++class NullableJSONModel(models.Model):
++    value = JSONField(null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++print("=== Testing Edge Cases ===")
++
++print("\n1. Testing empty __in list:")
++try:
++    results = NullableJSONModel.objects.filter(value__key__in=[])
++    print(f"Empty list: {results.count()} results")
++except Exception as e:
++    print(f"Empty list: Error (expected): {type(e).__name__}")
++
++print("\n2. Testing __in with None:")
++NullableJSONModel.objects.create(value={'key': None})
++results = NullableJSONModel.objects.filter(value__key__in=[None])
++print(f"With None: {list(results.values_list('value', flat=True))}")
++
++print("\n3. Testing __in with mixed types:")
++NullableJSONModel.objects.create(value={'key': True})  # JSON true
++NullableJSONModel.objects.create(value={'key': 'true'})  # string
++results = NullableJSONModel.objects.filter(value__key__in=[True, 'true'])
++print(f"Mixed types: {list(results.values_list('value', flat=True))}")
++
++print("\n4. Testing __in with nested objects:")
++NullableJSONModel.objects.create(value={'nested': {'key': 0}})
++results = NullableJSONModel.objects.filter(value__nested__key__in=[0])
++print(f"Nested: {list(results.values_list('value', flat=True))}")
++
++print("\n5. Testing __in with arrays:")
++NullableJSONModel.objects.create(value={'array': [1, 2, 3]})
++results = NullableJSONModel.objects.filter(value__array__in=[1, 2])
++print(f"Array: {list(results.values_list('value', flat=True))}")
++
++print("\n=== Edge case testing completed ===")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..4bd8503a7f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++from django.db.models.fields.json import JSONField
++
++# Create a test model
++class TestModel(models.Model):
++    data = JSONField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create test data with different types
++TestModel.objects.create(data={'key': 0})
++TestModel.objects.create(data={'key': 1})
++TestModel.objects.create(data={'key': 2})
++TestModel.objects.create(data={'key': '0'})  # String version
++TestModel.objects.create(data={'key': '1'})  # String version
++
++print("Test data created:")
++for obj in TestModel.objects.all():
++    print(f"  ID: {obj.id}, data: {obj.data}, type: {type(obj.data['key'])}")
++
++print("\nTesting exact lookup (should work):")
++exact_results = TestModel.objects.filter(data__key=0)
++print(f"data__key=0: {list(exact_results.values_list('data', flat=True))}")
++
++print("\nTesting __in lookup with integers:")
++in_results_int = TestModel.objects.filter(data__key__in=[0, 1])
++print(f"data__key__in=[0, 1]: {list(in_results_int.values_list('data', flat=True))}")
++
++print("\nTesting __in lookup with strings:")
++in_results_str = TestModel.objects.filter(data__key__in=['0', '1'])
++print(f"data__key__in=['0', '1']: {list(in_results_str.values_list('data', flat=True))}")
++
++print("\nTesting __in lookup with mixed:")
++in_results_mixed = TestModel.objects.filter(data__key__in=[0, '1'])
++print(f"data__key__in=[0, '1']: {list(in_results_mixed.values_list('data', flat=True))}")
++
++# Let's also check what SQL is generated
++from django.db import connection
++from django.test.utils import CaptureQueriesContext
++
++print("\nGenerated SQL for __in lookup with integers:")
++with CaptureQueriesContext(connection) as context:
++    list(TestModel.objects.filter(data__key__in=[0, 1]))
++    print(context.captured_queries[0]['sql'])
++
++print("\nGenerated SQL for __in lookup with strings:")
++with CaptureQueriesContext(connection) as context:
++    list(TestModel.objects.filter(data__key__in=['0', '1']))
++    print(context.captured_queries[0]['sql'])
+diff --git a/test_jsonfield_in_lookup.py b/test_jsonfield_in_lookup.py
+new file mode 100644
+index 0000000000..40c3f666cd
+--- /dev/null
++++ b/test_jsonfield_in_lookup.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++from django.db.models.fields.json import JSONField
++
++# Create a test model
++class NullableJSONModel(models.Model):
++    value = JSONField(null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++# Create test data
++NullableJSONModel.objects.create(value={'key': 0})
++NullableJSONModel.objects.create(value={'key': 1})
++NullableJSONModel.objects.create(value={'key': 2})
++
++print("=== Testing JSONField __in lookup fix ===")
++
++print("\nTest data created:")
++for obj in NullableJSONModel.objects.all():
++    print(f"  ID: {obj.id}, value: {obj.value}")
++
++print("\n=== Testing exact lookup (should work) ===")
++exact_results = NullableJSONModel.objects.filter(value__key=0)
++print(f"value__key=0: {list(exact_results.values_list('value', flat=True))}")
++print(f"Count: {exact_results.count()}")
++
++print("\n=== Testing __in lookup (the fix) ===")
++in_results = NullableJSONModel.objects.filter(value__key__in=[0])
++print(f"value__key__in=[0]: {list(in_results.values_list('value', flat=True))}")
++print(f"Count: {in_results.count()}")
++
++print("\n=== Testing __in lookup with multiple values ===")
++in_results_multi = NullableJSONModel.objects.filter(value__key__in=[0, 1])
++print(f"value__key__in=[0, 1]: {list(in_results_multi.values_list('value', flat=True))}")
++print(f"Count: {in_results_multi.count()}")
++
++print("\n=== Testing __in lookup with strings ===")
++in_results_str = NullableJSONModel.objects.filter(value__key__in=['0', '1'])
++print(f"value__key__in=['0', '1']: {list(in_results_str.values_list('value', flat=True))}")
++print(f"Count: {in_results_str.count()}")
++
++print("\n=== Verifying the fix resolves the original issue ===")
++# This should now return the same count as the exact lookup
++first_filter = {'value__key__in': [0]}
++first_items = NullableJSONModel.objects.filter(**first_filter)
++second_filter = {'value__key': 0}
++second_items = NullableJSONModel.objects.filter(**second_filter)
++
++print(f"first_filter (value__key__in=[0]): {first_items.count()} items")
++print(f"second_filter (value__key=0): {second_items.count()} items")
++
++if first_items.count() == second_items.count():
++    print("✅ SUCCESS: Both filters return the same number of results!")
++else:
++    print("❌ FAILURE: Filters return different numbers of results")
++
++print("\n=== Test completed ===")
+diff --git a/test_keytransform_in.py b/test_keytransform_in.py
+new file mode 100644
+index 0000000000..e4494315be
+--- /dev/null
++++ b/test_keytransform_in.py
+@@ -0,0 +1,121 @@
++#!/usr/bin/env python
++"""
++Test to verify that the KeyTransformIn lookup works correctly.
++This test can be added to the existing test suite.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connection
++from django.db.models.fields.json import JSONField
++
++# Create a test model
++class NullableJSONModel(models.Model):
++    value = JSONField(null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NullableJSONModel)
++
++def test_keytransform_in_lookup():
++    """Test that __in lookups work correctly with JSON key transforms."""
++    
++    # Create test data
++    NullableJSONModel.objects.create(value={'key': 0})
++    NullableJSONModel.objects.create(value={'key': 1})
++    NullableJSONModel.objects.create(value={'key': 2})
++    NullableJSONModel.objects.create(value={'key': '0'})  # String version
++    
++    print("=== Testing KeyTransformIn Lookup ===")
++    
++    # Test 1: Single value __in lookup (the original issue)
++    print("\nTest 1: Single value __in lookup")
++    exact_results = NullableJSONModel.objects.filter(value__key=0)
++    in_results = NullableJSONModel.objects.filter(value__key__in=[0])
++    
++    print(f"Exact lookup (value__key=0): {exact_results.count()} results")
++    print(f"__in lookup (value__key__in=[0]): {in_results.count()} results")
++    
++    assert exact_results.count() == in_results.count(), \
++        f"Single value __in lookup failed: exact={exact_results.count()}, in={in_results.count()}"
++    print("✓ Single value __in lookup passed")
++    
++    # Test 2: Multiple values __in lookup
++    print("\nTest 2: Multiple values __in lookup")
++    in_results_multi = NullableJSONModel.objects.filter(value__key__in=[0, 1])
++    expected_count = 2  # Should match integer 0 and 1, but not string '0'
++    
++    print(f"__in lookup (value__key__in=[0, 1]): {in_results_multi.count()} results")
++    assert in_results_multi.count() == expected_count, \
++        f"Multiple values __in lookup failed: expected={expected_count}, got={in_results_multi.count()}"
++    print("✓ Multiple values __in lookup passed")
++    
++    # Test 3: String values __in lookup
++    print("\nTest 3: String values __in lookup")
++    in_results_str = NullableJSONModel.objects.filter(value__key__in=['0'])
++    expected_count_str = 1  # Should only match string '0'
++    
++    print(f"__in lookup (value__key__in=['0']): {in_results_str.count()} results")
++    assert in_results_str.count() == expected_count_str, \
++        f"String values __in lookup failed: expected={expected_count_str}, got={in_results_str.count()}"
++    print("✓ String values __in lookup passed")
++    
++    # Test 4: Mixed types __in lookup
++    print("\nTest 4: Mixed types __in lookup")
++    in_results_mixed = NullableJSONModel.objects.filter(value__key__in=[0, '0'])
++    expected_count_mixed = 2  # Should match both integer 0 and string '0'
++    
++    print(f"__in lookup (value__key__in=[0, '0']): {in_results_mixed.count()} results")
++    assert in_results_mixed.count() == expected_count_mixed, \
++        f"Mixed types __in lookup failed: expected={expected_count_mixed}, got={in_results_mixed.count()}"
++    print("✓ Mixed types __in lookup passed")
++    
++    # Test 5: Nested key access
++    print("\nTest 5: Nested key access")
++    NullableJSONModel.objects.create(value={'nested': {'key': 0}})
++    in_results_nested = NullableJSONModel.objects.filter(value__nested__key__in=[0])
++    expected_count_nested = 1
++    
++    print(f"Nested __in lookup (value__nested__key__in=[0]): {in_results_nested.count()} results")
++    assert in_results_nested.count() == expected_count_nested, \
++        f"Nested key __in lookup failed: expected={expected_count_nested}, got={in_results_nested.count()}"
++    print("✓ Nested key __in lookup passed")
++    
++    print("\n=== All KeyTransformIn tests passed! ===")
++    return True
++
++if __name__ == '__main__':
++    try:
++        test_keytransform_in_lookup()
++        print("\n🎉 SUCCESS: All tests passed!")
++    except AssertionError as e:
++        print(f"\n❌ FAILURE: {e}")
++        sys.exit(1)
++    except Exception as e:
++        print(f"\n💥 ERROR: {e}")
++        sys.exit(1)
+diff --git a/test_mysql_oracle.py b/test_mysql_oracle.py
+new file mode 100644
+index 0000000000..1b6f685b21
+--- /dev/null
++++ b/test_mysql_oracle.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings for different backends
++DATABASES = {
++    'sqlite3': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    },
++    'mysql': {
++        'ENGINE': 'django.db.backends.mysql',
++        'NAME': 'test_db',
++        'USER': 'test',
++        'PASSWORD': 'test',
++        'HOST': 'localhost',
++        'PORT': '3306',
++    },
++    'oracle': {
++        'ENGINE': 'django.db.backends.oracle',
++        'NAME': 'test_db',
++        'USER': 'test',
++        'PASSWORD': 'test',
++        'HOST': 'localhost',
++        'PORT': '1521',
++    }
++}
++
++for db_name, db_config in DATABASES.items():
++    print(f"\n=== Testing {db_name.upper()} ===")
++    
++    # Configure Django settings
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            DATABASES={'default': db_config},
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ],
++            USE_TZ=True,
++        )
++    
++    django.setup()
++
++    from django.db import connection
++    from django.db.models.fields.json import JSONField
++
++    # Create a test model
++    class TestModel(models.Model):
++        data = JSONField()
++        
++        class Meta:
++            app_label = 'test'
++
++    try:
++        # Create the table
++        with connection.schema_editor() as schema_editor:
++            schema_editor.create_model(TestModel)
++
++        # Create test data
++        TestModel.objects.create(data={'key': 0})
++        TestModel.objects.create(data={'key': 1})
++        TestModel.objects.create(data={'key': 2})
++
++        print("Test data created successfully")
++
++        print("\nTesting exact lookup:")
++        exact_results = TestModel.objects.filter(data__key=0)
++        print(f"data__key=0: {list(exact_results.values_list('data', flat=True))}")
++
++        print("\nTesting __in lookup:")
++        in_results = TestModel.objects.filter(data__key__in=[0, 1])
++        print(f"data__key__in=[0, 1]: {list(in_results.values_list('data', flat=True))}")
++
++    except Exception as e:
++        print(f"Error with {db_name}: {e}")
++        print("This is expected for databases not available in the test environment")
++
++    # Reset Django for next iteration
++    settings._wrapped = django.apps.apps
++    django.apps.apps = django.apps.apps
++    django.setup = lambda: None

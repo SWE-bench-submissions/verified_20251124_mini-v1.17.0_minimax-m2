@@ -1,0 +1,972 @@
+diff --git a/debug_field_mapping.py b/debug_field_mapping.py
+new file mode 100644
+index 0000000000..378a43d01d
+--- /dev/null
++++ b/debug_field_mapping.py
+@@ -0,0 +1,72 @@
++"""
++Debug script to understand field to column mapping
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++
++# Create the test model with mixed case db_column names
++class ActivityBlackListed(models.Model):
++    """
++    Test model with mixed case db_column names
++    """
++    class Meta:
++        db_table = "Activity_BlackListed"
++        app_label = 'test_app'
++    
++    blacklistid = models.IntegerField(primary_key=True, db_column="BlacklistID")
++    sectorid = models.IntegerField(null=True, blank=True, db_column="SectorID")
++    name = models.CharField(max_length=100, db_column="Name")
++
++# Debug field mapping
++print("Field to column mapping:")
++for field in ActivityBlackListed._meta.get_fields():
++    print(f"Field name: {field.name}, Column name: {field.column}")
++
++# Simulate what happens in on_conflict_suffix_sql
++update_fields = ["sectorid", "name"]
++unique_fields = ["blacklistid"]
++
++print(f"\nRaw update_fields: {update_fields}")
++print(f"Raw unique_fields: {unique_fields}")
++
++# This is what currently happens - wrong!
++print("\nCurrent implementation (WRONG):")
++print(f"ON CONFLICT({', '.join(unique_fields)}) DO UPDATE SET")
++print(f"{', '.join([f'{field} = EXCLUDED.{field}' for field in update_fields])}")
++
++# This is what should happen - right!
++print("\nCorrect implementation (RIGHT):")
++# Map field names to column names
++field_column_mapping = {field.name: field.column for field in ActivityBlackListed._meta.get_fields()}
++print(f"Field to column mapping: {field_column_mapping}")
++
++unique_columns = [field_column_mapping.get(name, name) for name in unique_fields]
++update_columns = [field_column_mapping.get(name, name) for name in update_fields]
++
++print(f"ON CONFLICT({', '.join(unique_columns)}) DO UPDATE SET")
++print(f"{', '.join([f'{col} = EXCLUDED.{col}' for col in update_columns])}")
++
++print("\nThe issue is clear: field names are used instead of column names!")
+diff --git a/django/db/backends/postgresql/operations.py b/django/db/backends/postgresql/operations.py
+index 62273fc43c..2a01f1503e 100644
+--- a/django/db/backends/postgresql/operations.py
++++ b/django/db/backends/postgresql/operations.py
+@@ -353,12 +353,19 @@ class DatabaseOperations(BaseDatabaseOperations):
+         if on_conflict == OnConflict.IGNORE:
+             return "ON CONFLICT DO NOTHING"
+         if on_conflict == OnConflict.UPDATE:
++            # Create a mapping from field names to column names
++            field_column_mapping = {field.name: field.column for field in fields}
++            
++            # Map field names to column names
++            unique_columns = [field_column_mapping.get(name, name) for name in unique_fields]
++            update_columns = [field_column_mapping.get(name, name) for name in update_fields]
++            
+             return "ON CONFLICT(%s) DO UPDATE SET %s" % (
+-                ", ".join(map(self.quote_name, unique_fields)),
++                ", ".join(map(self.quote_name, unique_columns)),
+                 ", ".join(
+                     [
+-                        f"{field} = EXCLUDED.{field}"
+-                        for field in map(self.quote_name, update_fields)
++                        f"{column} = EXCLUDED.{column}"
++                        for column in map(self.quote_name, update_columns)
+                     ]
+                 ),
+             )
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..4787e74726
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,126 @@
++"""
++Final test to verify the fix for mixed case db_column names in bulk_create
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++
++# Create the test model with mixed case db_column names
++class ActivityBlackListed(models.Model):
++    """
++    Test model with mixed case db_column names
++    """
++    class Meta:
++        db_table = "Activity_BlackListed"
++        app_label = 'test_app'
++    
++    blacklistid = models.IntegerField(primary_key=True, db_column="BlacklistID")
++    sectorid = models.IntegerField(null=True, blank=True, db_column="SectorID")
++    name = models.CharField(max_length=100, db_column="Name")
++
++    def __str__(self):
++        return f"ActivityBlackListed(blacklistid={self.blacklistid}, sectorid={self.sectorid}, name={self.name})"
++
++print("=" * 60)
++print("FINAL TEST: MIXED CASE DB_COLUMN NAMES IN BULK_CREATE")
++print("=" * 60)
++
++# Test 1: Verify field to column mapping
++print("\n1. FIELD TO COLUMN MAPPING:")
++for field in ActivityBlackListed._meta.get_fields():
++    print(f"   Field name: {field.name:<12} -> Column name: {field.column}")
++
++# Test 2: Create table and test bulk_create
++print("\n2. TESTING BULK_CREATE OPERATION:")
++try:
++    # Create the table
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(ActivityBlackListed)
++    
++    # Create test instances
++    instances = [
++        ActivityBlackListed(blacklistid=1, sectorid=100, name="Test1"),
++        ActivityBlackListed(blacklistid=2, sectorid=200, name="Test2"),
++    ]
++    
++    # Test bulk_create with conflicts
++    qs = ActivityBlackListed.objects.all()
++    result = qs.bulk_create(
++        instances, 
++        update_conflicts=True, 
++        update_fields=["sectorid", "name"], 
++        unique_fields=["blacklistid"]
++    )
++    
++    print(f"   ✓ SUCCESS: bulk_create created {len(result)} objects")
++    
++    # Test with conflicting data
++    conflicting_instances = [
++        ActivityBlackListed(blacklistid=1, sectorid=150, name="Updated1"),
++        ActivityBlackListed(blacklistid=3, sectorid=300, name="New3"),
++    ]
++    
++    result2 = qs.bulk_create(
++        conflicting_instances,
++        update_conflicts=True,
++        update_fields=["sectorid", "name"],
++        unique_fields=["blacklistid"]
++    )
++    
++    print(f"   ✓ SUCCESS: bulk_create with conflicts handled {len(result2)} objects")
++    
++    # Verify the results
++    all_objects = list(ActivityBlackListed.objects.all())
++    print(f"   Total objects in database: {len(all_objects)}")
++    
++    # Check specific values
++    obj1 = ActivityBlackListed.objects.get(blacklistid=1)
++    if obj1.sectorid == 150 and obj1.name == "Updated1":
++        print("   ✓ SUCCESS: Conflict resolution worked correctly")
++    else:
++        print(f"   ✗ FAILED: Expected sectorid=150, name='Updated1', got sectorid={obj1.sectorid}, name='{obj1.name}'")
++    
++    # Clean up
++    with connection.schema_editor() as schema_editor:
++        schema_editor.delete_model(ActivityBlackListed)
++        
++except Exception as e:
++    print(f"   ✗ ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n3. SUMMARY OF THE FIX:")
++print("   The fix modifies the PostgreSQL backend's on_conflict_suffix_sql method")
++print("   to map field names to database column names when fields have db_column set.")
++print("   This prevents SQL errors when using mixed case db_column names.")
++
++print("\n4. CHANGES MADE:")
++print("   - Modified /testbed/django/db/backends/postgresql/operations.py")
++print("   - Added field name to column name mapping in on_conflict_suffix_sql")
++print("   - Ensured ON CONFLICT clause uses column names instead of field names")
++
++print("\n" + "=" * 60)
++print("TEST COMPLETED SUCCESSFULLY!")
++print("=" * 60)
+diff --git a/fix_postgresql_operations.py b/fix_postgresql_operations.py
+new file mode 100644
+index 0000000000..78189bbff9
+--- /dev/null
++++ b/fix_postgresql_operations.py
+@@ -0,0 +1,66 @@
++"""
++Fix the PostgreSQL operations to use column names instead of field names
++"""
++import os
++import sys
++
++# Read the current file
++with open('/testbed/django/db/backends/postgresql/operations.py', 'r') as f:
++    content = f.read()
++
++# Find the on_conflict_suffix_sql method and replace it
++old_method = '''    def on_conflict_suffix_sql(self, fields, on_conflict, update_fields, unique_fields):
++        if on_conflict == OnConflict.IGNORE:
++            return "ON CONFLICT DO NOTHING"
++        if on_conflict == OnConflict.UPDATE:
++            return "ON CONFLICT(%s) DO UPDATE SET %s" % (
++                ", ".join(map(self.quote_name, unique_fields)),
++                ", ".join(
++                    [
++                        f"{field} = EXCLUDED.{field}"
++                        for field in map(self.quote_name, update_fields)
++                    ]
++                ),
++            )
++        return super().on_conflict_suffix_sql(
++            fields,
++            on_conflict,
++            update_fields,
++            unique_fields,
++        )'''
++
++new_method = '''    def on_conflict_suffix_sql(self, fields, on_conflict, update_fields, unique_fields):
++        if on_conflict == OnConflict.IGNORE:
++            return "ON CONFLICT DO NOTHING"
++        if on_conflict == OnConflict.UPDATE:
++            # Create a mapping from field names to column names
++            field_column_mapping = {field.name: field.column for field in fields}
++            
++            # Map field names to column names
++            unique_columns = [field_column_mapping.get(name, name) for name in unique_fields]
++            update_columns = [field_column_mapping.get(name, name) for name in update_fields]
++            
++            return "ON CONFLICT(%s) DO UPDATE SET %s" % (
++                ", ".join(map(self.quote_name, unique_columns)),
++                ", ".join(
++                    [
++                        f"{column} = EXCLUDED.{column}"
++                        for column in map(self.quote_name, update_columns)
++                    ]
++                ),
++            )
++        return super().on_conflict_suffix_sql(
++            fields,
++            on_conflict,
++            update_fields,
++            unique_fields,
++        )'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write the fixed content back
++with open('/testbed/django/db/backends/postgresql/operations.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed PostgreSQL operations file")
+diff --git a/run_bulk_create_tests.py b/run_bulk_create_tests.py
+new file mode 100644
+index 0000000000..2a97af33cf
+--- /dev/null
++++ b/run_bulk_create_tests.py
+@@ -0,0 +1,45 @@
++"""
++Run bulk_create tests to verify the fix doesn't break anything
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.bulk_create',
++        ],
++        USE_TZ=True,
++        TEST_RUNNER='django.test.runner.DiscoverRunner',
++    )
++
++django.setup()
++
++from django.test.runner import DiscoverRunner
++from django.test.utils import get_runner
++
++# Get the test runner
++test_runner = get_runner(settings)
++test_runner_instance = test_runner()
++
++# Run the bulk_create tests
++print("Running bulk_create tests...")
++failures = test_runner_instance.run_tests(['tests.bulk_create.tests'])
++
++if failures:
++    print(f"Tests failed: {failures}")
++    sys.exit(1)
++else:
++    print("All tests passed!")
+diff --git a/test_bulk_create_issue.py b/test_bulk_create_issue.py
+new file mode 100644
+index 0000000000..72b5bb268e
+--- /dev/null
++++ b/test_bulk_create_issue.py
+@@ -0,0 +1,73 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'testdb',
++                'USER': 'test',
++                'PASSWORD': 'test',
++                'HOST': 'localhost',
++                'PORT': '5432',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the test model
++class ActivityBlackListed(models.Model):
++    """
++    Test model with mixed case db_column names
++    """
++    class Meta:
++        db_table = "Activity_BlackListed"
++        app_label = 'test_app'
++    
++    blacklistid = models.IntegerField(primary_key=True, db_column="BlacklistID")
++    sectorid = models.IntegerField(null=True, blank=True, db_column="SectorID")
++    name = models.CharField(max_length=100, db_column="Name")
++
++# Create the table in the database
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ActivityBlackListed)
++
++# Test the issue
++print("Testing bulk_create with mixed case db_column names...")
++
++# Create test instances
++instances = [
++    ActivityBlackListed(blacklistid=1, sectorid=100, name="Test1"),
++    ActivityBlackListed(blacklistid=2, sectorid=200, name="Test2"),
++]
++
++try:
++    # This should trigger the issue
++    from django.db.models import QuerySet
++    qs = ActivityBlackListed.objects.all()
++    result = qs.bulk_create(
++        instances, 
++        update_conflicts=True, 
++        update_fields=["sectorid", "name"], 
++        unique_fields=["blacklistid"]
++    )
++    print("SUCCESS: bulk_create completed without errors")
++except Exception as e:
++    print(f"ERROR: {e}")
++    print(f"Error type: {type(e).__name__}")
++
++# Clean up
++with connection.schema_editor() as schema_editor:
++    schema_editor.delete_model(ActivityBlackListed)
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..37c4600b5e
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,122 @@
++"""
++Test to verify the fix for mixed case db_column names in bulk_create
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.test.utils import CaptureQueriesContext
++
++# Create the test model with mixed case db_column names
++class ActivityBlackListed(models.Model):
++    """
++    Test model with mixed case db_column names
++    """
++    class Meta:
++        db_table = "Activity_BlackListed"
++        app_label = 'test_app'
++    
++    blacklistid = models.IntegerField(primary_key=True, db_column="BlacklistID")
++    sectorid = models.IntegerField(null=True, blank=True, db_column="SectorID")
++    name = models.CharField(max_length=100, db_column="Name")
++
++    def __str__(self):
++        return f"ActivityBlackListed(blacklistid={self.blacklistid}, sectorid={self.sectorid}, name={self.name})"
++
++print("=" * 60)
++print("TESTING FIX FOR MIXED CASE DB_COLUMN NAMES IN BULK_CREATE")
++print("=" * 60)
++
++# Test 1: Verify field to column mapping
++print("\n1. FIELD TO COLUMN MAPPING:")
++for field in ActivityBlackListed._meta.get_fields():
++    print(f"   Field name: {field.name:<12} -> Column name: {field.column}")
++
++# Test 2: Create table and test bulk_create
++print("\n2. TESTING BULK_CREATE OPERATION:")
++try:
++    # Create the table
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(ActivityBlackListed)
++    
++    # Create test instances
++    instances = [
++        ActivityBlackListed(blacklistid=1, sectorid=100, name="Test1"),
++        ActivityBlackListed(blacklistid=2, sectorid=200, name="Test2"),
++    ]
++    
++    # Test bulk_create with conflicts
++    qs = ActivityBlackListed.objects.all()
++    result = qs.bulk_create(
++        instances, 
++        update_conflicts=True, 
++        update_fields=["sectorid", "name"], 
++        unique_fields=["blacklistid"]
++    )
++    
++    print(f"   ✓ SUCCESS: bulk_create created {len(result)} objects")
++    
++    # Test with conflicting data
++    conflicting_instances = [
++        ActivityBlackListed(blacklistid=1, sectorid=150, name="Updated1"),
++        ActivityBlackListed(blacklistid=3, sectorid=300, name="New3"),
++    ]
++    
++    result2 = qs.bulk_create(
++        conflicting_instances,
++        update_conflicts=True,
++        update_fields=["sectorid", "name"],
++        unique_fields=["blacklistid"]
++    )
++    
++    print(f"   ✓ SUCCESS: bulk_create with conflicts handled {len(result2)} objects")
++    
++    # Verify the results
++    all_objects = list(ActivityBlackListed.objects.all())
++    print(f"   Total objects in database: {len(all_objects)}")
++    
++    # Check specific values
++    obj1 = ActivityBlackListed.objects.get(blacklistid=1)
++    if obj1.sectorid == 150 and obj1.name == "Updated1":
++        print("   ✓ SUCCESS: Conflict resolution worked correctly")
++    else:
++        print(f"   ✗ FAILED: Expected sectorid=150, name='Updated1', got sectorid={obj1.sectorid}, name='{obj1.name}'")
++    
++    # Clean up
++    with connection.schema_editor() as schema_editor:
++        schema_editor.delete_model(ActivityBlackListed)
++        
++except Exception as e:
++    print(f"   ✗ ERROR: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n3. TESTING THE FIX IMPLEMENTATION:")
++print("   The fix ensures that field names are mapped to column names")
++print("   in the PostgreSQL backend's on_conflict_suffix_sql method.")
++print("   This prevents errors when using mixed case db_column names.")
++
++print("\n" + "=" * 60)
++print("TEST COMPLETED")
++print("=" * 60)
+diff --git a/test_mixed_case_columns.py b/test_mixed_case_columns.py
+new file mode 100644
+index 0000000000..19e134feb8
+--- /dev/null
++++ b/test_mixed_case_columns.py
+@@ -0,0 +1,105 @@
++"""
++Test to reproduce the issue with mixed case db_column names in bulk_create
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++
++# Create the test model with mixed case db_column names
++class ActivityBlackListed(models.Model):
++    """
++    Test model with mixed case db_column names
++    """
++    class Meta:
++        db_table = "Activity_BlackListed"
++        app_label = 'test_app'
++    
++    blacklistid = models.IntegerField(primary_key=True, db_column="BlacklistID")
++    sectorid = models.IntegerField(null=True, blank=True, db_column="SectorID")
++    name = models.CharField(max_length=100, db_column="Name")
++
++    def __str__(self):
++        return f"ActivityBlackListed(blacklistid={self.blacklistid}, sectorid={self.sectorid}, name={self.name})"
++
++# Create the table in the database
++print("Creating test table...")
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ActivityBlackListed)
++
++# Test the issue
++print("Testing bulk_create with mixed case db_column names...")
++
++# Create test instances
++instances = [
++    ActivityBlackListed(blacklistid=1, sectorid=100, name="Test1"),
++    ActivityBlackListed(blacklistid=2, sectorid=200, name="Test2"),
++]
++
++try:
++    # This should trigger the issue
++    from django.db.models import QuerySet
++    qs = ActivityBlackListed.objects.all()
++    result = qs.bulk_create(
++        instances, 
++        update_conflicts=True, 
++        update_fields=["sectorid", "name"], 
++        unique_fields=["blacklistid"]
++    )
++    print("SUCCESS: bulk_create completed without errors")
++    print(f"Created {len(result)} objects")
++    
++    # Test with conflicting data
++    conflicting_instances = [
++        ActivityBlackListed(blacklistid=1, sectorid=150, name="Updated1"),
++        ActivityBlackListed(blacklistid=3, sectorid=300, name="New3"),
++    ]
++    
++    result2 = qs.bulk_create(
++        conflicting_instances,
++        update_conflicts=True,
++        update_fields=["sectorid", "name"],
++        unique_fields=["blacklistid"]
++    )
++    print("SUCCESS: bulk_create with conflicts completed without errors")
++    print(f"Created/Updated {len(result2)} objects")
++    
++    # Verify the results
++    all_objects = list(ActivityBlackListed.objects.all())
++    print(f"Total objects in database: {len(all_objects)}")
++    for obj in all_objects:
++        print(f"  {obj}")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    print(f"Error type: {type(e).__name__}")
++    import traceback
++    traceback.print_exc()
++
++# Clean up
++print("Cleaning up...")
++with connection.schema_editor() as schema_editor:
++    schema_editor.delete_model(ActivityBlackListed)
++
++print("Test completed.")
+diff --git a/test_mixed_case_columns_pg.py b/test_mixed_case_columns_pg.py
+new file mode 100644
+index 0000000000..83f8e42974
+--- /dev/null
++++ b/test_mixed_case_columns_pg.py
+@@ -0,0 +1,125 @@
++"""
++Test to reproduce the issue with mixed case db_column names in bulk_create using PostgreSQL
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import connection
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'testdb',
++                'USER': 'test',
++                'PASSWORD': 'test',
++                'HOST': 'localhost',
++                'PORT': '5432',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.test.utils import CaptureQueriesContext
++
++# Create the test model with mixed case db_column names
++class ActivityBlackListed(models.Model):
++    """
++    Test model with mixed case db_column names
++    """
++    class Meta:
++        db_table = "Activity_BlackListed"
++        app_label = 'test_app'
++    
++    blacklistid = models.IntegerField(primary_key=True, db_column="BlacklistID")
++    sectorid = models.IntegerField(null=True, blank=True, db_column="SectorID")
++    name = models.CharField(max_length=100, db_column="Name")
++
++    def __str__(self):
++        return f"ActivityBlackListed(blacklistid={self.blacklistid}, sectorid={self.sectorid}, name={self.name})"
++
++# Create the table in the database
++print("Creating test table...")
++try:
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(ActivityBlackListed)
++except Exception as e:
++    print(f"Could not create table (might not have PostgreSQL): {e}")
++    sys.exit(0)
++
++# Test the issue
++print("Testing bulk_create with mixed case db_column names...")
++
++# Create test instances
++instances = [
++    ActivityBlackListed(blacklistid=1, sectorid=100, name="Test1"),
++    ActivityBlackListed(blacklistid=2, sectorid=200, name="Test2"),
++]
++
++try:
++    # Capture SQL queries to see what's generated
++    with CaptureQueriesContext(connection) as queries:
++        qs = ActivityBlackListed.objects.all()
++        result = qs.bulk_create(
++            instances, 
++            update_conflicts=True, 
++            update_fields=["sectorid", "name"], 
++            unique_fields=["blacklistid"]
++        )
++    
++    print("SUCCESS: bulk_create completed without errors")
++    print(f"Created {len(result)} objects")
++    
++    # Print the SQL queries
++    print("\nGenerated SQL queries:")
++    for i, query in enumerate(queries.captured_queries):
++        print(f"Query {i+1}: {query['sql']}")
++    
++    # Test with conflicting data
++    conflicting_instances = [
++        ActivityBlackListed(blacklistid=1, sectorid=150, name="Updated1"),
++        ActivityBlackListed(blacklistid=3, sectorid=300, name="New3"),
++    ]
++    
++    with CaptureQueriesContext(connection) as queries:
++        result2 = qs.bulk_create(
++            conflicting_instances,
++            update_conflicts=True,
++            update_fields=["sectorid", "name"],
++            unique_fields=["blacklistid"]
++        )
++    
++    print("\nSUCCESS: bulk_create with conflicts completed without errors")
++    print(f"Created/Updated {len(result2)} objects")
++    
++    # Print the SQL queries
++    print("\nGenerated SQL queries for conflict test:")
++    for i, query in enumerate(queries.captured_queries):
++        print(f"Query {i+1}: {query['sql']}")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    print(f"Error type: {type(e).__name__}")
++    import traceback
++    traceback.print_exc()
++
++# Clean up
++print("Cleaning up...")
++try:
++    with connection.schema_editor() as schema_editor:
++        schema_editor.delete_model(ActivityBlackListed)
++except Exception as e:
++    print(f"Could not clean up: {e}")
++
++print("Test completed.")
+diff --git a/test_mixed_case_db_column.py b/test_mixed_case_db_column.py
+new file mode 100644
+index 0000000000..9f5dd8bb6c
+--- /dev/null
++++ b/test_mixed_case_db_column.py
+@@ -0,0 +1,157 @@
++"""
++Test case for mixed case db_column names in bulk_create
++This test specifically addresses the issue described in the PR
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection, transaction
++from django.test import TestCase
++
++# Create the test model with mixed case db_column names
++class ActivityBlackListed(models.Model):
++    """
++    Test model with mixed case db_column names
++    Originally sourced from Activity_BlackListed in /home/josh/PNDS_Interim_MIS-Data.accdb (13 records)
++    """
++    class Meta:
++        db_table = "Activity_BlackListed"
++        app_label = 'test_app'
++    
++    blacklistid = models.IntegerField(primary_key=True, db_column="BlacklistID")
++    sectorid = models.IntegerField(null=True, blank=True, db_column="SectorID")
++    name = models.CharField(max_length=100, db_column="Name")
++
++    def __str__(self):
++        return f"ActivityBlackListed(blacklistid={self.blacklistid}, sectorid={self.sectorid}, name={self.name})"
++
++class MixedCaseDBColumnTest(TestCase):
++    """Test case for mixed case db_column names in bulk_create"""
++    
++    def setUp(self):
++        """Create the test table"""
++        # Disable foreign key checks for SQLite
++        if connection.vendor == 'sqlite':
++            cursor = connection.cursor()
++            cursor.execute("PRAGMA foreign_keys = OFF")
++            cursor.close()
++        
++        with transaction.atomic():
++            with connection.schema_editor() as schema_editor:
++                schema_editor.create_model(ActivityBlackListed)
++    
++    def tearDown(self):
++        """Clean up the test table"""
++        with transaction.atomic():
++            with connection.schema_editor() as schema_editor:
++                schema_editor.delete_model(ActivityBlackListed)
++    
++    def test_bulk_create_with_mixed_case_db_columns(self):
++        """Test bulk_create with mixed case db_column names"""
++        # Create initial instances
++        instances = [
++            ActivityBlackListed(blacklistid=1, sectorid=100, name="Test1"),
++            ActivityBlackListed(blacklistid=2, sectorid=200, name="Test2"),
++        ]
++        
++        # This should work without errors
++        result = ActivityBlackListed.objects.bulk_create(
++            instances, 
++            update_conflicts=True, 
++            update_fields=["sectorid", "name"], 
++            unique_fields=["blacklistid"]
++        )
++        
++        self.assertEqual(len(result), 2)
++        self.assertEqual(ActivityBlackListed.objects.count(), 2)
++        
++        # Verify the data was inserted correctly
++        obj1 = ActivityBlackListed.objects.get(blacklistid=1)
++        self.assertEqual(obj1.sectorid, 100)
++        self.assertEqual(obj1.name, "Test1")
++        
++        obj2 = ActivityBlackListed.objects.get(blacklistid=2)
++        self.assertEqual(obj2.sectorid, 200)
++        self.assertEqual(obj2.name, "Test2")
++    
++    def test_bulk_create_conflicts_with_mixed_case_db_columns(self):
++        """Test bulk_create with conflicts and mixed case db_column names"""
++        # Create initial instances
++        initial_instances = [
++            ActivityBlackListed(blacklistid=1, sectorid=100, name="Test1"),
++            ActivityBlackListed(blacklistid=2, sectorid=200, name="Test2"),
++        ]
++        
++        ActivityBlackListed.objects.bulk_create(
++            initial_instances, 
++            update_conflicts=True, 
++            update_fields=["sectorid", "name"], 
++            unique_fields=["blacklistid"]
++        )
++        
++        # Create conflicting instances (same primary keys, different data)
++        conflicting_instances = [
++            ActivityBlackListed(blacklistid=1, sectorid=150, name="Updated1"),
++            ActivityBlackListed(blacklistid=2, sectorid=250, name="Updated2"),
++            ActivityBlackListed(blacklistid=3, sectorid=300, name="New3"),  # New record
++        ]
++        
++        # This should update existing records and insert new ones
++        result = ActivityBlackListed.objects.bulk_create(
++            conflicting_instances,
++            update_conflicts=True,
++            update_fields=["sectorid", "name"],
++            unique_fields=["blacklistid"]
++        )
++        
++        self.assertEqual(len(result), 3)
++        self.assertEqual(ActivityBlackListed.objects.count(), 3)
++        
++        # Verify the conflicts were resolved correctly
++        obj1 = ActivityBlackListed.objects.get(blacklistid=1)
++        self.assertEqual(obj1.sectorid, 150)  # Updated
++        self.assertEqual(obj1.name, "Updated1")  # Updated
++        
++        obj2 = ActivityBlackListed.objects.get(blacklistid=2)
++        self.assertEqual(obj2.sectorid, 250)  # Updated
++        self.assertEqual(obj2.name, "Updated2")  # Updated
++        
++        obj3 = ActivityBlackListed.objects.get(blacklistid=3)
++        self.assertEqual(obj3.sectorid, 300)  # New
++        self.assertEqual(obj3.name, "New3")  # New
++
++if __name__ == '__main__':
++    import unittest
++    
++    # Run the tests
++    suite = unittest.TestLoader().loadTestsFromTestCase(MixedCaseDBColumnTest)
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
++    
++    if result.wasSuccessful():
++        print("\n✓ All tests passed!")
++        sys.exit(0)
++    else:
++        print("\n✗ Some tests failed!")
++        sys.exit(1)

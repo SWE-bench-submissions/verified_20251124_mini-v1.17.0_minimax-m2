@@ -1,0 +1,319 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..efd90edff
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,80 @@
++import numpy as np
++from sklearn.preprocessing import KBinsDiscretizer
++
++def test_kmeans_discretizer():
++    print("=== Comprehensive KBinsDiscretizer kmeans tests ===\n")
++    
++    # Test 1: Original failing case
++    print("Test 1: Original failing case (5 bins)")
++    X = np.array([0, 0.5, 2, 3, 9, 10]).reshape(-1, 1)
++    est = KBinsDiscretizer(n_bins=5, strategy='kmeans', encode='ordinal')
++    Xt = est.fit_transform(X)
++    print(f"Success! Result: {Xt.ravel()}")
++    print(f"Bin edges: {est.bin_edges_[0]}")
++    print(f"Monotonic bin edges: {np.all(est.bin_edges_[0][:-1] <= est.bin_edges_[0][1:])}")
++    print()
++    
++    # Test 2: Different bin counts
++    print("Test 2: Different bin counts")
++    for n_bins in [2, 3, 4, 6]:
++        try:
++            est = KBinsDiscretizer(n_bins=n_bins, strategy='kmeans', encode='ordinal')
++            Xt = est.fit_transform(X)
++            print(f"  {n_bins} bins: Success! Result: {Xt.ravel()}")
++        except Exception as e:
++            print(f"  {n_bins} bins: Error: {e}")
++    print()
++    
++    # Test 3: Different data distributions
++    print("Test 3: Different data distributions")
++    test_cases = [
++        ("Uniform", np.linspace(0, 10, 20).reshape(-1, 1)),
++        ("Normal", np.random.normal(5, 2, 20).reshape(-1, 1)),
++        ("Bimodal", np.concatenate([np.random.normal(2, 0.5, 10), np.random.normal(8, 0.5, 10)]).reshape(-1, 1)),
++        ("Sparse", np.array([0.1, 0.2, 5, 5.1, 9.9, 10]).reshape(-1, 1))
++    ]
++    
++    for name, X_test in test_cases:
++        try:
++            est = KBinsDiscretizer(n_bins=4, strategy='kmeans', encode='ordinal')
++            Xt = est.fit_transform(X_test)
++            monotonic = np.all(est.bin_edges_[0][:-1] <= est.bin_edges_[0][1:])
++            print(f"  {name}: Success! Monotonic edges: {monotonic}")
++        except Exception as e:
++            print(f"  {name}: Error: {e}")
++    print()
++    
++    # Test 4: Multiple features
++    print("Test 4: Multiple features")
++    X_multi = np.array([[0, 1], [0.5, 2], [2, 3], [3, 4], [9, 5], [10, 6]])
++    try:
++        est = KBinsDiscretizer(n_bins=3, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X_multi)
++        print(f"Success! Result shape: {Xt.shape}")
++        for i, edges in enumerate(est.bin_edges_):
++            monotonic = np.all(edges[:-1] <= edges[1:])
++            print(f"  Feature {i}: Monotonic edges: {monotonic}")
++    except Exception as e:
++        print(f"Error: {e}")
++    print()
++    
++    # Test 5: Verify transform works correctly
++    print("Test 5: Verify transform consistency")
++    X = np.array([0, 0.5, 2, 3, 9, 10]).reshape(-1, 1)
++    est = KBinsDiscretizer(n_bins=4, strategy='kmeans', encode='ordinal')
++    Xt_fit = est.fit_transform(X)
++    Xt_transform = est.transform(X)
++    consistent = np.allclose(Xt_fit, Xt_transform)
++    print(f"Fit-transform consistency: {consistent}")
++    
++    # Test 6: Verify inverse transform works
++    try:
++        X_inv = est.inverse_transform(Xt_fit)
++        print(f"Inverse transform success: {X_inv.flatten()}")
++    except Exception as e:
++        print(f"Inverse transform error: {e}")
++    
++    print("\n=== All tests completed ===")
++
++if __name__ == "__main__":
++    test_kmeans_discretizer()
+diff --git a/debug_kmeans.py b/debug_kmeans.py
+new file mode 100644
+index 000000000..cfa409aa5
+--- /dev/null
++++ b/debug_kmeans.py
+@@ -0,0 +1,35 @@
++import numpy as np
++from sklearn.cluster import KMeans
++
++# Test case from the PR description
++X = np.array([0, 0.5, 2, 3, 9, 10]).reshape(-1, 1)
++column = X[:, 0]
++col_min, col_max = column.min(), column.max()
++n_bins = 5
++
++# Deterministic initialization with uniform spacing
++uniform_edges = np.linspace(col_min, col_max, n_bins + 1)
++init = (uniform_edges[1:] + uniform_edges[:-1])[:, None] * 0.5
++
++print("Uniform edges:", uniform_edges)
++print("Init:", init.flatten())
++
++# 1D k-means procedure
++km = KMeans(n_clusters=n_bins, init=init, n_init=1)
++centers = km.fit(column[:, None]).cluster_centers_[:, 0]
++
++print("K-means centers:", centers)
++print("Are centers sorted?", np.all(centers[:-1] <= centers[1:]))
++
++# Calculate bin edges (current implementation)
++bin_edges_current = (centers[1:] + centers[:-1]) * 0.5
++bin_edges_current = np.r_[col_min, bin_edges_current, col_max]
++print("Current bin edges (unsorted):", bin_edges_current)
++
++# Calculate bin edges with sorted centers
++centers_sorted = np.sort(centers)
++bin_edges_sorted = (centers_sorted[1:] + centers_sorted[:-1]) * 0.5
++bin_edges_sorted = np.r_[col_min, bin_edges_sorted, col_max]
++print("Sorted bin edges:", bin_edges_sorted)
++
++print("Are sorted bin edges monotonic?", np.all(bin_edges_sorted[:-1] <= bin_edges_sorted[1:]))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..57d865946
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import numpy as np
++from sklearn.preprocessing import KBinsDiscretizer
++
++# Test case from the PR description
++X = np.array([0, 0.5, 2, 3, 9, 10]).reshape(-1, 1)
++
++print("Testing with 5 bins (should fail):")
++try:
++    est = KBinsDiscretizer(n_bins=5, strategy='kmeans', encode='ordinal')
++    Xt = est.fit_transform(X)
++    print("Success! Result:", Xt.ravel())
++    print("Bin edges:", est.bin_edges_)
++except Exception as e:
++    print("Error:", e)
++
++print("\nTesting with 3 bins (should work):")
++try:
++    est = KBinsDiscretizer(n_bins=3, strategy='kmeans', encode='ordinal')
++    Xt = est.fit_transform(X)
++    print("Success! Result:", Xt.ravel())
++    print("Bin edges:", est.bin_edges_)
++except Exception as e:
++    print("Error:", e)
+diff --git a/sklearn/preprocessing/_discretization.py b/sklearn/preprocessing/_discretization.py
+index dd969c12b..ca950771b 100644
+--- a/sklearn/preprocessing/_discretization.py
++++ b/sklearn/preprocessing/_discretization.py
+@@ -171,7 +171,7 @@ class KBinsDiscretizer(BaseEstimator, TransformerMixin):
+ 
+                 # 1D k-means procedure
+                 km = KMeans(n_clusters=n_bins[jj], init=init, n_init=1)
+-                centers = km.fit(column[:, None]).cluster_centers_[:, 0]
++                centers = np.sort(km.fit(column[:, None]).cluster_centers_[:, 0])
+                 bin_edges[jj] = (centers[1:] + centers[:-1]) * 0.5
+                 bin_edges[jj] = np.r_[col_min, bin_edges[jj], col_max]
+ 
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..b2ae1ed8a
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,95 @@
++"""
++Test edge cases for the KBinsDiscretizer kmeans fix
++"""
++import numpy as np
++from sklearn.preprocessing import KBinsDiscretizer
++
++def test_edge_cases():
++    print("=== Testing edge cases for KBinsDiscretizer kmeans ===\n")
++    
++    # Edge case 1: Minimum bins (2)
++    print("Edge case 1: Minimum bins (2)")
++    X = np.array([0, 0.5, 2, 3, 9, 10]).reshape(-1, 1)
++    try:
++        est = KBinsDiscretizer(n_bins=2, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X)
++        edges = est.bin_edges_[0]
++        monotonic = np.all(edges[:-1] <= edges[1:])
++        print(f"  Success! Edges: {edges}, Monotonic: {monotonic}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Edge case 2: Many bins (close to data points)
++    print("\nEdge case 2: Many bins (equal to data points)")
++    try:
++        est = KBinsDiscretizer(n_bins=6, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X)
++        edges = est.bin_edges_[0]
++        monotonic = np.all(edges[:-1] <= edges[1:])
++        print(f"  Success! Edges: {edges}, Monotonic: {monotonic}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Edge case 3: More bins than data points
++    print("\nEdge case 3: More bins than data points")
++    try:
++        est = KBinsDiscretizer(n_bins=10, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X)
++        edges = est.bin_edges_[0]
++        monotonic = np.all(edges[:-1] <= edges[1:])
++        print(f"  Success! Edges: {edges}, Monotonic: {monotonic}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Edge case 4: Constant data
++    print("\nEdge case 4: Constant data")
++    X_const = np.array([5, 5, 5, 5]).reshape(-1, 1)
++    try:
++        est = KBinsDiscretizer(n_bins=3, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X_const)
++        edges = est.bin_edges_[0]
++        monotonic = np.all(edges[:-1] <= edges[1:])
++        print(f"  Success! Edges: {edges}, Monotonic: {monotonic}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Edge case 5: Single data point
++    print("\nEdge case 5: Single data point")
++    X_single = np.array([5]).reshape(-1, 1)
++    try:
++        est = KBinsDiscretizer(n_bins=2, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X_single)
++        edges = est.bin_edges_[0]
++        monotonic = np.all(edges[:-1] <= edges[1:])
++        print(f"  Success! Edges: {edges}, Monotonic: {monotonic}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Edge case 6: Two data points
++    print("\nEdge case 6: Two data points")
++    X_two = np.array([1, 10]).reshape(-1, 1)
++    try:
++        est = KBinsDiscretizer(n_bins=2, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X_two)
++        edges = est.bin_edges_[0]
++        monotonic = np.all(edges[:-1] <= edges[1:])
++        print(f"  Success! Edges: {edges}, Monotonic: {monotonic}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    # Edge case 7: Very close data points
++    print("\nEdge case 7: Very close data points")
++    X_close = np.array([1.0, 1.0001, 1.0002, 10.0]).reshape(-1, 1)
++    try:
++        est = KBinsDiscretizer(n_bins=3, strategy='kmeans', encode='ordinal')
++        Xt = est.fit_transform(X_close)
++        edges = est.bin_edges_[0]
++        monotonic = np.all(edges[:-1] <= edges[1:])
++        print(f"  Success! Edges: {edges}, Monotonic: {monotonic}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    
++    print("\n=== Edge case testing completed ===")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 000000000..aeea8eea6
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,43 @@
++"""
++Test case specifically for the PR issue: KBinsDiscretizer kmeans fails due to unsorted bin_edges
++"""
++import numpy as np
++from sklearn.preprocessing import KBinsDiscretizer
++
++def test_pr_issue():
++    """Test the exact case from the PR description"""
++    print("Testing PR issue: KBinsDiscretizer kmeans with n_bins=5")
++    
++    # Exact test case from PR description
++    X = np.array([0, 0.5, 2, 3, 9, 10]).reshape(-1, 1)
++    
++    # This should work now (was failing before)
++    est = KBinsDiscretizer(n_bins=5, strategy='kmeans', encode='ordinal')
++    Xt = est.fit_transform(X)
++    
++    print(f"Success! Transformed data: {Xt.ravel()}")
++    print(f"Bin edges: {est.bin_edges_[0]}")
++    
++    # Verify bin edges are monotonic (this was the core issue)
++    edges = est.bin_edges_[0]
++    is_monotonic = np.all(edges[:-1] <= edges[1:])
++    print(f"Bin edges are monotonic: {is_monotonic}")
++    
++    # Verify transform works
++    Xt_transform = est.transform(X)
++    print(f"Transform consistent: {np.allclose(Xt, Xt_transform)}")
++    
++    # Test with different encoding schemes
++    for encode in ['onehot', 'onehot-dense', 'ordinal']:
++        try:
++            est = KBinsDiscretizer(n_bins=5, strategy='kmeans', encode=encode)
++            Xt = est.fit_transform(X)
++            print(f"Encode '{encode}': Success!")
++        except Exception as e:
++            print(f"Encode '{encode}': Error - {e}")
++    
++    return True
++
++if __name__ == "__main__":
++    test_pr_issue()
++    print("\nPR issue test completed successfully!")

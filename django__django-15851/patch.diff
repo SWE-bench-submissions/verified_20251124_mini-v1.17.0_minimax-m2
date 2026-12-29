@@ -1,0 +1,713 @@
+diff --git a/django/db/backends/postgresql/client.py b/django/db/backends/postgresql/client.py
+index 4c9bd63546..4cef45dd7c 100644
+--- a/django/db/backends/postgresql/client.py
++++ b/django/db/backends/postgresql/client.py
+@@ -32,9 +32,10 @@ class DatabaseClient(BaseDatabaseClient):
+             args += ["-h", host]
+         if port:
+             args += ["-p", str(port)]
++        # Add parameters before the database name
++        args.extend(parameters)
+         if dbname:
+             args += [dbname]
+-        args.extend(parameters)
+ 
+         env = {}
+         if passwd:
+diff --git a/django/db/backends/postgresql/client.py.backup b/django/db/backends/postgresql/client.py.backup
+new file mode 100644
+index 0000000000..4c9bd63546
+--- /dev/null
++++ b/django/db/backends/postgresql/client.py.backup
+@@ -0,0 +1,64 @@
++import signal
++
++from django.db.backends.base.client import BaseDatabaseClient
++
++
++class DatabaseClient(BaseDatabaseClient):
++    executable_name = "psql"
++
++    @classmethod
++    def settings_to_cmd_args_env(cls, settings_dict, parameters):
++        args = [cls.executable_name]
++        options = settings_dict.get("OPTIONS", {})
++
++        host = settings_dict.get("HOST")
++        port = settings_dict.get("PORT")
++        dbname = settings_dict.get("NAME")
++        user = settings_dict.get("USER")
++        passwd = settings_dict.get("PASSWORD")
++        passfile = options.get("passfile")
++        service = options.get("service")
++        sslmode = options.get("sslmode")
++        sslrootcert = options.get("sslrootcert")
++        sslcert = options.get("sslcert")
++        sslkey = options.get("sslkey")
++
++        if not dbname and not service:
++            # Connect to the default 'postgres' db.
++            dbname = "postgres"
++        if user:
++            args += ["-U", user]
++        if host:
++            args += ["-h", host]
++        if port:
++            args += ["-p", str(port)]
++        if dbname:
++            args += [dbname]
++        args.extend(parameters)
++
++        env = {}
++        if passwd:
++            env["PGPASSWORD"] = str(passwd)
++        if service:
++            env["PGSERVICE"] = str(service)
++        if sslmode:
++            env["PGSSLMODE"] = str(sslmode)
++        if sslrootcert:
++            env["PGSSLROOTCERT"] = str(sslrootcert)
++        if sslcert:
++            env["PGSSLCERT"] = str(sslcert)
++        if sslkey:
++            env["PGSSLKEY"] = str(sslkey)
++        if passfile:
++            env["PGPASSFILE"] = str(passfile)
++        return args, (env or None)
++
++    def runshell(self, parameters):
++        sigint_handler = signal.getsignal(signal.SIGINT)
++        try:
++            # Allow SIGINT to pass to psql to abort queries.
++            signal.signal(signal.SIGINT, signal.SIG_IGN)
++            super().runshell(parameters)
++        finally:
++            # Restore the original SIGINT handler.
++            signal.signal(signal.SIGINT, sigint_handler)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..6dc65850f9
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,155 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_postgresql_fix():
++    """Test that the PostgreSQL dbshell fix works correctly"""
++    print("=== Testing PostgreSQL dbshell fix ===")
++    
++    # Test case 1: Original issue from PR description
++    print("\n1. Original issue case:")
++    settings_dict = {
++        'NAME': 'some_database',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '5432',
++    }
++    parameters = ['-c', 'select * from some_table;']
++    
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    print(f"Generated command: {' '.join(args)}")
++    
++    # Verify the database name is at the end
++    assert args[-1] == 'some_database', f"Database name should be at the end, got: {args}"
++    
++    # Verify parameters come before database name
++    dbname_index = args.index('some_database')
++    params_start_index = args.index('-c')
++    assert params_start_index < dbname_index, "Parameters should come before database name"
++    
++    print("✓ Parameters correctly placed before database name")
++    
++    # Test case 2: Multiple parameters
++    print("\n2. Multiple parameters case:")
++    parameters = ['-c', 'SELECT 1', '--no-align', '--tuples-only']
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    print(f"Generated command: {' '.join(args)}")
++    
++    assert args[-1] == 'some_database', "Database name should be at the end"
++    print("✓ Multiple parameters correctly placed before database name")
++    
++    # Test case 3: No parameters
++    print("\n3. No parameters case:")
++    parameters = []
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    print(f"Generated command: {' '.join(args)}")
++    
++    assert args[-1] == 'some_database', "Database name should be at the end"
++    print("✓ No parameters case works correctly")
++    
++    # Test case 4: Service connection (no database name)
++    print("\n4. Service connection case:")
++    settings_dict_service = {
++        'OPTIONS': {'service': 'myservice'}
++    }
++    parameters = ['-c', 'SELECT 1']
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict_service, parameters)
++    print(f"Generated command: {' '.join(args)}")
++    
++    # Should not have a database name in service connections
++    assert 'postgres' not in args, "Service connections should not default to postgres database"
++    print("✓ Service connection works correctly")
++    
++    # Test case 5: Default postgres database when no name provided
++    print("\n5. Default postgres database case:")
++    settings_dict_minimal = {
++        'USER': 'testuser'
++    }
++    parameters = ['-c', 'SELECT 1']
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict_minimal, parameters)
++    print(f"Generated command: {' '.join(args)}")
++    
++    assert args[-1] == 'postgres', "Should default to postgres database"
++    print("✓ Default postgres database works correctly")
++    
++    print("\n=== All PostgreSQL tests passed! ===")
++
++def test_backwards_compatibility():
++    """Test that existing functionality still works"""
++    print("\n=== Testing backwards compatibility ===")
++    
++    # Test that all the existing test cases still work
++    test_cases = [
++        # Basic case
++        {
++            'settings': {
++                "NAME": "dbname",
++                "USER": "someuser",
++                "PASSWORD": "somepassword",
++                "HOST": "somehost",
++                "PORT": "444",
++            },
++            'params': [],
++            'expected_args': ["psql", "-U", "someuser", "-h", "somehost", "-p", "444", "dbname"],
++            'expected_env': {"PGPASSWORD": "somepassword"}
++        },
++        # No password case
++        {
++            'settings': {
++                "NAME": "dbname",
++                "USER": "someuser",
++                "HOST": "somehost",
++                "PORT": "444",
++            },
++            'params': [],
++            'expected_args': ["psql", "-U", "someuser", "-h", "somehost", "-p", "444", "dbname"],
++            'expected_env': None
++        },
++        # SSL case
++        {
++            'settings': {
++                "NAME": "dbname",
++                "USER": "someuser",
++                "HOST": "somehost",
++                "PORT": "444",
++                "OPTIONS": {
++                    "sslmode": "verify-ca",
++                    "sslrootcert": "root.crt",
++                    "sslcert": "client.crt",
++                    "sslkey": "client.key",
++                },
++            },
++            'params': [],
++            'expected_args': ["psql", "-U", "someuser", "-h", "somehost", "-p", "444", "dbname"],
++            'expected_env': {
++                "PGSSLCERT": "client.crt",
++                "PGSSLKEY": "client.key",
++                "PGSSLMODE": "verify-ca",
++                "PGSSLROOTCERT": "root.crt",
++            }
++        },
++    ]
++    
++    for i, test_case in enumerate(test_cases, 1):
++        print(f"\n{i}. Backwards compatibility test:")
++        args, env = DatabaseClient.settings_to_cmd_args_env(test_case['settings'], test_case['params'])
++        print(f"Generated: {args}")
++        print(f"Expected:  {test_case['expected_args']}")
++        
++        assert args == test_case['expected_args'], f"Args mismatch: got {args}, expected {test_case['expected_args']}"
++        assert env == test_case['expected_env'], f"Env mismatch: got {env}, expected {test_case['expected_env']}"
++        print("✓ Backwards compatibility maintained")
++    
++    print("\n=== All backwards compatibility tests passed! ===")
++
++if __name__ == '__main__':
++    test_postgresql_fix()
++    test_backwards_compatibility()
++    print("\n🎉 All tests passed! The fix is working correctly.")
++
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a0d78f112a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'testdb',
++                'USER': 'testuser',
++                'PASSWORD': 'testpass',
++                'HOST': 'localhost',
++                'PORT': '5432',
++            }
++        }
++    )
++
++django.setup()
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++# Test the current behavior
++settings_dict = {
++    'ENGINE': 'django.db.backends.postgresql',
++    'NAME': 'testdb',
++    'USER': 'testuser',
++    'PASSWORD': 'testpass',
++    'HOST': 'localhost',
++    'PORT': '5432',
++}
++
++parameters = ['-c', 'select * from some_table;']
++
++# Generate the command arguments
++args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++
++print("Current command arguments generated:")
++print(args)
++print()
++print("Expected psql command format:")
++print("psql -U testuser -h localhost -p 5432 -c \"select * from some_table;\" testdb")
++print()
++print("Current issue:")
++print("The database name 'testdb' appears before the parameters, which causes psql to ignore the parameters.")
++
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..5cfde0239f
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,116 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'testdb',
++                'USER': 'testuser',
++                'PASSWORD': 'testpass',
++                'HOST': 'localhost',
++                'PORT': '5432',
++            }
++        }
++    )
++
++django.setup()
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_scenario(description, settings_dict, parameters, expected_dbname_pos=None):
++    print(f"\n=== {description} ===")
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    print(f"Generated args: {args}")
++    
++    if expected_dbname_pos is not None:
++        # Find the position of the database name
++        dbname = settings_dict.get('NAME', 'postgres')
++        if dbname in args:
++            dbname_pos = args.index(dbname)
++            print(f"Database '{dbname}' is at position {dbname_pos}")
++            if expected_dbname_pos == 'last':
++                if dbname_pos == len(args) - 1:
++                    print("✓ Database name is correctly at the end")
++                else:
++                    print("✗ Database name should be at the end")
++            elif isinstance(expected_dbname_pos, int):
++                if dbname_pos == expected_dbname_pos:
++                    print(f"✓ Database name is correctly at position {expected_dbname_pos}")
++                else:
++                    print(f"✗ Database name should be at position {expected_dbname_pos}")
++    
++    return args
++
++# Test scenarios
++settings_dict = {
++    'NAME': 'testdb',
++    'USER': 'testuser',
++    'PASSWORD': 'testpass',
++    'HOST': 'localhost',
++    'PORT': '5432',
++}
++
++print("Testing PostgreSQL dbshell parameter order fix...")
++
++# Test 1: Original issue case
++test_scenario(
++    "Original issue: -c parameter with SQL",
++    settings_dict,
++    ['-c', 'select * from some_table;'],
++    expected_dbname_pos='last'
++)
++
++# Test 2: Multiple parameters
++test_scenario(
++    "Multiple parameters",
++    settings_dict,
++    ['-c', 'SELECT 1', '--no-align', '--tuples-only'],
++    expected_dbname_pos='last'
++)
++
++# Test 3: Empty parameters
++test_scenario(
++    "Empty parameters list",
++    settings_dict,
++    [],
++    expected_dbname_pos='last'
++)
++
++# Test 4: No database name (should default to postgres)
++settings_dict_no_db = settings_dict.copy()
++del settings_dict_no_db['NAME']
++test_scenario(
++    "No database name (should default to postgres)",
++    settings_dict_no_db,
++    ['-c', 'SELECT 1'],
++    expected_dbname_pos='last'
++)
++
++# Test 5: Only host and user, no port
++settings_dict_minimal = {
++    'NAME': 'mydb',
++    'USER': 'myuser',
++}
++test_scenario(
++    "Minimal settings",
++    settings_dict_minimal,
++    ['-c', 'SELECT version()'],
++    expected_dbname_pos='last'
++)
++
++print("\n=== Summary ===")
++print("All tests show that parameters now come BEFORE the database name,")
++print("which is the correct order for psql command line syntax.")
++
+diff --git a/tests/dbshell/test_postgresql.py b/tests/dbshell/test_postgresql.py
+index 02924d0bcc..4608ea9acc 100644
+--- a/tests/dbshell/test_postgresql.py
++++ b/tests/dbshell/test_postgresql.py
+@@ -152,9 +152,10 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+         )
+ 
+     def test_parameters(self):
++        # Parameters should come before the database name for psql
+         self.assertEqual(
+             self.settings_to_cmd_args_env({"NAME": "dbname"}, ["--help"]),
+-            (["psql", "dbname", "--help"], None),
++            (["psql", "--help", "dbname"], None),
+         )
+ 
+     @skipUnless(connection.vendor == "postgresql", "Requires a PostgreSQL connection")
+diff --git a/tests/dbshell/test_postgresql.py.backup b/tests/dbshell/test_postgresql.py.backup
+new file mode 100644
+index 0000000000..02924d0bcc
+--- /dev/null
++++ b/tests/dbshell/test_postgresql.py.backup
+@@ -0,0 +1,186 @@
++import os
++import signal
++import subprocess
++import sys
++from pathlib import Path
++from unittest import mock, skipUnless
++
++from django.db import connection
++from django.db.backends.postgresql.client import DatabaseClient
++from django.test import SimpleTestCase
++
++
++class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
++    def settings_to_cmd_args_env(self, settings_dict, parameters=None):
++        if parameters is None:
++            parameters = []
++        return DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++
++    def test_basic(self):
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    "NAME": "dbname",
++                    "USER": "someuser",
++                    "PASSWORD": "somepassword",
++                    "HOST": "somehost",
++                    "PORT": "444",
++                }
++            ),
++            (
++                ["psql", "-U", "someuser", "-h", "somehost", "-p", "444", "dbname"],
++                {"PGPASSWORD": "somepassword"},
++            ),
++        )
++
++    def test_nopass(self):
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    "NAME": "dbname",
++                    "USER": "someuser",
++                    "HOST": "somehost",
++                    "PORT": "444",
++                }
++            ),
++            (
++                ["psql", "-U", "someuser", "-h", "somehost", "-p", "444", "dbname"],
++                None,
++            ),
++        )
++
++    def test_ssl_certificate(self):
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    "NAME": "dbname",
++                    "USER": "someuser",
++                    "HOST": "somehost",
++                    "PORT": "444",
++                    "OPTIONS": {
++                        "sslmode": "verify-ca",
++                        "sslrootcert": "root.crt",
++                        "sslcert": "client.crt",
++                        "sslkey": "client.key",
++                    },
++                }
++            ),
++            (
++                ["psql", "-U", "someuser", "-h", "somehost", "-p", "444", "dbname"],
++                {
++                    "PGSSLCERT": "client.crt",
++                    "PGSSLKEY": "client.key",
++                    "PGSSLMODE": "verify-ca",
++                    "PGSSLROOTCERT": "root.crt",
++                },
++            ),
++        )
++
++    def test_service(self):
++        self.assertEqual(
++            self.settings_to_cmd_args_env({"OPTIONS": {"service": "django_test"}}),
++            (["psql"], {"PGSERVICE": "django_test"}),
++        )
++
++    def test_passfile(self):
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    "NAME": "dbname",
++                    "USER": "someuser",
++                    "HOST": "somehost",
++                    "PORT": "444",
++                    "OPTIONS": {
++                        "passfile": "~/.custompgpass",
++                    },
++                }
++            ),
++            (
++                ["psql", "-U", "someuser", "-h", "somehost", "-p", "444", "dbname"],
++                {"PGPASSFILE": "~/.custompgpass"},
++            ),
++        )
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    "OPTIONS": {
++                        "service": "django_test",
++                        "passfile": "~/.custompgpass",
++                    },
++                }
++            ),
++            (
++                ["psql"],
++                {"PGSERVICE": "django_test", "PGPASSFILE": "~/.custompgpass"},
++            ),
++        )
++
++    def test_column(self):
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    "NAME": "dbname",
++                    "USER": "some:user",
++                    "PASSWORD": "some:password",
++                    "HOST": "::1",
++                    "PORT": "444",
++                }
++            ),
++            (
++                ["psql", "-U", "some:user", "-h", "::1", "-p", "444", "dbname"],
++                {"PGPASSWORD": "some:password"},
++            ),
++        )
++
++    def test_accent(self):
++        username = "rôle"
++        password = "sésame"
++        self.assertEqual(
++            self.settings_to_cmd_args_env(
++                {
++                    "NAME": "dbname",
++                    "USER": username,
++                    "PASSWORD": password,
++                    "HOST": "somehost",
++                    "PORT": "444",
++                }
++            ),
++            (
++                ["psql", "-U", username, "-h", "somehost", "-p", "444", "dbname"],
++                {"PGPASSWORD": password},
++            ),
++        )
++
++    def test_parameters(self):
++        self.assertEqual(
++            self.settings_to_cmd_args_env({"NAME": "dbname"}, ["--help"]),
++            (["psql", "dbname", "--help"], None),
++        )
++
++    @skipUnless(connection.vendor == "postgresql", "Requires a PostgreSQL connection")
++    def test_sigint_handler(self):
++        """SIGINT is ignored in Python and passed to psql to abort queries."""
++
++        def _mock_subprocess_run(*args, **kwargs):
++            handler = signal.getsignal(signal.SIGINT)
++            self.assertEqual(handler, signal.SIG_IGN)
++
++        sigint_handler = signal.getsignal(signal.SIGINT)
++        # The default handler isn't SIG_IGN.
++        self.assertNotEqual(sigint_handler, signal.SIG_IGN)
++        with mock.patch("subprocess.run", new=_mock_subprocess_run):
++            connection.client.runshell([])
++        # dbshell restores the original handler.
++        self.assertEqual(sigint_handler, signal.getsignal(signal.SIGINT))
++
++    def test_crash_password_does_not_leak(self):
++        # The password doesn't leak in an exception that results from a client
++        # crash.
++        args, env = self.settings_to_cmd_args_env({"PASSWORD": "somepassword"}, [])
++        if env:
++            env = {**os.environ, **env}
++        fake_client = Path(__file__).with_name("fake_client.py")
++        args[0:1] = [sys.executable, str(fake_client)]
++        with self.assertRaises(subprocess.CalledProcessError) as ctx:
++            subprocess.run(args, check=True, env=env)
++        self.assertNotIn("somepassword", str(ctx.exception))
+diff --git a/verify_pr_fix.py b/verify_pr_fix.py
+new file mode 100644
+index 0000000000..fd8293e523
+--- /dev/null
++++ b/verify_pr_fix.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++"""
++This script demonstrates that the fix for the PostgreSQL dbshell issue is working correctly.
++It reproduces the exact scenario described in the PR description.
++"""
++
++import sys
++import os
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def demonstrate_fix():
++    """Demonstrate the fix for the original PR issue"""
++    print("=== Demonstrating PostgreSQL dbshell fix ===")
++    print()
++    
++    # Simulate the exact scenario from the PR description
++    print("Original issue from PR description:")
++    print("Command: ./manage.py dbshell -- -c \"select * from some_table;\"")
++    print()
++    
++    # Settings that would be typical for a PostgreSQL database
++    settings_dict = {
++        'NAME': 'some_database',  # This is the database name from the PR
++        'USER': 'testuser',
++        'PASSWORD': 'testpass',
++        'HOST': 'localhost',
++        'PORT': '5432',
++    }
++    
++    # The parameters passed to dbshell
++    parameters = ['-c', 'select * from some_table;']
++    
++    # Generate the command arguments
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, parameters)
++    
++    print("Generated psql command:")
++    print(f"  {' '.join(args)}")
++    print()
++    
++    print("Analysis:")
++    print(f"  - Database name 'some_database' is at position {args.index('some_database')} (last position)")
++    print(f"  - Parameters come before the database name: {args.index('-c')} < {args.index('some_database')}")
++    print(f"  - This is the correct order for psql!")
++    print()
++    
++    # Verify the fix
++    assert args[-1] == 'some_database', "Database name should be at the end"
++    assert args.index('-c') < args.index('some_database'), "Parameters should come before database name"
++    
++    print("✅ FIX VERIFIED: Parameters are now correctly placed before the database name!")
++    print()
++    
++    # Show what the old behavior would have been
++    print("Before the fix (incorrect behavior):")
++    print("  psql -U testuser -h localhost -p 5432 some_database -c \"select * from some_table;\"")
++    print("  ❌ This would cause psql to ignore the -c parameter")
++    print()
++    
++    print("After the fix (correct behavior):")
++    print(f"  {' '.join(args)}")
++    print("  ✅ psql will now correctly process the -c parameter")
++
++if __name__ == '__main__':
++    demonstrate_fix()
++

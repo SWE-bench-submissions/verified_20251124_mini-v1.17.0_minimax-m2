@@ -1,0 +1,633 @@
+diff --git a/django/contrib/admin/sites.py b/django/contrib/admin/sites.py
+index 61be31d890..96c54e44ad 100644
+--- a/django/contrib/admin/sites.py
++++ b/django/contrib/admin/sites.py
+@@ -453,7 +453,7 @@ class AdminSite:
+                 pass
+             else:
+                 if getattr(match.func, "should_append_slash", True):
+-                    return HttpResponsePermanentRedirect("%s/" % request.path)
++                    return HttpResponsePermanentRedirect(request.get_full_path(force_append_slash=True))
+         raise Http404
+ 
+     def _build_app_dict(self, request, label=None):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..50b2aef247
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,133 @@
++#!/usr/bin/env python3
++"""
++Final test to verify the AdminSite.catch_all_view() fix works correctly.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.contrib.admin.sites import AdminSite
++from unittest.mock import patch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        APPEND_SLASH=True,
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        ROOT_URLCONF='reproduce_urls',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a request factory
++factory = RequestFactory()
++
++# Create admin site
++admin_site = AdminSite()
++
++# Mock resolve function to simulate successful resolution
++def mock_resolve(path, urlconf=None):
++    class MockMatch:
++        func = lambda: True
++        should_append_slash = True
++    return MockMatch()
++
++def test_catch_all_view():
++    """Test the catch_all_view method preserves query strings."""
++    
++    print("=" * 60)
++    print("FINAL TEST: AdminSite.catch_all_view() Query String Preservation")
++    print("=" * 60)
++    
++    test_cases = [
++        {
++            'name': 'Single query parameter',
++            'url': '/admin/auth/foo?id=123',
++            'expected': '/admin/auth/foo/?id=123'
++        },
++        {
++            'name': 'Multiple query parameters',
++            'url': '/admin/auth/foo?param1=value1&param2=value2',
++            'expected': '/admin/auth/foo/?param1=value1&param2=value2'
++        },
++        {
++            'name': 'No query parameters',
++            'url': '/admin/auth/foo',
++            'expected': '/admin/auth/foo/'
++        },
++        {
++            'name': 'Empty query string',
++            'url': '/admin/auth/foo?',
++            'expected': '/admin/auth/foo/'
++        },
++        {
++            'name': 'Complex query string with special characters',
++            'url': '/admin/auth/foo?search=test&filter=admin%20user&sort=name',
++            'expected': '/admin/auth/foo/?search=test&filter=admin%20user&sort=name'
++        }
++    ]
++    
++    all_passed = True
++    
++    for i, test_case in enumerate(test_cases, 1):
++        print(f"\nTest {i}: {test_case['name']}")
++        print(f"  Input:    {test_case['url']}")
++        print(f"  Expected: {test_case['expected']}")
++        
++        # Create request
++        request = factory.get(test_case['url'])
++        
++        # Test the catch_all_view
++        with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++            try:
++                response = admin_site.catch_all_view(request, 'auth/foo')
++                print(f"  Actual:   {response.url}")
++                
++                # Check response
++                if response.status_code == 301 and response.url == test_case['expected']:
++                    print(f"  Result:   ✓ PASS")
++                else:
++                    print(f"  Result:   ✗ FAIL")
++                    all_passed = False
++                    
++            except Exception as e:
++                print(f"  Result:   ✗ FAIL - Exception: {e}")
++                all_passed = False
++    
++    # Test that APPEND_SLASH=False doesn't trigger redirect
++    print(f"\nTest {len(test_cases) + 1}: APPEND_SLASH=False behavior")
++    settings.APPEND_SLASH = False
++    request = factory.get('/admin/auth/foo?id=123')
++    
++    with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++        try:
++            response = admin_site.catch_all_view(request, 'auth/foo')
++            print(f"  Result:   ✗ FAIL - Should have raised Http404")
++            all_passed = False
++        except Exception:
++            print(f"  Result:   ✓ PASS - Correctly raised exception")
++    
++    # Reset setting
++    settings.APPEND_SLASH = True
++    
++    print(f"\n" + "=" * 60)
++    if all_passed:
++        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++    else:
++        print("❌ SOME TESTS FAILED! The fix needs more work.")
++    print("=" * 60)
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = test_catch_all_view()
++    sys.exit(0 if success else 1)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1bd02430ca
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the AdminSite.catch_all_view() query string issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.contrib.admin.sites import AdminSite
++from django.http import HttpResponsePermanentRedirect
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        APPEND_SLASH=True,
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        ROOT_URLCONF='reproduce_urls',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a request factory
++factory = RequestFactory()
++
++# Create a request with query string
++request = factory.get('/admin/auth/foo?id=123')
++
++# Create admin site
++admin_site = AdminSite()
++
++# Test the catch_all_view - simulate the resolve succeeding
++# We'll patch the resolve function to avoid URL resolution issues
++from unittest.mock import patch
++
++def mock_resolve(path, urlconf=None):
++    class MockMatch:
++        func = lambda: True
++        should_append_slash = True
++    return MockMatch()
++
++with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++    try:
++        response = admin_site.catch_all_view(request, 'auth/foo')
++        print(f"Response status: {response.status_code}")
++        print(f"Response URL: {response.url}")
++        print(f"Expected URL: /admin/auth/foo/?id=123")
++        print(f"Query string preserved: {'id=123' in response.url}")
++    except Exception as e:
++        print(f"Exception: {e}")
++
++# Also test with multiple query parameters
++request2 = factory.get('/admin/auth/foo?param1=value1&param2=value2')
++with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++    try:
++        response2 = admin_site.catch_all_view(request2, 'auth/foo')
++        print(f"\nSecond test:")
++        print(f"Response status: {response2.status_code}")
++        print(f"Response URL: {response2.url}")
++        print(f"Expected URL: /admin/auth/foo/?param1=value1&param2=value2")
++        print(f"Query string preserved: {'param1=value1' in response2.url}")
++    except Exception as e:
++        print(f"Exception: {e}")
+diff --git a/reproduce_urls.py b/reproduce_urls.py
+new file mode 100644
+index 0000000000..6216828989
+--- /dev/null
++++ b/reproduce_urls.py
+@@ -0,0 +1,7 @@
++"""URL configuration for reproducing the issue."""
++from django.contrib import admin
++from django.urls import path, include
++
++urlpatterns = [
++    path('admin/', admin.site.urls),
++]
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..43257e3408
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the AdminSite.catch_all_view() fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.contrib.admin.sites import AdminSite
++from django.http import Http404
++from unittest.mock import patch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        APPEND_SLASH=True,
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        ROOT_URLCONF='reproduce_urls',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a request factory
++factory = RequestFactory()
++
++# Create admin site
++admin_site = AdminSite()
++
++# Mock resolve function
++def mock_resolve(path, urlconf=None):
++    class MockMatch:
++        func = lambda: True
++        should_append_slash = True
++    return MockMatch()
++
++test_cases = [
++    # Test case 1: Single query parameter
++    {
++        'url': '/admin/auth/foo?id=123',
++        'expected': '/admin/auth/foo/?id=123',
++        'description': 'Single query parameter'
++    },
++    # Test case 2: Multiple query parameters
++    {
++        'url': '/admin/auth/foo?param1=value1&param2=value2',
++        'expected': '/admin/auth/foo/?param1=value1&param2=value2',
++        'description': 'Multiple query parameters'
++    },
++    # Test case 3: No query parameters
++    {
++        'url': '/admin/auth/foo',
++        'expected': '/admin/auth/foo/',
++        'description': 'No query parameters'
++    },
++    # Test case 4: Empty query string
++    {
++        'url': '/admin/auth/foo?',
++        'expected': '/admin/auth/foo/',
++        'description': 'Empty query string'
++    },
++    # Test case 5: Complex query string with special characters
++    {
++        'url': '/admin/auth/foo?search=test&filter=admin%20user',
++        'expected': '/admin/auth/foo/?search=test&filter=admin%20user',
++        'description': 'Complex query string with special characters'
++    },
++]
++
++print("Testing AdminSite.catch_all_view() query string preservation...\n")
++
++for i, test_case in enumerate(test_cases, 1):
++    print(f"Test {i}: {test_case['description']}")
++    
++    # Create request
++    request = factory.get(test_case['url'])
++    
++    # Test the catch_all_view
++    with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++        try:
++            response = admin_site.catch_all_view(request, 'auth/foo')
++            print(f"  Input URL: {test_case['url']}")
++            print(f"  Response URL: {response.url}")
++            print(f"  Expected URL: {test_case['expected']}")
++            print(f"  Query preserved: {'PASS' if response.url == test_case['expected'] else 'FAIL'}")
++            
++            if response.status_code != 301:
++                print(f"  Status code: {response.status_code} (expected 301)")
++                print("  FAIL: Wrong status code")
++            
++        except Exception as e:
++            print(f"  Exception: {e}")
++            print("  FAIL: Exception occurred")
++    
++    print()
++
++# Test that APPEND_SLASH=False doesn't trigger redirect
++print("Test: APPEND_SLASH=False should not trigger redirect")
++settings.APPEND_SLASH = False
++request = factory.get('/admin/auth/foo?id=123')
++with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++    try:
++        response = admin_site.catch_all_view(request, 'auth/foo')
++        print(f"  Response status: {response.status_code}")
++        print(f"  Should be 404: {'PASS' if response.status_code == 404 else 'FAIL'}")
++    except Http404:
++        print("  Http404 raised as expected")
++        print("  PASS: Correctly raises Http404 when APPEND_SLASH=False")
++    except Exception as e:
++        print(f"  Unexpected exception: {e}")
++        print("  FAIL: Unexpected exception")
++
++# Reset setting
++settings.APPEND_SLASH = True
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..ea6a961b7a
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,156 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the AdminSite.catch_all_view() fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.contrib.admin.sites import AdminSite
++from unittest.mock import patch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        APPEND_SLASH=True,
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        ROOT_URLCONF='reproduce_urls',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a request factory
++factory = RequestFactory()
++
++# Create admin site
++admin_site = AdminSite()
++
++# Mock resolve function
++def mock_resolve(path, urlconf=None):
++    class MockMatch:
++        func = lambda: True
++        should_append_slash = True
++    return MockMatch()
++
++def test_edge_cases():
++    """Test edge cases for the catch_all_view method."""
++    
++    print("=" * 60)
++    print("EDGE CASE TESTS: AdminSite.catch_all_view()")
++    print("=" * 60)
++    
++    all_passed = True
++    
++    # Test case 1: Query string with None QUERY_STRING
++    print("\nTest 1: QUERY_STRING is None")
++    request = factory.get('/admin/auth/foo?id=123')
++    # Simulate QUERY_STRING being None
++    original_query_string = request.META.get('QUERY_STRING')
++    request.META['QUERY_STRING'] = None
++    
++    with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++        try:
++            response = admin_site.catch_all_view(request, 'auth/foo')
++            print(f"  Input:    /admin/auth/foo?id=123 (QUERY_STRING=None)")
++            print(f"  Actual:   {response.url}")
++            print(f"  Expected: /admin/auth/foo/")
++            
++            if response.url == '/admin/auth/foo/':
++                print(f"  Result:   ✓ PASS - Handles None gracefully")
++            else:
++                print(f"  Result:   ✗ FAIL - Should handle None gracefully")
++                all_passed = False
++                
++        except Exception as e:
++            print(f"  Result:   ✗ FAIL - Exception: {e}")
++            all_passed = False
++        finally:
++            # Restore original value
++            request.META['QUERY_STRING'] = original_query_string
++    
++    # Test case 2: URL with fragment (should not affect query string handling)
++    print("\nTest 2: URL with fragment")
++    request = factory.get('/admin/auth/foo?id=123#section')
++    
++    with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++        try:
++            response = admin_site.catch_all_view(request, 'auth/foo')
++            print(f"  Input:    /admin/auth/foo?id=123#section")
++            print(f"  Actual:   {response.url}")
++            print(f"  Expected: /admin/auth/foo/?id=123")
++            
++            if response.url == '/admin/auth/foo/?id=123':
++                print(f"  Result:   ✓ PASS - Fragment ignored correctly")
++            else:
++                print(f"  Result:   ✗ FAIL - Should ignore fragment")
++                all_passed = False
++                
++        except Exception as e:
++            print(f"  Result:   ✗ FAIL - Exception: {e}")
++            all_passed = False
++    
++    # Test case 3: Empty QUERY_STRING
++    print("\nTest 3: Empty QUERY_STRING")
++    request = factory.get('/admin/auth/foo?')
++    
++    with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++        try:
++            response = admin_site.catch_all_view(request, 'auth/foo')
++            print(f"  Input:    /admin/auth/foo?")
++            print(f"  Actual:   {response.url}")
++            print(f"  Expected: /admin/auth/foo/")
++            
++            if response.url == '/admin/auth/foo/':
++                print(f"  Result:   ✓ PASS - Empty query string handled")
++            else:
++                print(f"  Result:   ✗ FAIL - Should handle empty query string")
++                all_passed = False
++                
++        except Exception as e:
++            print(f"  Result:   ✗ FAIL - Exception: {e}")
++            all_passed = False
++    
++    # Test case 4: Very long query string
++    print("\nTest 4: Very long query string")
++    long_params = '&'.join([f'param{i}=value{i}' for i in range(50)])
++    request = factory.get(f'/admin/auth/foo?{long_params}')
++    
++    with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++        try:
++            response = admin_site.catch_all_view(request, 'auth/foo')
++            expected = f'/admin/auth/foo/?{long_params}'
++            print(f"  Input:    /admin/auth/foo?{long_params[:50]}...")
++            print(f"  Actual:   {response.url[:50]}...")
++            print(f"  Expected: {expected[:50]}...")
++            
++            if response.url == expected:
++                print(f"  Result:   ✓ PASS - Long query string preserved")
++            else:
++                print(f"  Result:   ✗ FAIL - Long query string not preserved")
++                all_passed = False
++                
++        except Exception as e:
++            print(f"  Result:   ✗ FAIL - Exception: {e}")
++            all_passed = False
++    
++    print(f"\n" + "=" * 60)
++    if all_passed:
++        print("🎉 ALL EDGE CASE TESTS PASSED!")
++    else:
++        print("❌ SOME EDGE CASE TESTS FAILED!")
++    print("=" * 60)
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = test_edge_cases()
++    sys.exit(0 if success else 1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..c7d4694784
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++"""
++Test the exact scenario described in the PR description.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.contrib.admin.sites import AdminSite
++from unittest.mock import patch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        APPEND_SLASH=True,
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        ROOT_URLCONF='reproduce_urls',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a request factory
++factory = RequestFactory()
++
++# Create admin site
++admin_site = AdminSite()
++
++# Mock resolve function to simulate successful resolution
++def mock_resolve(path, urlconf=None):
++    class MockMatch:
++        func = lambda: True
++        should_append_slash = True
++    return MockMatch()
++
++def test_pr_scenario():
++    """Test the exact scenario from the PR description."""
++    
++    print("=" * 60)
++    print("PR SCENARIO TEST: AdminSite.catch_all_view() Query String")
++    print("=" * 60)
++    
++    # Exact scenario from PR description
++    provided_url = "http://127.0.0.1:8000/admin/auth/foo?id=123"
++    expected_redirect = "http://127.0.0.1:8000/admin/auth/foo/?id=123"
++    actual_redirect_before_fix = "http://127.0.0.1:8000/admin/auth/foo/"
++    
++    print(f"Provided URL: {provided_url}")
++    print(f"Expected redirect: {expected_redirect}")
++    print(f"Actual redirect before fix: {actual_redirect_before_fix}")
++    
++    # Create request for the exact URL from PR
++    request = factory.get('/admin/auth/foo?id=123')
++    
++    # Test the catch_all_view
++    with patch('django.contrib.admin.sites.resolve', side_effect=mock_resolve):
++        try:
++            response = admin_site.catch_all_view(request, 'auth/foo')
++            actual_redirect = f"http://127.0.0.1:8000{response.url}"
++            
++            print(f"Actual redirect after fix: {actual_redirect}")
++            
++            # Check if the fix works
++            if response.status_code == 301 and response.url == '/admin/auth/foo/?id=123':
++                print(f"\n✅ SUCCESS: Query string is preserved in the redirect!")
++                print(f"   The fix correctly addresses the issue described in the PR.")
++                return True
++            else:
++                print(f"\n❌ FAILURE: Query string is still being dropped!")
++                return False
++                
++        except Exception as e:
++            print(f"\n❌ FAILURE: Exception occurred: {e}")
++            return False
++
++if __name__ == "__main__":
++    success = test_pr_scenario()
++    print(f"\n" + "=" * 60)
++    if success:
++        print("🎉 PR ISSUE RESOLVED!")
++        print("The AdminSite.catch_all_view() now correctly preserves query strings in redirects.")
++    else:
++        print("❌ PR ISSUE NOT RESOLVED!")
++        print("The AdminSite.catch_all_view() still drops query strings.")
++    print("=" * 60)
++    
++    sys.exit(0 if success else 1)

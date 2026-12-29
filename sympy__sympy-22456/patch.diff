@@ -1,0 +1,647 @@
+diff --git a/check_hierarchy.py b/check_hierarchy.py
+new file mode 100644
+index 0000000000..c18e280040
+--- /dev/null
++++ b/check_hierarchy.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String, Attribute, Type, FloatType, IntBaseType
++
++# Check the hierarchy
++print("String MRO:", String.__mro__)
++print("Attribute MRO:", Attribute.__mro__)
++print("Type MRO:", Type.__mro__)
++print("FloatType MRO:", FloatType.__mro__)
++print("IntBaseType MRO:", IntBaseType.__mro__)
++
++# Check if they have text attribute
++print("\nHas text attribute?")
++print("String has text:", hasattr(String('test'), 'text'))
++print("Attribute has text:", hasattr(Attribute('test'), 'text'))
++print("Type has text:", hasattr(Type('test'), 'text'))
++print("FloatType has text:", hasattr(FloatType('test', 32), 'text'))
++print("IntBaseType has text:", hasattr(IntBaseType('test'), 'text'))
+diff --git a/debug_replace.py b/debug_replace.py
+new file mode 100644
+index 0000000000..eab5397d90
+--- /dev/null
++++ b/debug_replace.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String, Variable, real, FunctionDefinition, FunctionCall, CodeBlock, integer
++
++# Reproduce the failing test
++x = Variable('x', real)
++y = Variable('y', real)
++n = Variable('n', integer)
++
++pwer = FunctionDefinition(real, 'pwer', [x, n], [pow(x.symbol, n.symbol)])
++pname = pwer.name
++pcall = FunctionCall('pwer', [y, 3])
++
++tree1 = CodeBlock(pwer, pcall)
++
++print("Before replacement:")
++print(f"tree1.args[0].name: {tree1.args[0].name} (type: {type(tree1.args[0].name)})")
++print(f"tree1.args[0].name.args: {tree1.args[0].name.args}")
++print(f"pname: {pname} (type: {type(pname)})")
++print(f"pname.args: {pname.args}")
++
++print(f"\nString('power'): {String('power')} (type: {type(String('power'))})")
++print(f"String('power').args: {String('power').args}")
++
++# Try the replacement
++try:
++    tree2 = tree1.replace(pname, String('power'))
++    print("\nAfter replacement:")
++    print(f"tree2.args[0].name: {tree2.args[0].name}")
++    print(f"tree2.args[1].name: {tree2.args[1].name}")
++except Exception as e:
++    print(f"\nError during replacement: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..a1d1c34518
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String
++
++# Test the final behavior
++s = String('hello')
++print(f"String instance: {s}")
++print(f"s.args: {s.args}")
++print(f"s.kwargs(): {s.kwargs()}")
++print(f"s.text: {s.text}")
++
++# Test the invariance that should work
++try:
++    result1 = s.func(*s.args)
++    print(f"s.func(*s.args): {result1}")
++    print(f"s.func(*s.args) == s: {result1 == s}")
++except Exception as e:
++    print(f"Error with s.func(*s.args): {e}")
++
++# Test the invariance that currently works
++try:
++    result2 = s.func(**s.kwargs())
++    print(f"s.func(**s.kwargs()): {result2}")
++    print(f"s.func(**s.kwargs()) == s: {result2 == s}")
++except Exception as e:
++    print(f"Error with s.func(**s.kwargs()): {e}")
++
++# Test that the fix works for all String subclasses
++print(f"\n=== Testing subclasses ===")
++from sympy.codegen.ast import QuotedString, Comment
++
++qs = QuotedString('quoted')
++c = Comment('comment')
++
++print(f"QuotedString args: {qs.args}")
++print(f"Comment args: {c.args}")
++
++print(f"QuotedString invariance: {qs.func(*qs.args) == qs}")
++print(f"Comment invariance: {c.func(*c.args) == c}")
+diff --git a/sympy/codegen/ast.py b/sympy/codegen/ast.py
+index a02714b174..2e3a6f86c8 100644
+--- a/sympy/codegen/ast.py
++++ b/sympy/codegen/ast.py
+@@ -904,6 +904,13 @@ def _construct_text(cls, text):
+             raise TypeError("Argument text is not a string type.")
+         return text
+ 
++    @property
++    def args(self):
++        """Returns a tuple containing the text argument for String instances."""
++        if isinstance(self, String):
++            return (self.text,)
++        return super().args
++
+     def _sympystr(self, printer, *args, **kwargs):
+         return self.text
+ 
+@@ -1007,6 +1014,13 @@ class Type(Token):
+ 
+     _construct_name = String
+ 
++    @property
++    def args(self):
++        """Returns a tuple containing the text argument for String instances."""
++        if isinstance(self, String):
++            return (self.text,)
++        return super().args
++
+     def _sympystr(self, printer, *args, **kwargs):
+         return str(self.name)
+ 
+@@ -1369,6 +1383,13 @@ class Attribute(Token):
+     _construct_name = String
+     _construct_parameters = staticmethod(_mk_Tuple)
+ 
++    @property
++    def args(self):
++        """Returns a tuple containing the text argument for String instances."""
++        if isinstance(self, String):
++            return (self.text,)
++        return super().args
++
+     def _sympystr(self, printer, *args, **kwargs):
+         result = str(self.name)
+         if self.parameters:
+diff --git a/test_all_string_types.py b/test_all_string_types.py
+new file mode 100644
+index 0000000000..d5b14e1828
+--- /dev/null
++++ b/test_all_string_types.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String, QuotedString, Comment
++
++# Test String
++print("=== Testing String ===")
++s = String('hello')
++print(f"String instance: {s}")
++print(f"s.args: {s.args}")
++print(f"s.func(*s.args) == s: {s.func(*s.args) == s}")
++
++# Test QuotedString
++print("\n=== Testing QuotedString ===")
++qs = QuotedString('quoted')
++print(f"QuotedString instance: {qs}")
++print(f"qs.args: {qs.args}")
++print(f"qs.func(*qs.args) == qs: {qs.func(*qs.args) == qs}")
++
++# Test Comment
++print("\n=== Testing Comment ===")
++c = Comment('comment')
++print(f"Comment instance: {c}")
++print(f"c.args: {c.args}")
++print(f"c.func(*c.args) == c: {c.func(*c.args) == c}")
++
++# Test inheritance
++print(f"\n=== Inheritance check ===")
++print(f"QuotedString.__bases__: {QuotedString.__bases__}")
++print(f"Comment.__bases__: {Comment.__bases__}")
+diff --git a/test_basic_with_string.py b/test_basic_with_string.py
+new file mode 100644
+index 0000000000..764881365c
+--- /dev/null
++++ b/test_basic_with_string.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++
++from sympy.core.basic import Basic
++
++# Test what happens when Basic gets a string
++try:
++    b = Basic('hello')
++    print(f"Basic('hello'): {b}")
++    print(f"Basic('hello').args: {b.args}")
++except Exception as e:
++    print(f"Error with Basic('hello'): {e}")
++
++try:
++    b2 = Basic(*['hello'])
++    print(f"Basic(*['hello']): {b2}")
++    print(f"Basic(*['hello']).args: {b2.args}")
++except Exception as e:
++    print(f"Error with Basic(*['hello']): {e}")
+diff --git a/test_comprehensive_string_fix.py b/test_comprehensive_string_fix.py
+new file mode 100644
+index 0000000000..b3b7444571
+--- /dev/null
++++ b/test_comprehensive_string_fix.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String, QuotedString, Comment
++
++def test_string_invariance():
++    """Test that expr.func(*expr.args) == expr holds for all String types"""
++    
++    # Test String
++    print("=== Testing String invariance ===")
++    s = String('hello')
++    assert s.func(*s.args) == s, f"String invariance failed: {s.func(*s.args)} != {s}"
++    assert s.func(**s.kwargs()) == s, f"String kwargs invariance failed: {s.func(**s.kwargs())} != {s}"
++    print("✓ String invariance tests passed")
++    
++    # Test QuotedString
++    print("\n=== Testing QuotedString invariance ===")
++    qs = QuotedString('quoted text')
++    assert qs.func(*qs.args) == qs, f"QuotedString invariance failed: {qs.func(*qs.args)} != {qs}"
++    assert qs.func(**qs.kwargs()) == qs, f"QuotedString kwargs invariance failed: {qs.func(**qs.kwargs())} != {qs}"
++    print("✓ QuotedString invariance tests passed")
++    
++    # Test Comment
++    print("\n=== Testing Comment invariance ===")
++    c = Comment('this is a comment')
++    assert c.func(*c.args) == c, f"Comment invariance failed: {c.func(*c.args)} != {c}"
++    assert c.func(**c.kwargs()) == c, f"Comment kwargs invariance failed: {c.func(**c.kwargs())} != {c}"
++    print("✓ Comment invariance tests passed")
++
++def test_string_functionality():
++    """Test that String functionality still works as expected"""
++    
++    print("\n=== Testing String functionality ===")
++    
++    # Test string representation
++    s = String('test')
++    assert str(s) == 'test'
++    assert s.text == 'test'
++    assert repr(s) == "String('test')"
++    print("✓ String representation tests passed")
++    
++    # Test QuotedString functionality
++    qs = QuotedString('quoted')
++    assert str(qs) == 'quoted'
++    assert qs.text == 'quoted'
++    print("✓ QuotedString representation tests passed")
++    
++    # Test Comment functionality
++    c = Comment('comment text')
++    assert str(c) == 'comment text'
++    assert c.text == 'comment text'
++    print("✓ Comment representation tests passed")
++
++def test_string_equality():
++    """Test that string equality still works correctly"""
++    
++    print("\n=== Testing String equality ===")
++    
++    s1 = String('same')
++    s2 = String('same')
++    s3 = String('different')
++    
++    assert s1 == s2, "Equal strings should be equal"
++    assert s1 != s3, "Different strings should not be equal"
++    
++    # Test with different types
++    qs = QuotedString('same')
++    assert s1 != qs, "String and QuotedString should not be equal"
++    
++    print("✓ String equality tests passed")
++
++def test_string_construction():
++    """Test various ways of constructing strings"""
++    
++    print("\n=== Testing String construction ===")
++    
++    # Direct construction
++    s1 = String('direct')
++    assert s1.text == 'direct'
++    
++    # Construction from args
++    s2 = String('direct')
++    s3 = String(*s2.args)
++    assert s3.text == 'direct'
++    assert s2 == s3
++    
++    # Construction from kwargs
++    s4 = String(**s2.kwargs())
++    assert s4.text == 'direct'
++    assert s2 == s4
++    
++    print("✓ String construction tests passed")
++
++if __name__ == "__main__":
++    test_string_invariance()
++    test_string_functionality()
++    test_string_equality()
++    test_string_construction()
++    print("\n🎉 All tests passed! The fix is working correctly.")
+diff --git a/test_current_behavior.py b/test_current_behavior.py
+new file mode 100644
+index 0000000000..d0278fb5fb
+--- /dev/null
++++ b/test_current_behavior.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String
++
++# Test the current behavior after reverting
++s = String('hello')
++print(f"String instance: {s}")
++print(f"s.args: {s.args}")
++print(f"s.kwargs(): {s.kwargs()}")
++print(f"s.text: {s.text}")
++
++# Test the invariance that should work
++try:
++    result1 = s.func(*s.args)
++    print(f"s.func(*s.args): {result1}")
++    print(f"s.func(*s.args) == s: {result1 == s}")
++except Exception as e:
++    print(f"Error with s.func(*s.args): {e}")
++
++# Test the invariance that currently works
++try:
++    result2 = s.func(**s.kwargs())
++    print(f"s.func(**s.kwargs()): {result2}")
++    print(f"s.func(**s.kwargs()) == s: {result2 == s}")
++except Exception as e:
++    print(f"Error with s.func(**s.kwargs()): {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..987d63fceb
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String, QuotedString, Comment
++
++def test_edge_cases():
++    """Test edge cases for String classes"""
++    
++    print("=== Testing edge cases ===")
++    
++    # Test empty string
++    empty = String('')
++    assert empty.func(*empty.args) == empty
++    assert empty.text == ''
++    print("✓ Empty string test passed")
++    
++    # Test string with special characters
++    special = String('hello\nworld\t!')
++    assert special.func(*special.args) == special
++    assert special.text == 'hello\nworld\t!'
++    print("✓ Special characters test passed")
++    
++    # Test unicode
++    unicode_str = String('héllo wörld 🌍')
++    assert unicode_str.func(*unicode_str.args) == unicode_str
++    assert unicode_str.text == 'héllo wörld 🌍'
++    print("✓ Unicode test passed")
++    
++    # Test very long string
++    long_str = String('a' * 1000)
++    assert long_str.func(*long_str.args) == long_str
++    assert len(long_str.text) == 1000
++    print("✓ Long string test passed")
++
++def test_inheritance_behavior():
++    """Test that inheritance still works correctly"""
++    
++    print("\n=== Testing inheritance behavior ===")
++    
++    # Test that subclasses inherit the fix
++    qs = QuotedString('test')
++    c = Comment('test')
++    
++    assert qs.func(*qs.args) == qs
++    assert c.func(*c.args) == c
++    
++    # Test that they are still different types
++    assert type(qs) != type(c)
++    assert type(qs) == QuotedString
++    assert type(c) == Comment
++    
++    print("✓ Inheritance behavior test passed")
++
++def test_comparison_with_original_behavior():
++    """Test that kwargs behavior still works as before"""
++    
++    print("\n=== Testing kwargs behavior ===")
++    
++    s = String('test')
++    
++    # Both methods should work now
++    result1 = s.func(*s.args)
++    result2 = s.func(**s.kwargs())
++    
++    assert result1 == result2
++    assert result1 == s
++    assert result2 == s
++    
++    print("✓ Kwargs behavior test passed")
++
++if __name__ == "__main__":
++    test_edge_cases()
++    test_inheritance_behavior()
++    test_comparison_with_original_behavior()
++    print("\n🎉 All edge case tests passed!")
+diff --git a/test_str_behavior.py b/test_str_behavior.py
+new file mode 100644
+index 0000000000..14f5b7dec0
+--- /dev/null
++++ b/test_str_behavior.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python3
++
++from sympy.core.symbol import Str
++
++# Test how Str behaves
++s = Str('hello')
++print(f"Str instance: {s}")
++print(f"s.args: {s.args}")
++print(f"s.name: {s.name}")
++print(f"s.func(*s.args): {s.func(*s.args)}")
++print(f"s.func(*s.args) == s: {s.func(*s.args) == s}")
++
++# Test pattern matching
++try:
++    from sympy import Symbol
++    x = Symbol('x')
++    result = x.replace(Str('x'), Str('y'))
++    print(f"Pattern matching works: {result}")
++except Exception as e:
++    print(f"Pattern matching error: {e}")
+diff --git a/test_string_detailed.py b/test_string_detailed.py
+new file mode 100644
+index 0000000000..dfc851a755
+--- /dev/null
++++ b/test_string_detailed.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String
++
++# Test the current behavior
++s = String('hello')
++print(f"String instance: {s}")
++print(f"s.args: {s.args}")
++print(f"s.kwargs(): {s.kwargs()}")
++print(f"s.text: {s.text}")
++
++# Test the invariance that should work
++try:
++    result1 = s.func(*s.args)
++    print(f"s.func(*s.args): {result1}")
++    print(f"s.func(*s.args) == s: {result1 == s}")
++except Exception as e:
++    print(f"Error with s.func(*s.args): {e}")
++
++# Test the invariance that currently works
++try:
++    result2 = s.func(**s.kwargs())
++    print(f"s.func(**s.kwargs()): {result2}")
++    print(f"s.func(**s.kwargs()) == s: {result2 == s}")
++except Exception as e:
++    print(f"Error with s.func(**s.kwargs()): {e}")
++
++# Let's also check what happens if we include text in args
++print(f"\nTrying to create String with text in args:")
++try:
++    s_with_args = String(s.args)
++    print(f"String(s.args): {s_with_args}")
++    print(f"String(s.args) == s: {s_with_args == s}")
++except Exception as e:
++    print(f"Error with String(s.args): {e}")
+diff --git a/test_string_invariance.py b/test_string_invariance.py
+new file mode 100644
+index 0000000000..93999a2b23
+--- /dev/null
++++ b/test_string_invariance.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String
++
++# Test the current behavior
++s = String('hello')
++print(f"String instance: {s}")
++print(f"s.args: {s.args}")
++print(f"s.kwargs(): {s.kwargs()}")
++
++# Test the invariance that should work
++try:
++    result1 = s.func(*s.args)
++    print(f"s.func(*s.args): {result1}")
++    print(f"s.func(*s.args) == s: {result1 == s}")
++except Exception as e:
++    print(f"Error with s.func(*s.args): {e}")
++
++# Test the invariance that currently works
++try:
++    result2 = s.func(**s.kwargs())
++    print(f"s.func(**s.kwargs()): {result2}")
++    print(f"s.func(**s.kwargs()) == s: {result2 == s}")
++except Exception as e:
++    print(f"Error with s.func(**s.kwargs()): {e}")
++
++# Let's also check what the parent classes look like
++print(f"\nString MRO: {String.__mro__}")
++print(f"String.__bases__: {String.__bases__}")
+diff --git a/test_string_vs_str.py b/test_string_vs_str.py
+new file mode 100644
+index 0000000000..5af13ec075
+--- /dev/null
++++ b/test_string_vs_str.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String
++from sympy.core.symbol import Str
++from sympy import Symbol
++
++# Test String behavior
++print("=== Testing String ===")
++s = String('hello')
++print(f"String instance: {s}")
++print(f"String args: {s.args}")
++print(f"String kwargs: {s.kwargs()}")
++
++# Test Str behavior
++print("\n=== Testing Str ===")
++str_obj = Str('hello')
++print(f"Str instance: {str_obj}")
++print(f"Str args: {str_obj.args}")
++print(f"Str name: {str_obj.name}")
++
++# Test Symbol behavior
++print("\n=== Testing Symbol ===")
++x = Symbol('x')
++print(f"Symbol instance: {x}")
++print(f"Symbol args: {x.args}")
++
++# Test pattern matching with Symbol
++print("\n=== Testing pattern matching ===")
++try:
++    result = x.replace(x, Symbol('y'))
++    print(f"Symbol replacement works: {result}")
++except Exception as e:
++    print(f"Symbol replacement error: {e}")
++
++# Test pattern matching with Str
++print("\n=== Testing Str pattern matching ===")
++try:
++    result = str_obj.replace(str_obj, Str('world'))
++    print(f"Str replacement works: {result}")
++except Exception as e:
++    print(f"Str replacement error: {e}")
+diff --git a/test_symbol_invariance.py b/test_symbol_invariance.py
+new file mode 100644
+index 0000000000..3c208b4207
+--- /dev/null
++++ b/test_symbol_invariance.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++from sympy import Symbol
++
++# Test Symbol behavior for comparison
++x = Symbol('x')
++print(f"Symbol instance: {x}")
++print(f"x.args: {x.args}")
++print(f"x.kwargs(): {x.kwargs()}")
++
++# Test the invariance that should work
++try:
++    result1 = x.func(*x.args)
++    print(f"x.func(*x.args): {result1}")
++    print(f"x.func(*x.args) == x: {result1 == x}")
++except Exception as e:
++    print(f"Error with x.func(*x.args): {e}")
++
++# Test the invariance that currently works
++try:
++    result2 = x.func(**x.kwargs())
++    print(f"x.func(**x.kwargs()): {result2}")
++    print(f"x.func(**x.kwargs()) == x: {result2 == x}")
++except Exception as e:
++    print(f"Error with x.func(**x.kwargs()): {e}")
++
++# Let's also check what the parent classes look like
++print(f"\nSymbol MRO: {Symbol.__mro__}")
++print(f"Symbol.__bases__: {Symbol.__bases__}")
+diff --git a/understand_hierarchy.py b/understand_hierarchy.py
+new file mode 100644
+index 0000000000..d9db950819
+--- /dev/null
++++ b/understand_hierarchy.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++
++from sympy.codegen.ast import String, Attribute, Type, Token
++
++# Check the hierarchy
++print("String.__mro__:", String.__mro__)
++print("Attribute.__mro__:", Attribute.__mro__)
++print("Type.__mro__:", Type.__mro__)
++
++# Check if they have text attribute
++print("\nHas text attribute?")
++print("String has text:", hasattr(String('test'), 'text'))
++print("Attribute has text:", hasattr(Attribute('test'), 'text'))
++print("Type has text:", hasattr(Type('test'), 'text'))
++
++# Check what makes String unique
++print("\nString unique attributes:", String.__slots__)
++print("Attribute unique attributes:", Attribute.__slots__)
++print("Type unique attributes:", Type.__slots__)
++print("Token unique attributes:", Token.__slots__)
++
++# Check if we can distinguish String from other Token subclasses
++print("\nString class checks:")
++print("isinstance(String('test'), String):", isinstance(String('test'), String))
++print("isinstance(String('test'), Token):", isinstance(String('test'), Token))
++print("isinstance(Attribute('test'), String):", isinstance(Attribute('test'), String))
++print("isinstance(Type('test'), String):", isinstance(Type('test'), String))

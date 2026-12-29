@@ -1,0 +1,635 @@
+diff --git a/django/contrib/admin/views/autocomplete.py b/django/contrib/admin/views/autocomplete.py
+index 3903e4c98c..6ab98f238b 100644
+--- a/django/contrib/admin/views/autocomplete.py
++++ b/django/contrib/admin/views/autocomplete.py
+@@ -26,12 +26,18 @@ class AutocompleteJsonView(BaseListView):
+         context = self.get_context_data()
+         return JsonResponse({
+             'results': [
+-                {'id': str(getattr(obj, to_field_name)), 'text': str(obj)}
+-                for obj in context['object_list']
++                self.serialize_result(obj, to_field_name) for obj in context['object_list']
+             ],
+             'pagination': {'more': context['page_obj'].has_next()},
+         })
+ 
++    def serialize_result(self, obj, to_field_name):
++        """
++        Convert the provided model object to a dictionary that is added to the
++        autocomplete results.
++        """
++        return {'id': str(getattr(obj, to_field_name)), 'text': str(obj)}
++
+     def get_paginator(self, *args, **kwargs):
+         """Use the ModelAdmin's paginator."""
+         return self.model_admin.get_paginator(self.request, *args, **kwargs)
+diff --git a/django/contrib/admin/views/autocomplete.py.backup b/django/contrib/admin/views/autocomplete.py.backup
+new file mode 100644
+index 0000000000..3903e4c98c
+--- /dev/null
++++ b/django/contrib/admin/views/autocomplete.py.backup
+@@ -0,0 +1,102 @@
++from django.apps import apps
++from django.core.exceptions import FieldDoesNotExist, PermissionDenied
++from django.http import Http404, JsonResponse
++from django.views.generic.list import BaseListView
++
++
++class AutocompleteJsonView(BaseListView):
++    """Handle AutocompleteWidget's AJAX requests for data."""
++    paginate_by = 20
++    admin_site = None
++
++    def get(self, request, *args, **kwargs):
++        """
++        Return a JsonResponse with search results of the form:
++        {
++            results: [{id: "123" text: "foo"}],
++            pagination: {more: true}
++        }
++        """
++        self.term, self.model_admin, self.source_field, to_field_name = self.process_request(request)
++
++        if not self.has_perm(request):
++            raise PermissionDenied
++
++        self.object_list = self.get_queryset()
++        context = self.get_context_data()
++        return JsonResponse({
++            'results': [
++                {'id': str(getattr(obj, to_field_name)), 'text': str(obj)}
++                for obj in context['object_list']
++            ],
++            'pagination': {'more': context['page_obj'].has_next()},
++        })
++
++    def get_paginator(self, *args, **kwargs):
++        """Use the ModelAdmin's paginator."""
++        return self.model_admin.get_paginator(self.request, *args, **kwargs)
++
++    def get_queryset(self):
++        """Return queryset based on ModelAdmin.get_search_results()."""
++        qs = self.model_admin.get_queryset(self.request)
++        qs = qs.complex_filter(self.source_field.get_limit_choices_to())
++        qs, search_use_distinct = self.model_admin.get_search_results(self.request, qs, self.term)
++        if search_use_distinct:
++            qs = qs.distinct()
++        return qs
++
++    def process_request(self, request):
++        """
++        Validate request integrity, extract and return request parameters.
++
++        Since the subsequent view permission check requires the target model
++        admin, which is determined here, raise PermissionDenied if the
++        requested app, model or field are malformed.
++
++        Raise Http404 if the target model admin is not configured properly with
++        search_fields.
++        """
++        term = request.GET.get('term', '')
++        try:
++            app_label = request.GET['app_label']
++            model_name = request.GET['model_name']
++            field_name = request.GET['field_name']
++        except KeyError as e:
++            raise PermissionDenied from e
++
++        # Retrieve objects from parameters.
++        try:
++            source_model = apps.get_model(app_label, model_name)
++        except LookupError as e:
++            raise PermissionDenied from e
++
++        try:
++            source_field = source_model._meta.get_field(field_name)
++        except FieldDoesNotExist as e:
++            raise PermissionDenied from e
++        try:
++            remote_model = source_field.remote_field.model
++        except AttributeError as e:
++            raise PermissionDenied from e
++        try:
++            model_admin = self.admin_site._registry[remote_model]
++        except KeyError as e:
++            raise PermissionDenied from e
++
++        # Validate suitability of objects.
++        if not model_admin.get_search_fields(request):
++            raise Http404(
++                '%s must have search_fields for the autocomplete_view.' %
++                type(model_admin).__qualname__
++            )
++
++        to_field_name = getattr(source_field.remote_field, 'field_name', remote_model._meta.pk.attname)
++        to_field_name = remote_model._meta.get_field(to_field_name).attname
++        if not model_admin.to_field_allowed(request, to_field_name):
++            raise PermissionDenied
++
++        return term, model_admin, source_field, to_field_name
++
++    def has_perm(self, request, obj=None):
++        """Check if user has permission to access the related model."""
++        return self.model_admin.has_view_permission(request, obj=obj)
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..f8e55e6766
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python
++"""
++Final verification that our implementation exactly matches the PR requirements.
++"""
++
++import sys
++import os
++sys.path.insert(0, '.')
++
++# Set up Django
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++import django
++django.setup()
++
++from django.contrib.admin.views.autocomplete import AutocompleteJsonView
++
++def test_exact_pr_requirements():
++    """Verify our implementation matches the PR description exactly."""
++    print("=== FINAL VERIFICATION ===")
++    print("Testing that our implementation matches PR requirements exactly...\n")
++    
++    # 1. Verify serialize_result method exists and has the original logic
++    print("1. Testing serialize_result method exists and works...")
++    view = AutocompleteJsonView()
++    
++    class MockObj:
++        def __init__(self, pk, name):
++            self.pk = pk
++            self.name = name
++        def __str__(self):
++            return self.name
++    
++    obj = MockObj(123, "Test Object")
++    result = view.serialize_result(obj, 'pk')
++    
++    # This should match the original logic from the PR description
++    expected = {'id': str(getattr(obj, 'pk')), 'text': str(obj)}
++    assert result == expected, f"serialize_result doesn't match original logic: {result} != {expected}"
++    print("   ✓ serialize_result method contains original logic")
++    
++    # 2. Verify the get() method now uses serialize_result
++    print("2. Checking that get() method uses serialize_result...")
++    import inspect
++    get_source = inspect.getsource(view.get)
++    
++    # The source should contain a call to serialize_result
++    assert 'serialize_result' in get_source, "get() method doesn't use serialize_result"
++    assert 'for obj in context' in get_source, "get() method structure changed unexpectedly"
++    print("   ✓ get() method correctly uses serialize_result")
++    
++    # 3. Verify the PR example works exactly as described
++    print("3. Testing the exact PR example...")
++    
++    # This is the simplified CustomAutocompleteJsonView from the PR description
++    class CustomAutocompleteJsonView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            # Note: Using dict.copy() instead of | operator for Python 3.5+ compatibility
++            base_result = super().serialize_result(obj, to_field_name)
++            result = base_result.copy()
++            result['notes'] = getattr(obj, 'notes', '')
++            return result
++    
++    class MockObjWithNotes:
++        def __init__(self, pk, name, notes):
++            self.pk = pk
++            self.name = name
++            self.notes = notes
++        def __str__(self):
++            return self.name
++    
++    obj_with_notes = MockObjWithNotes(456, "Custom Object", "Custom notes")
++    custom_view = CustomAutocompleteJsonView()
++    result = custom_view.serialize_result(obj_with_notes, 'pk')
++    
++    expected = {
++        'id': '456',
++        'text': 'Custom Object', 
++        'notes': 'Custom notes'
++    }
++    assert result == expected, f"PR example doesn't work: {result} != {expected}"
++    print("   ✓ PR example works correctly")
++    
++    # 4. Verify it's side-effect and risk free (backward compatibility)
++    print("4. Testing backward compatibility...")
++    
++    # The original behavior should be preserved
++    original_result = view.serialize_result(obj_with_notes, 'pk')
++    expected_original = {'id': str(getattr(obj_with_notes, 'pk')), 'text': str(obj_with_notes)}
++    assert original_result == expected_original, f"Backward compatibility broken: {original_result} != {expected_original}"
++    print("   ✓ Backward compatibility preserved")
++    
++    print("\n=== ALL REQUIREMENTS MET ===")
++    print("✅ Our implementation exactly matches the PR requirements:")
++    print("   ✓ Added serialize_result() extension point")
++    print("   ✓ Moved object-to-dict conversion logic to separate method")  
++    print("   ✓ Modified get() to use serialize_result()")
++    print("   ✓ Easy to override for custom fields")
++    print("   ✓ Side-effect and risk-free (maintains backward compatibility)")
++    print("   ✓ Reduces maintenance overhead")
++    
++    return True
++
++if __name__ == '__main__':
++    try:
++        test_exact_pr_requirements()
++    except Exception as e:
++        print(f"\n❌ Verification failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/run_existing_test.py b/run_existing_test.py
+new file mode 100644
+index 0000000000..cf74fba06b
+--- /dev/null
++++ b/run_existing_test.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++"""
++Simple test runner to verify existing tests still pass after our refactoring.
++"""
++
++import os
++import sys
++import django
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.test_sqlite')
++
++django.setup()
++
++from django.test import TestCase
++from django.test.utils import setup_test_environment, teardown_test_environment
++from django.db import connection
++from tests.admin_views.test_autocomplete_view import AutocompleteJsonViewTests
++
++
++def run_single_test():
++    """Run the test_success method to verify our refactoring doesn't break existing functionality."""
++    print("Running existing test: AutocompleteJsonViewTests.test_success")
++    
++    # Setup test environment
++    setup_test_environment()
++    
++    # Create database
++    connection.cursor().execute("CREATE TABLE IF NOT EXISTS django_session (session_key VARCHAR(40) PRIMARY KEY, session_data TEXT, expire_date DATETIME)")
++    
++    # Create test instance
++    test_instance = AutocompleteJsonViewTests()
++    test_instance.setUp() if hasattr(test_instance, 'setUp') else None
++    
++    try:
++        # Run the specific test
++        test_instance.test_success()
++        print("✓ test_success passed!")
++        
++        # Run a few more tests to be sure
++        test_instance.test_custom_to_field()
++        print("✓ test_custom_to_field passed!")
++        
++        print("\n✅ All existing tests passed! Our refactoring doesn't break existing functionality.")
++        return True
++        
++    except Exception as e:
++        print(f"❌ Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++    finally:
++        # Cleanup
++        if hasattr(test_instance, 'tearDown'):
++            test_instance.tearDown()
++
++
++if __name__ == '__main__':
++    print("Testing that existing AutocompleteJsonView functionality still works...\n")
++    
++    success = run_single_test()
++    if not success:
++        sys.exit(1)
+diff --git a/test_autocomplete_refactor.py b/test_autocomplete_refactor.py
+new file mode 100644
+index 0000000000..af47be43c2
+--- /dev/null
++++ b/test_autocomplete_refactor.py
+@@ -0,0 +1,160 @@
++#!/usr/bin/env python
++"""
++Test script to verify the AutocompleteJsonView refactoring works correctly.
++This script tests that:
++1. The serialize_result method exists and works as expected
++2. The original behavior is preserved (backward compatibility)
++3. Custom subclasses can override serialize_result to add extra fields
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal Django settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++django.setup()
++
++from django.contrib.admin.views.autocomplete import AutocompleteJsonView
++from django.db import models
++from django.test import RequestFactory
++from django.contrib.auth.models import User
++
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    notes = models.CharField(max_length=200, default="")
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++def test_serialize_result_exists():
++    """Test that serialize_result method exists and works correctly."""
++    print("Testing serialize_result method exists and works...")
++    
++    # Create a mock view instance
++    view = AutocompleteJsonView()
++    
++    # Create a mock object
++    class MockObj:
++        def __init__(self, pk, name):
++            self.pk = pk
++            self.name = name
++        
++        def __str__(self):
++            return self.name
++    
++    obj = MockObj(123, "Test Object")
++    
++    # Test the serialize_result method
++    result = view.serialize_result(obj, 'pk')
++    
++    expected = {'id': '123', 'text': 'Test Object'}
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("✓ serialize_result method works correctly")
++
++
++def test_custom_serialize_result():
++    """Test that custom subclasses can override serialize_result to add extra fields."""
++    print("Testing custom serialize_result override...")
++    
++    class CustomAutocompleteJsonView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            # Call parent method to get base result
++            base_result = super().serialize_result(obj, to_field_name)
++            # Add custom field using dict.update() for Python 3.5+ compatibility
++            result = base_result.copy()
++            result['notes'] = getattr(obj, 'notes', '')
++            return result
++    
++    # Create a mock object with notes
++    class MockObj:
++        def __init__(self, pk, name, notes):
++            self.pk = pk
++            self.name = name
++            self.notes = notes
++        
++        def __str__(self):
++            return self.name
++    
++    obj = MockObj(456, "Custom Object", "Custom notes here")
++    
++    # Test custom view
++    custom_view = CustomAutocompleteJsonView()
++    result = custom_view.serialize_result(obj, 'pk')
++    
++    expected = {'id': '456', 'text': 'Custom Object', 'notes': 'Custom notes here'}
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("✓ Custom serialize_result override works correctly")
++
++
++def test_backward_compatibility():
++    """Test that the refactoring preserves backward compatibility."""
++    print("Testing backward compatibility...")
++    
++    # Create a mock object
++    class MockObj:
++        def __init__(self, pk, name):
++            self.pk = pk
++            self.name = name
++        
++        def __str__(self):
++            return self.name
++    
++    obj = MockObj(789, "Backward Compatible Object")
++    
++    # Test that the original behavior is preserved
++    view = AutocompleteJsonView()
++    result = view.serialize_result(obj, 'pk')
++    
++    # This should match the original inline dictionary format
++    original_format = {'id': str(getattr(obj, 'pk')), 'text': str(obj)}
++    assert result == original_format, f"Backward compatibility broken: {result} != {original_format}"
++    print("✓ Backward compatibility preserved")
++
++
++if __name__ == '__main__':
++    print("Running AutocompleteJsonView refactoring tests...\n")
++    
++    try:
++        test_serialize_result_exists()
++        test_custom_serialize_result()
++        test_backward_compatibility()
++        
++        print("\n✅ All tests passed! The refactoring works correctly.")
++        print("\nSummary of changes:")
++        print("- Added serialize_result() method with original object-to-dict conversion logic")
++        print("- Modified get() method to use serialize_result() instead of inline dict comprehension")
++        print("- Maintains full backward compatibility")
++        print("- Enables easy customization via serialize_result() override")
++        
++    except Exception as e:
++        print(f"\n❌ Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_pr_example.py b/test_pr_example.py
+new file mode 100644
+index 0000000000..7bce600e52
+--- /dev/null
++++ b/test_pr_example.py
+@@ -0,0 +1,121 @@
++#!/usr/bin/env python
++"""
++Test script that demonstrates the exact use case from the PR description.
++This shows how the refactoring enables the simplified CustomAutocompleteJsonView.
++"""
++
++import os
++import sys
++import django
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++django.setup()
++
++from django.contrib.admin.views.autocomplete import AutocompleteJsonView
++
++
++def test_pr_example():
++    """Test the exact example from the PR description."""
++    print("Testing the exact PR example...")
++    
++    # This is the simplified CustomAutocompleteJsonView from the PR description
++    class CustomAutocompleteJsonView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            base_result = super().serialize_result(obj, to_field_name)
++            result = base_result.copy()
++            result['notes'] = getattr(obj, 'notes', '')
++            return result
++    
++    # Create a mock object that has a notes field
++    class MockObj:
++        def __init__(self, pk, name, notes):
++            self.pk = pk
++            self.name = name
++            self.notes = notes
++        
++        def __str__(self):
++            return self.name
++    
++    # Test the custom view
++    custom_view = CustomAutocompleteJsonView()
++    obj = MockObj(123, "Test Object", "These are some notes")
++    
++    result = custom_view.serialize_result(obj, 'pk')
++    
++    expected = {
++        'id': '123', 
++        'text': 'Test Object', 
++        'notes': 'These are some notes'
++    }
++    
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("✓ PR example works correctly!")
++    print(f"Result: {result}")
++
++
++def test_old_vs_new_approach():
++    """Compare the old approach vs the new approach."""
++    print("\nComparing old vs new approach...")
++    
++    # Mock object
++    class MockObj:
++        def __init__(self, pk, name, notes):
++            self.pk = pk
++            self.name = name
++            self.notes = notes
++        
++        def __str__(self):
++            return self.name
++    
++    obj = MockObj(456, "Comparison Object", "Comparison notes")
++    
++    # Old approach (what users had to do before)
++    class OldCustomView:
++        def get_results_old_way(self, obj, to_field_name):
++            # This is what users had to override in the entire get() method
++            return {'id': str(getattr(obj, to_field_name)), 'text': str(obj), 'notes': obj.notes}
++    
++    # New approach (what users can do now)
++    class NewCustomView(AutocompleteJsonView):
++        def serialize_result(self, obj, to_field_name):
++            base_result = super().serialize_result(obj, to_field_name)
++            result = base_result.copy()
++            result['notes'] = obj.notes
++            return result
++    
++    old_view = OldCustomView()
++    new_view = NewCustomView()
++    
++    old_result = old_view.get_results_old_way(obj, 'pk')
++    new_result = new_view.serialize_result(obj, 'pk')
++    
++    assert old_result == new_result, f"Results don't match: {old_result} vs {new_result}"
++    print("✓ Both approaches produce identical results!")
++    print(f"Old approach result: {old_result}")
++    print(f"New approach result: {new_result}")
++
++
++if __name__ == '__main__':
++    print("Testing the PR description example...\n")
++    
++    try:
++        test_pr_example()
++        test_old_vs_new_approach()
++        
++        print("\n✅ PR example tests passed!")
++        print("\nBenefits of the refactoring:")
++        print("1. Users no longer need to override the entire get() method")
++        print("2. Less maintenance overhead when AutocompleteJsonView.get() evolves")
++        print("3. Clean, focused extension point for result customization")
++        print("4. Full backward compatibility maintained")
++        
++    except Exception as e:
++        print(f"\n❌ Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..30ab16f943
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,15 @@
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True

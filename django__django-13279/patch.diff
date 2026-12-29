@@ -1,0 +1,1423 @@
+diff --git a/django/contrib/sessions/backends/base.py b/django/contrib/sessions/backends/base.py
+index b5453160a5..932f4c953b 100644
+--- a/django/contrib/sessions/backends/base.py
++++ b/django/contrib/sessions/backends/base.py
+@@ -108,6 +108,11 @@ class SessionBase:
+ 
+     def encode(self, session_dict):
+         "Return the given session dictionary serialized and encoded as a string."
++        if settings.DEFAULT_HASHING_ALGORITHM == 'sha1':
++            # Use legacy format for backward compatibility during Django 3.1 transition
++            serialized = self.serializer().dumps(session_dict)
++            hash = self._hash(serialized)
++            return base64.b64encode(hash.encode() + b":" + serialized).decode('ascii')
+         return signing.dumps(
+             session_dict, salt=self.key_salt, serializer=self.serializer,
+             compress=True,
+diff --git a/django/contrib/sessions/backends/base.py.backup b/django/contrib/sessions/backends/base.py.backup
+new file mode 100644
+index 0000000000..3ef24806a3
+--- /dev/null
++++ b/django/contrib/sessions/backends/base.py.backup
+@@ -0,0 +1,479 @@
++import base64
++import logging
++import string
++import warnings
++from datetime import datetime, timedelta
++
++from django.conf import settings
++from django.contrib.sessions.exceptions import SuspiciousSession
++from django.core import signing
++from django.core.exceptions import SuspiciousOperation
++from django.utils import timezone
++from django.utils.crypto import (
++    constant_time_compare, get_random_string, salted_hmac,
++)
++from django.utils.deprecation import RemovedInDjango40Warning
++from django.utils.module_loading import import_string
++from django.utils.translation import LANGUAGE_SESSION_KEY
++
++# session_key should not be case sensitive because some backends can store it
++# on case insensitive file systems.
++VALID_KEY_CHARS = string.ascii_lowercase + string.digits
++
++
++class CreateError(Exception):
++    """
++    Used internally as a consistent exception type to catch from save (see the
++    docstring for SessionBase.save() for details).
++    """
++    pass
++
++
++class UpdateError(Exception):
++    """
++    Occurs if Django tries to update a session that was deleted.
++    """
++    pass
++
++
++class SessionBase:
++    """
++    Base class for all Session classes.
++    """
++    TEST_COOKIE_NAME = 'testcookie'
++    TEST_COOKIE_VALUE = 'worked'
++
++    __not_given = object()
++
++    def __init__(self, session_key=None):
++        self._session_key = session_key
++        self.accessed = False
++        self.modified = False
++        self.serializer = import_string(settings.SESSION_SERIALIZER)
++
++    def __contains__(self, key):
++        return key in self._session
++
++    def __getitem__(self, key):
++        if key == LANGUAGE_SESSION_KEY:
++            warnings.warn(
++                'The user language will no longer be stored in '
++                'request.session in Django 4.0. Read it from '
++                'request.COOKIES[settings.LANGUAGE_COOKIE_NAME] instead.',
++                RemovedInDjango40Warning, stacklevel=2,
++            )
++        return self._session[key]
++
++    def __setitem__(self, key, value):
++        self._session[key] = value
++        self.modified = True
++
++    def __delitem__(self, key):
++        del self._session[key]
++        self.modified = True
++
++    @property
++    def key_salt(self):
++        return 'django.contrib.sessions.' + self.__class__.__qualname__
++
++    def get(self, key, default=None):
++        return self._session.get(key, default)
++
++    def pop(self, key, default=__not_given):
++        self.modified = self.modified or key in self._session
++        args = () if default is self.__not_given else (default,)
++        return self._session.pop(key, *args)
++
++    def setdefault(self, key, value):
++        if key in self._session:
++            return self._session[key]
++        else:
++            self.modified = True
++            self._session[key] = value
++            return value
++
++    def set_test_cookie(self):
++        self[self.TEST_COOKIE_NAME] = self.TEST_COOKIE_VALUE
++
++    def test_cookie_worked(self):
++        return self.get(self.TEST_COOKIE_NAME) == self.TEST_COOKIE_VALUE
++
++    def delete_test_cookie(self):
++        del self[self.TEST_COOKIE_NAME]
++
++    def _hash(self, value):
++        # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
++        key_salt = "django.contrib.sessions" + self.__class__.__name__
++        return salted_hmac(key_salt, value).hexdigest()
++
++    def encode(self, session_dict):
++        "Return the given session dictionary serialized and encoded as a string."
++        if settings.DEFAULT_HASHING_ALGORITHM == 'sha1':
++            # Use legacy format for backward compatibility during Django 3.1 transition
++            return self._legacy_encode(session_dict)
++        return signing.dumps(
++            session_dict, salt=self.key_salt, serializer=self.serializer,
++            compress=True,
++        )
++
++    def _legacy_encode(self, session_dict):
++        # Legacy encoding format (pre-Django 3.1)
++        serialized = self.serializer().dumps(session_dict)
++        hash = self._hash(serialized)
++        return base64.b64encode(hash.encode() + b":" + serialized).decode('ascii')
++
++    def decode(self, session_data):
++        try:
++            return signing.loads(session_data, salt=self.key_salt, serializer=self.serializer)
++        # RemovedInDjango40Warning: when the deprecation ends, handle here
++        # exceptions similar to what _legacy_decode() does now.
++        except Exception:
++            return self._legacy_decode(session_data)
++
++    def _legacy_decode(self, session_data):
++        # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
++        encoded_data = base64.b64decode(session_data.encode('ascii'))
++        try:
++            # could produce ValueError if there is no ':'
++            hash, serialized = encoded_data.split(b':', 1)
++            expected_hash = self._hash(serialized)
++            if not constant_time_compare(hash.decode(), expected_hash):
++                raise SuspiciousSession("Session data corrupted")
++            else:
++                return self.serializer().loads(serialized)
++        except Exception as e:
++            # ValueError, SuspiciousOperation, unpickling exceptions. If any of
++            # these happen, just return an empty dictionary (an empty session).
++            if isinstance(e, SuspiciousOperation):
++                logger = logging.getLogger('django.security.%s' % e.__class__.__name__)
++                logger.warning(str(e))
++            return {}
++
++    def update(self, dict_):
++        self._session.update(dict_)
++        self.modified = True
++
++    def has_key(self, key):
++        return key in self._session
++
++    def keys(self):
++        return self._session.keys()
++
++    def values(self):
++        return self._session.values()
++
++    def items(self):
++        return self._session.items()
++
++    def clear(self):
++        self._session.clear()
++        self.modified = True
++
++    def is_empty(self):
++        return not bool(self._session)
++
++    def set_expiry(self, value):
++        """
++        Set a custom expiration for the session. ``value`` can be an integer,
++        a Python ``datetime`` or ``timedelta`` object or ``None``.
++
++        If ``value`` is an integer, the session will expire after that many
++        seconds of inactivity. If set to ``0`` then the session will expire on
++        browser close.
++
++        If ``value`` is a ``datetime`` or ``timedelta`` object, the session
++        will expire at that specific future time.
++
++        If ``value`` is ``None``, the session uses the global session expiry
++        policy.
++        """
++        if value is None:
++            # Remove any custom expiration for this session.
++            try:
++                del self['_session_expiry']
++            except KeyError:
++                pass
++            return
++        if isinstance(value, timedelta):
++            value = timezone.now() + value
++        self['_session_expiry'] = value
++
++    def get_expiry_age(self, **kwargs):
++        """Get the number of seconds until the session expires."""
++        expiry = kwargs.get('expiry')
++        if expiry is None:
++            expiry = self.get('_session_expiry')
++        if isinstance(expiry, datetime):
++            delta = expiry - timezone.now()
++            return delta.days * 86400 + delta.seconds
++        if expiry is None:
++            return self.get_session_cookie_age()
++        return expiry
++
++    def get_expiry_date(self, **kwargs):
++        """Get session the expiry date (as a datetime object)."""
++        expiry = kwargs.get('expiry')
++        if expiry is None:
++            expiry = self.get('_session_expiry')
++        if isinstance(expiry, datetime):
++            return expiry
++        if expiry is None:
++            return timezone.now() + timedelta(seconds=self.get_session_cookie_age())
++        return timezone.now() + timedelta(seconds=expiry)
++
++    def cycle_key(self):
++        """Create a new session key, while retaining the current session data."""
++        data = self._session
++        key = self.session_key
++        self._get_new_session_key()
++        if key:
++            self.delete(key)
++        self._session_cache = data
++
++    @property
++    def _session(self):
++        if hasattr(self, '_session_cache'):
++            return self._session_cache
++        else:
++            self._session_cache = self.load()
++        return self._session_cache
++
++    @property
++    def session_key(self):
++        """Return the current session key."""
++        return self._session_key
++
++    def _get_new_session_key(self):
++        while True:
++            session_key = get_random_string(32, VALID_KEY_CHARS)
++            if not self.exists(session_key):
++                return session_key
++
++    def _get_or_create_session_key(self):
++        if self.session_key is None:
++            self._session_key = self._get_new_session_key()
++        return self.session_key
++
++    def _hash(self, value):
++        # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
++        key_salt = "django.contrib.sessions" + self.__class__.__name__
++        return salted_hmac(key_salt, value).hexdigest()
++
++    def encode(self, session_dict):
++        "Return the given session dictionary serialized and encoded as a string."
++        if settings.DEFAULT_HASHING_ALGORITHM == 'sha1':
++            # Use legacy format for backward compatibility during Django 3.1 transition
++            return self._legacy_encode(session_dict)
++        return signing.dumps(
++            session_dict, salt=self.key_salt, serializer=self.serializer,
++            compress=True,
++        )
++
++    def _legacy_encode(self, session_dict):
++        # Legacy encoding format (pre-Django 3.1)
++        serialized = self.serializer().dumps(session_dict)
++        hash = self._hash(serialized)
++        return base64.b64encode(hash.encode() + b":" + serialized).decode('ascii')
++
++    def decode(self, session_data):
++        try:
++            return signing.loads(session_data, salt=self.key_salt, serializer=self.serializer)
++        # RemovedInDjango40Warning: when the deprecation ends, handle here
++        # exceptions similar to what _legacy_decode() does now.
++        except Exception:
++            return self._legacy_decode(session_data)
++
++    def _legacy_decode(self, session_data):
++        # RemovedInDjango40Warning: pre-Django 3.1 format will be invalid.
++        encoded_data = base64.b64decode(session_data.encode('ascii'))
++        try:
++            # could produce ValueError if there is no ':'
++            hash, serialized = encoded_data.split(b':', 1)
++            expected_hash = self._hash(serialized)
++            if not constant_time_compare(hash.decode(), expected_hash):
++                raise SuspiciousSession("Session data corrupted")
++            else:
++                return self.serializer().loads(serialized)
++        except Exception as e:
++            # ValueError, SuspiciousOperation, unpickling exceptions. If any of
++            # these happen, just return an empty dictionary (an empty session).
++            if isinstance(e, SuspiciousOperation):
++                logger = logging.getLogger('django.security.%s' % e.__class__.__name__)
++                logger.warning(str(e))
++            return {}
++
++    def update(self, dict_):
++        self._session.update(dict_)
++        self.modified = True
++
++    def has_key(self, key):
++        return key in self._session
++
++    def keys(self):
++        return self._session.keys()
++
++    def values(self):
++        return self._session.values()
++
++    def items(self):
++        return self._session.items()
++
++    def clear(self):
++        self._session.clear()
++        self.modified = True
++
++    def is_empty(self):
++        return not bool(self._session)
++
++    def set_expiry(self, value):
++        """
++        Set a custom expiration for the session. ``value`` can be an integer,
++        a Python ``datetime`` or ``timedelta`` object or ``None``.
++
++        If ``value`` is an integer, the session will expire after that many
++        seconds of inactivity. If set to ``0`` then the session will expire on
++        browser close.
++
++        If ``value`` is a ``datetime`` or ``timedelta`` object, the session
++        will expire at that specific future time.
++
++        If ``value`` is ``None``, the session uses the global session expiry
++        policy.
++        """
++        if value is None:
++            # Remove any custom expiration for this session.
++            try:
++                del self['_session_expiry']
++            except KeyError:
++                pass
++            return
++        if isinstance(value, timedelta):
++            value = timezone.now() + value
++        self['_session_expiry'] = value
++
++    def get_expiry_age(self, **kwargs):
++        """Get the number of seconds until the session expires."""
++        expiry = kwargs.get('expiry')
++        if expiry is None:
++            expiry = self.get('_session_expiry')
++        if isinstance(expiry, datetime):
++            delta = expiry - timezone.now()
++            return delta.days * 86400 + delta.seconds
++        if expiry is None:
++            return self.get_session_cookie_age()
++        return expiry
++
++    def get_expiry_date(self, **kwargs):
++        """Get session the expiry date (as a datetime object)."""
++        expiry = kwargs.get('expiry')
++        if expiry is None:
++            expiry = self.get('_session_expiry')
++        if isinstance(expiry, datetime):
++            return expiry
++        if expiry is None:
++            return timezone.now() + timedelta(seconds=self.get_session_cookie_age())
++        return timezone.now() + timedelta(seconds=expiry)
++
++    def cycle_key(self):
++        """Create a new session key, while retaining the current session data."""
++        data = self._session
++        key = self.session_key
++        self._get_new_session_key()
++        if key:
++            self.delete(key)
++        self._session_cache = data
++
++    @property
++    def _session(self):
++        if hasattr(self, '_session_cache'):
++            return self._session_cache
++        else:
++            self._session_cache = self.load()
++        return self._session_cache
++
++    @property
++    def session_key(self):
++        """Return the current session key."""
++        return self._session_key
++
++    def _get_new_session_key(self):
++        while True:
++            session_key = get_random_string(32, VALID_KEY_CHARS)
++            if not self.exists(session_key):
++                return session_key
++
++    def _get_or_create_session_key(self):
++        if self.session_key is None:
++            self._session_key = self._get_new_session_key()
++        return self.session_key
++
++    def get_session_cookie_age(self):
++        return settings.SESSION_COOKIE_AGE
++
++    def get_expire_at_browser_close(self):
++        """
++        Return ``True`` if the session is set to expire when the browser
++        closes, and ``False`` if there's an expiry date. Use
++        ``get_expiry_date()`` or ``get_expiry_age()`` to find the actual expiry
++        date/age, if there is one.
++        """
++        if self.get('_session_expiry') is None:
++            return settings.SESSION_EXPIRE_AT_BROWSER_CLOSE
++        return self.get('_session_expiry') == 0
++
++    def flush(self):
++        """
++        Remove the current session data from the database and regenerate the
++        key.
++        """
++        self.clear()
++        self.delete()
++        self._session_key = None
++
++    # Methods that child classes must implement.
++
++    def exists(self, session_key):
++        """
++        Return True if the given session_key already exists.
++        """
++        raise NotImplementedError('subclasses of SessionBase must provide an exists() method')
++
++    def create(self):
++        """
++        Create a new session instance. Guaranteed to create a new object with
++        a unique key and will have saved the result once (with empty data)
++        before the method returns.
++        """
++        raise NotImplementedError('subclasses of SessionBase must provide a create() method')
++
++    def save(self, must_create=False):
++        """
++        Save the session data. If 'must_create' is True, create a new session
++        object (or raise CreateError). Otherwise, only update an existing
++        object and don't create one (raise UpdateError if needed).
++        """
++        raise NotImplementedError('subclasses of SessionBase must provide a save() method')
++
++    def delete(self, session_key=None):
++        """
++        Delete the session data under this key. If the key is None, use the
++        current session key value.
++        """
++        raise NotImplementedError('subclasses of SessionBase must provide a delete() method')
++
++    def load(self):
++        """
++        Load the session data and return a dictionary.
++        """
++        raise NotImplementedError('subclasses of SessionBase must provide a load() method')
++
++    @classmethod
++    def clear_expired(cls):
++        """
++        Remove expired sessions from the session store.
++
++        If this operation isn't possible on a given backend, it should raise
++        NotImplementedError. If it isn't necessary, because the backend has
++        a built-in expiration mechanism, it should be a no-op.
++        """
++        raise NotImplementedError('This backend does not support clear_expired().')
+diff --git a/fix_encode.py b/fix_encode.py
+new file mode 100644
+index 0000000000..af0e79cd39
+--- /dev/null
++++ b/fix_encode.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""
++Script to fix the encode method in SessionBase to use legacy format when DEFAULT_HASHING_ALGORITHM='sha1'
++"""
++import re
++
++# Read the file
++with open('/testbed/django/contrib/sessions/backends/base.py', 'r') as f:
++    content = f.read()
++
++# Find the encode method and replace it
++old_encode = '''    def encode(self, session_dict):
++        "Return the given session dictionary serialized and encoded as a string."
++        return signing.dumps(
++            session_dict, salt=self.key_salt, serializer=self.serializer,
++            compress=True,
++        )'''
++
++new_encode = '''    def encode(self, session_dict):
++        "Return the given session dictionary serialized and encoded as a string."
++        if settings.DEFAULT_HASHING_ALGORITHM == 'sha1':
++            # Use legacy format for backward compatibility during Django 3.1 transition
++            serialized = self.serializer().dumps(session_dict)
++            hash = self._hash(serialized)
++            return base64.b64encode(hash.encode() + b":" + serialized).decode('ascii')
++        return signing.dumps(
++            session_dict, salt=self.key_salt, serializer=self.serializer,
++            compress=True,
++        )'''
++
++# Replace the method
++content = content.replace(old_encode, new_encode)
++
++# Write the file back
++with open('/testbed/django/contrib/sessions/backends/base.py', 'w') as f:
++    f.write(content)
++
++print("Fixed the encode method in SessionBase")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0cb7ac1e03
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,225 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the session compatibility fix works correctly.
++"""
++import os
++import sys
++import django
++import base64
++import json
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test_secret_key_for_session_compatibility',
++        DEFAULT_HASHING_ALGORITHM='sha1',  # Start with sha1
++        INSTALLED_APPS=[
++            'django.contrib.sessions',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.sessions.backends.db import SessionStore
++from django.utils.crypto import salted_hmac
++
++def create_legacy_session_data(session_dict):
++    """Create session data using the old format (pre-Django 3.1)"""
++    # Serialize the data
++    import json
++    serialized = json.dumps(session_dict, separators=(',', ':')).encode('latin-1')
++    
++    # Create hash using the old method
++    key_salt = "django.contrib.sessionsSessionStore"
++    hash_value = salted_hmac(key_salt, serialized).hexdigest()
++    
++    # Encode using base64
++    encoded_data = base64.b64encode(hash_value.encode('ascii') + b":" + serialized).decode('ascii')
++    
++    return encoded_data
++
++def test_sha1_legacy_format():
++    """Test that sha1 uses legacy format"""
++    print("=== Test 1: DEFAULT_HASHING_ALGORITHM='sha1' uses legacy format ===")
++    
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha1'
++    session = SessionStore()
++    session_data = {'test_key': 'test_value', 'user_id': 123}
++    
++    encoded = session.encode(session_data)
++    print(f"Encoded with sha1: {encoded}")
++    
++    # Check if it's legacy format (base64 with hash:serialized)
++    try:
++        decoded_bytes = base64.b64decode(encoded.encode('ascii'))
++        if b':' in decoded_bytes:
++            print("SUCCESS: Using legacy format")
++            return True
++        else:
++            print("FAILURE: Not using legacy format")
++            return False
++    except Exception as e:
++        print(f"FAILURE: Error checking format: {e}")
++        return False
++
++def test_sha256_new_format():
++    """Test that sha256 uses new format"""
++    print("\n=== Test 2: DEFAULT_HASHING_ALGORITHM='sha256' uses new format ===")
++    
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha256'
++    session = SessionStore()
++    session_data = {'test_key': 'test_value', 'user_id': 123}
++    
++    encoded = session.encode(session_data)
++    print(f"Encoded with sha256: {encoded}")
++    
++    # Check if it's new format (signing format with 3 parts)
++    parts = encoded.split(':')
++    if len(parts) == 3:
++        print("SUCCESS: Using new signing format")
++        return True
++    else:
++        print("FAILURE: Not using new format")
++        return False
++
++def test_legacy_session_decoding():
++    """Test that legacy sessions can be decoded with both settings"""
++    print("\n=== Test 3: Legacy session decoding with both settings ===")
++    
++    session_data = {'test_key': 'test_value', 'user_id': 123}
++    legacy_encoded = create_legacy_session_data(session_data)
++    print(f"Legacy encoded: {legacy_encoded}")
++    
++    # Test with sha1 setting
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha1'
++    session_sha1 = SessionStore()
++    decoded_sha1 = session_sha1.decode(legacy_encoded)
++    print(f"Decoded with sha1 setting: {decoded_sha1}")
++    
++    # Test with sha256 setting
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha256'
++    session_sha256 = SessionStore()
++    decoded_sha256 = session_sha256.decode(legacy_encoded)
++    print(f"Decoded with sha256 setting: {decoded_sha256}")
++    
++    if decoded_sha1 == session_data and decoded_sha256 == session_data:
++        print("SUCCESS: Legacy sessions decoded correctly with both settings")
++        return True
++    else:
++        print("FAILURE: Legacy session decoding failed")
++        return False
++
++def test_new_session_compatibility():
++    """Test that new sessions work with both settings"""
++    print("\n=== Test 4: New session compatibility with both settings ===")
++    
++    session_data = {'test_key': 'test_value', 'user_id': 123}
++    
++    # Create session with sha1
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha1'
++    session_sha1 = SessionStore()
++    encoded_sha1 = session_sha1.encode(session_data)
++    
++    # Create session with sha256
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha256'
++    session_sha256 = SessionStore()
++    encoded_sha256 = session_sha256.encode(session_data)
++    
++    # Test cross-decoding
++    decoded_sha1_by_sha256 = session_sha256.decode(encoded_sha1)
++    decoded_sha256_by_sha1 = session_sha1.decode(encoded_sha256)
++    
++    print(f"SHA1 encoded: {encoded_sha1}")
++    print(f"SHA256 encoded: {encoded_sha256}")
++    print(f"SHA1 decoded by SHA256: {decoded_sha1_by_sha256}")
++    print(f"SHA256 decoded by SHA1: {decoded_sha256_by_sha1}")
++    
++    if (decoded_sha1_by_sha256 == session_data and 
++        decoded_sha256_by_sha1 == session_data):
++        print("SUCCESS: New sessions work with both settings")
++        return True
++    else:
++        print("FAILURE: New session compatibility failed")
++        return False
++
++def test_database_operations():
++    """Test that database operations work with both settings"""
++    print("\n=== Test 5: Database operations with both settings ===")
++    
++    session_data = {'test_key': 'test_value', 'user_id': 123}
++    
++    # Test with sha1
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha1'
++    session_sha1 = SessionStore()
++    session_sha1.update(session_data)
++    session_sha1.save()
++    key_sha1 = session_sha1.session_key
++    
++    # Test with sha256
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha256'
++    session_sha256 = SessionStore()
++    session_sha256.update(session_data)
++    session_sha256.save()
++    key_sha256 = session_sha256.session_key
++    
++    # Load and verify
++    loaded_sha1 = SessionStore(session_key=key_sha1).load()
++    loaded_sha256 = SessionStore(session_key=key_sha256).load()
++    
++    print(f"SHA1 session key: {key_sha1}")
++    print(f"SHA256 session key: {key_sha256}")
++    print(f"Loaded SHA1: {loaded_sha1}")
++    print(f"Loaded SHA256: {loaded_sha256}")
++    
++    if loaded_sha1 == session_data and loaded_sha256 == session_data:
++        print("SUCCESS: Database operations work with both settings")
++        return True
++    else:
++        print("FAILURE: Database operations failed")
++        return False
++
++def run_all_tests():
++    """Run all tests and return overall success"""
++    print("Running comprehensive session compatibility tests...\n")
++    
++    tests = [
++        test_sha1_legacy_format,
++        test_sha256_new_format,
++        test_legacy_session_decoding,
++        test_new_session_compatibility,
++        test_database_operations,
++    ]
++    
++    results = []
++    for test in tests:
++        try:
++            result = test()
++            results.append(result)
++        except Exception as e:
++            print(f"FAILURE: Test {test.__name__} raised exception: {e}")
++            results.append(False)
++    
++    print(f"\n=== SUMMARY ===")
++    print(f"Tests passed: {sum(results)}/{len(results)}")
++    
++    if all(results):
++        print("ALL TESTS PASSED! The fix is working correctly.")
++        return True
++    else:
++        print("SOME TESTS FAILED! The fix needs more work.")
++        return False
++
++if __name__ == '__main__':
++    success = run_all_tests()
++    sys.exit(0 if success else 1)
+diff --git a/test_encode_fix.py b/test_encode_fix.py
+new file mode 100644
+index 0000000000..1be62df901
+--- /dev/null
++++ b/test_encode_fix.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python
++"""
++Test script to verify the encode fix works correctly.
++"""
++import os
++import sys
++import django
++import base64
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test_secret_key_for_session_compatibility',
++        DEFAULT_HASHING_ALGORITHM='sha1',  # This should trigger legacy encoding
++        INSTALLED_APPS=[
++            'django.contrib.sessions',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.sessions.backends.db import SessionStore
++from django.utils.crypto import salted_hmac
++
++def test_encode_with_sha1():
++    """Test that encode() uses legacy format when DEFAULT_HASHING_ALGORITHM='sha1'"""
++    print("Testing encode() with DEFAULT_HASHING_ALGORITHM='sha1'")
++    
++    # Create a session store
++    session = SessionStore()
++    
++    # Add some data
++    session_data = {'test_key': 'test_value', 'user_id': 123}
++    
++    # Encode using the session's encode method
++    encoded = session.encode(session_data)
++    print(f"Encoded session: {encoded}")
++    
++    # Check if it's using the legacy format (base64 encoded with hash:serialized)
++    try:
++        # Try to decode as base64 to see if it's legacy format
++        decoded_bytes = base64.b64decode(encoded.encode('ascii'))
++        if b':' in decoded_bytes:
++            print("SUCCESS: Using legacy format (base64 with hash:serialized)")
++            return True
++        else:
++            print("FAILURE: Not using legacy format")
++            return False
++    except Exception as e:
++        print(f"FAILURE: Error checking format: {e}")
++        return False
++
++def test_encode_with_sha256():
++    """Test that encode() uses new format when DEFAULT_HASHING_ALGORITHM='sha256'"""
++    print("Testing encode() with DEFAULT_HASHING_ALGORITHM='sha256'")
++    
++    # Temporarily change the setting
++    original_algorithm = settings.DEFAULT_HASHING_ALGORITHM
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha256'
++    
++    try:
++        # Create a session store
++        session = SessionStore()
++        
++        # Add some data
++        session_data = {'test_key': 'test_value', 'user_id': 123}
++        
++        # Encode using the session's encode method
++        encoded = session.encode(session_data)
++        print(f"Encoded session: {encoded}")
++        
++        # Check if it's using the new format (should contain dots for compression)
++        if encoded.startswith('.'):
++            print("SUCCESS: Using new format (compressed)")
++            return True
++        else:
++            print("INFO: Not compressed, but this might still be new format")
++            # The new format uses signing.dumps which may or may not compress
++            # Let's check if it contains the expected structure
++            if '|' not in encoded and ':' in encoded:
++                print("SUCCESS: Using new format (signing format)")
++                return True
++            else:
++                print("FAILURE: Unexpected format")
++                return False
++    finally:
++        settings.DEFAULT_HASHING_ALGORITHM = original_algorithm
++
++if __name__ == '__main__':
++    success1 = test_encode_with_sha1()
++    print()
++    success2 = test_encode_with_sha256()
++    
++    success = success1 and success2
++    print(f"\nOverall success: {success}")
++    sys.exit(0 if success else 1)
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..1caeb20280
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++"""
++Test to verify existing session functionality still works with the fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test_secret_key_for_session_compatibility',
++        DEFAULT_HASHING_ALGORITHM='sha256',  # Default value
++        INSTALLED_APPS=[
++            'django.contrib.sessions',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.sessions.backends.db import SessionStore
++
++def test_existing_functionality():
++    """Test that existing functionality works with DEFAULT_HASHING_ALGORITHM='sha256'"""
++    print("Testing existing functionality with DEFAULT_HASHING_ALGORITHM='sha256'")
++    
++    # Create a session store
++    session = SessionStore()
++    
++    # Add some data
++    session['test_key'] = 'test_value'
++    session['user_id'] = 123
++    
++    # Save the session
++    session.save()
++    session_key = session.session_key
++    print(f"Session key: {session_key}")
++    
++    # Load the session data
++    loaded_data = session.load()
++    print(f"Loaded session data: {loaded_data}")
++    
++    # Create a new session and load the data
++    new_session = SessionStore(session_key=session_key)
++    new_loaded_data = new_session.load()
++    print(f"New loaded session data: {new_loaded_data}")
++    
++    # Verify the data matches
++    if loaded_data == new_loaded_data == {'test_key': 'test_value', 'user_id': 123}:
++        print("SUCCESS: Existing functionality works correctly!")
++        return True
++    else:
++        print("FAILURE: Existing functionality is broken!")
++        return False
++
++if __name__ == '__main__':
++    success = test_existing_functionality()
++    sys.exit(0 if success else 1)
+diff --git a/test_format_analysis.py b/test_format_analysis.py
+new file mode 100644
+index 0000000000..fbceb2668c
+--- /dev/null
++++ b/test_format_analysis.py
+@@ -0,0 +1,112 @@
++#!/usr/bin/env python
++"""
++Test script to analyze the exact format being used.
++"""
++import os
++import sys
++import django
++import base64
++import json
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test_secret_key_for_session_compatibility',
++        DEFAULT_HASHING_ALGORITHM='sha1',  # This should trigger legacy encoding
++        INSTALLED_APPS=[
++            'django.contrib.sessions',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.sessions.backends.db import SessionStore
++from django.contrib.sessions.serializers import JSONSerializer
++from django.utils.crypto import salted_hmac
++
++def analyze_format(encoded, session_data):
++    """Analyze what format is being used"""
++    print(f"Analyzing encoded: {encoded}")
++    
++    # Try to decode as new format (signing format)
++    try:
++        import re
++        parts = encoded.split(':')
++        if len(parts) == 3:
++            # New format: payload:timestamp:signature
++            print("  -> Looks like new signing format (3 parts separated by colons)")
++            
++            # Try to decode the payload part
++            try:
++                payload_part = parts[0]
++                # Check if it's base64 encoded
++                decoded_payload = base64.urlsafe_b64decode(payload_part + '==')
++                decoded_json = json.loads(decoded_payload.decode('latin-1'))
++                print(f"  -> Payload decodes to: {decoded_json}")
++                if decoded_json == session_data:
++                    print("  -> SUCCESS: New format with correct data")
++                    return "new_format"
++            except Exception as e:
++                print(f"  -> Could not decode payload: {e}")
++        
++        # Try to decode as legacy format (base64 with hash:serialized)
++        try:
++            decoded_bytes = base64.b64decode(encoded.encode('ascii'))
++            if b':' in decoded_bytes:
++                hash_part, serialized_part = decoded_bytes.split(b':', 1)
++                print(f"  -> Legacy format detected - hash: {hash_part.decode()}")
++                try:
++                    deserialized = json.loads(serialized_part.decode('latin-1'))
++                    print(f"  -> Serialized data: {deserialized}")
++                    if deserialized == session_data:
++                        print("  -> SUCCESS: Legacy format with correct data")
++                        return "legacy_format"
++                except Exception as e:
++                    print(f"  -> Could not deserialize: {e}")
++        except Exception as e:
++            print(f"  -> Could not decode as base64: {e}")
++            
++    except Exception as e:
++        print(f"  -> Error analyzing format: {e}")
++    
++    return "unknown"
++
++def test_current_implementation():
++    """Test the current implementation"""
++    print("=== Testing current implementation ===")
++    
++    # Test with sha1
++    print("\n1. Testing with DEFAULT_HASHING_ALGORITHM='sha1'")
++    session_data = {'test_key': 'test_value', 'user_id': 123}
++    session = SessionStore()
++    encoded_sha1 = session.encode(session_data)
++    format_sha1 = analyze_format(encoded_sha1, session_data)
++    
++    # Test with sha256
++    print("\n2. Testing with DEFAULT_HASHING_ALGORITHM='sha256'")
++    original_algorithm = settings.DEFAULT_HASHING_ALGORITHM
++    settings.DEFAULT_HASHING_ALGORITHM = 'sha256'
++    session = SessionStore()
++    encoded_sha256 = session.encode(session_data)
++    format_sha256 = analyze_format(encoded_sha256, session_data)
++    settings.DEFAULT_HASHING_ALGORITHM = original_algorithm
++    
++    print(f"\nResults:")
++    print(f"  sha1 format: {format_sha1}")
++    print(f"  sha256 format: {format_sha256}")
++    
++    return format_sha1, format_sha256
++
++if __name__ == '__main__':
++    test_current_implementation()
+diff --git a/test_legacy_session.py b/test_legacy_session.py
+new file mode 100644
+index 0000000000..5307d13eb3
+--- /dev/null
++++ b/test_legacy_session.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the session compatibility issue with legacy format.
++"""
++import os
++import sys
++import django
++import base64
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test_secret_key_for_session_compatibility',
++        DEFAULT_HASHING_ALGORITHM='sha1',  # This should trigger legacy encoding
++        INSTALLED_APPS=[
++            'django.contrib.sessions',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.sessions.backends.db import SessionStore
++from django.utils.crypto import salted_hmac
++
++def create_legacy_session_data():
++    """Create session data using the old format (pre-Django 3.1)"""
++    session_dict = {'test_key': 'test_value', 'user_id': 123}
++    
++    # Serialize the data
++    import json
++    serialized = json.dumps(session_dict, separators=(',', ':')).encode('latin-1')
++    
++    # Create hash using the old method
++    key_salt = "django.contrib.sessionsSessionStore"
++    hash_value = salted_hmac(key_salt, serialized).hexdigest()
++    
++    # Encode using base64
++    encoded_data = base64.b64encode(hash_value.encode('ascii') + b":" + serialized).decode('ascii')
++    
++    return encoded_data
++
++def test_legacy_session_compatibility():
++    """Test decoding legacy session format with DEFAULT_HASHING_ALGORITHM='sha1'"""
++    print("Testing legacy session compatibility with DEFAULT_HASHING_ALGORITHM='sha1'")
++    
++    # Create a session store
++    session = SessionStore()
++    
++    # Create legacy encoded data
++    legacy_encoded = create_legacy_session_data()
++    print(f"Legacy encoded session: {legacy_encoded}")
++    
++    # Test decoding the legacy format
++    try:
++        decoded = session.decode(legacy_encoded)
++        print(f"Successfully decoded legacy session: {decoded}")
++        
++        # Now test if we can encode it back using the current method
++        re_encoded = session.encode(decoded)
++        print(f"Re-encoded session: {re_encoded}")
++        
++        # Test if the new session can decode the re-encoded data
++        re_decoded = session.decode(re_encoded)
++        print(f"Re-decoded session: {re_decoded}")
++        
++        if decoded == re_decoded:
++            print("SUCCESS: Legacy and new formats are compatible!")
++            return True
++        else:
++            print("FAILURE: Legacy and new formats are not compatible!")
++            return False
++            
++    except Exception as e:
++        print(f"FAILURE: Error decoding legacy session: {e}")
++        return False
++
++if __name__ == '__main__':
++    success = test_legacy_session_compatibility()
++    sys.exit(0 if success else 1)
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..acd461e2da
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,154 @@
++#!/usr/bin/env python
++"""
++Test to verify the specific issue mentioned in the PR description is resolved.
++This test simulates the scenario where multiple instances of the same project
++are running during the transition to Django 3.1.
++"""
++import os
++import sys
++import django
++import base64
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test_secret_key_for_session_compatibility',
++        DEFAULT_HASHING_ALGORITHM='sha1',  # This is the key setting mentioned in the PR
++        INSTALLED_APPS=[
++            'django.contrib.sessions',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.sessions.backends.db import SessionStore
++from django.utils.crypto import salted_hmac
++
++def simulate_legacy_session_data():
++    """Simulate session data that was created with the old format (pre-Django 3.1)"""
++    session_dict = {'user_id': 123, 'username': 'testuser', 'permissions': ['read', 'write']}
++    
++    # Serialize the data using the old method
++    import json
++    serialized = json.dumps(session_dict, separators=(',', ':')).encode('latin-1')
++    
++    # Create hash using the old method (this is what was used before Django 3.1)
++    key_salt = "django.contrib.sessionsSessionStore"
++    hash_value = salted_hmac(key_salt, serialized).hexdigest()
++    
++    # Encode using base64 (old format)
++    encoded_data = base64.b64encode(hash_value.encode('ascii') + b":" + serialized).decode('ascii')
++    
++    return encoded_data, session_dict
++
++def test_transition_scenario():
++    """
++    Test the specific scenario mentioned in the PR:
++    'setting DEFAULT_HASHING_ALGORITHM to 'sha1' is not enough to support 
++    running multiple instances of the same project during the transition to Django 3.1'
++    """
++    print("=== Testing Django 3.1 Transition Scenario ===")
++    print("PR Issue: Session data cannot be decoded during the transition to Django 3.1")
++    print("Solution: Use legacy encode() when DEFAULT_HASHING_ALGORITHM == 'sha1'")
++    print()
++    
++    # Step 1: Simulate legacy session data (created with old Django version)
++    legacy_encoded, expected_data = simulate_legacy_session_data()
++    print(f"1. Legacy session data (pre-Django 3.1): {legacy_encoded}")
++    print(f"   Expected decoded data: {expected_data}")
++    
++    # Step 2: Try to decode the legacy session with DEFAULT_HASHING_ALGORITHM='sha1'
++    print("\n2. Testing legacy session decoding with DEFAULT_HASHING_ALGORITHM='sha1'")
++    session = SessionStore()
++    try:
++        decoded_data = session.decode(legacy_encoded)
++        print(f"   Successfully decoded: {decoded_data}")
++        if decoded_data == expected_data:
++            print("   SUCCESS: Legacy session data decoded correctly!")
++        else:
++            print("   FAILURE: Decoded data doesn't match expected data")
++            return False
++    except Exception as e:
++        print(f"   FAILURE: Error decoding legacy session: {e}")
++        return False
++    
++    # Step 3: Create new session data with the same setting (should use legacy format)
++    print("\n3. Testing new session encoding with DEFAULT_HASHING_ALGORITHM='sha1'")
++    new_data = {'new_user_id': 456, 'new_username': 'newuser'}
++    try:
++        new_encoded = session.encode(new_data)
++        print(f"   New session encoded: {new_encoded}")
++        
++        # Verify it's using legacy format
++        decoded_bytes = base64.b64decode(new_encoded.encode('ascii'))
++        if b':' in decoded_bytes:
++            print("   SUCCESS: New session uses legacy format (compatible during transition)")
++        else:
++            print("   FAILURE: New session doesn't use legacy format")
++            return False
++            
++        # Verify it can be decoded back
++        re_decoded = session.decode(new_encoded)
++        if re_decoded == new_data:
++            print("   SUCCESS: New session can be decoded correctly")
++        else:
++            print("   FAILURE: New session decoding failed")
++            return False
++            
++    except Exception as e:
++        print(f"   FAILURE: Error encoding/decoding new session: {e}")
++        return False
++    
++    # Step 4: Test cross-compatibility (legacy encoded, new decoded and vice versa)
++    print("\n4. Testing cross-compatibility during transition period")
++    
++    # Test 1: Legacy encoded, new session decodes
++    session_new = SessionStore()
++    try:
++        cross_decoded = session_new.decode(legacy_encoded)
++        if cross_decoded == expected_data:
++            print("   SUCCESS: Legacy session can be decoded by new session instance")
++        else:
++            print("   FAILURE: Cross-decoding failed")
++            return False
++    except Exception as e:
++        print(f"   FAILURE: Cross-decoding error: {e}")
++        return False
++    
++    # Test 2: New encoded (legacy format), legacy session decodes
++    try:
++        legacy_session = SessionStore()
++        new_legacy_encoded = session.encode(new_data)
++        legacy_decoded = legacy_session.decode(new_legacy_encoded)
++        if legacy_decoded == new_data:
++            print("   SUCCESS: New session (legacy format) can be decoded by legacy session instance")
++        else:
++            print("   FAILURE: New-to-legacy decoding failed")
++            return False
++    except Exception as e:
++        print(f"   FAILURE: New-to-legacy decoding error: {e}")
++        return False
++    
++    print("\n=== TRANSITION SCENARIO TEST RESULTS ===")
++    print("SUCCESS: Legacy sessions can be decoded with DEFAULT_HASHING_ALGORITHM='sha1'")
++    print("SUCCESS: New sessions use legacy format for compatibility during transition")
++    print("SUCCESS: Cross-compatibility works between old and new session instances")
++    print("SUCCESS: Multiple instances can run during Django 3.1 transition")
++    print("\nPR ISSUE RESOLVED! Session data can be decoded during Django 3.1 transition.")
++    
++    return True
++
++if __name__ == '__main__':
++    success = test_transition_scenario()
++    sys.exit(0 if success else 1)
+diff --git a/test_session_compatibility.py b/test_session_compatibility.py
+new file mode 100644
+index 0000000000..0626b9add3
+--- /dev/null
++++ b/test_session_compatibility.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the session compatibility issue during Django 3.1 transition.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        SECRET_KEY='test_secret_key_for_session_compatibility',
++        DEFAULT_HASHING_ALGORITHM='sha1',  # This should trigger legacy encoding
++        INSTALLED_APPS=[
++            'django.contrib.sessions',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.sessions.backends.db import SessionStore
++
++def test_session_compatibility():
++    """Test session encoding/decoding with DEFAULT_HASHING_ALGORITHM='sha1'"""
++    print("Testing session compatibility with DEFAULT_HASHING_ALGORITHM='sha1'")
++    
++    # Create a session store
++    session = SessionStore()
++    
++    # Add some data
++    session['test_key'] = 'test_value'
++    session['user_id'] = 123
++    
++    # Save the session to get a session key
++    session.save()
++    session_key = session.session_key
++    print(f"Session key: {session_key}")
++    
++    # Get the raw session data
++    raw_data = session.load()
++    print(f"Raw session data: {raw_data}")
++    
++    # Test encoding with the session data directly
++    encoded = session.encode(raw_data)
++    print(f"Encoded session: {encoded}")
++    
++    # Test decoding
++    decoded = session.decode(encoded)
++    print(f"Decoded session: {decoded}")
++    
++    # Create a new session store and load the data
++    new_session = SessionStore(session_key=session_key)
++    loaded_data = new_session.load()
++    print(f"Loaded session data: {loaded_data}")
++    
++    # Verify the data matches
++    if loaded_data == raw_data:
++        print("SUCCESS: Session data matches!")
++    else:
++        print("FAILURE: Session data does not match!")
++        print(f"Expected: {raw_data}")
++        print(f"Got: {loaded_data}")
++    
++    return loaded_data == raw_data
++
++if __name__ == '__main__':
++    success = test_session_compatibility()
++    sys.exit(0 if success else 1)

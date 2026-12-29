@@ -1,0 +1,704 @@
+diff --git a/apply_fix.py b/apply_fix.py
+new file mode 100644
+index 0000000000..23a5c3a06a
+--- /dev/null
++++ b/apply_fix.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python
++
++# Read the current file
++with open('/testbed/django/db/backends/base/operations.py', 'r') as f:
++    content = f.read()
++
++# Find the convert_durationfield_value method and replace it
++old_method = '''    def convert_durationfield_value(self, value, expression, connection):
++        if value is not None:
++            return datetime.timedelta(0, 0, value)'''
++
++new_method = '''    def convert_durationfield_value(self, value, expression, connection):
++        """
++        Convert duration field value from database to Python timedelta.
++        
++        Handles both:
++        - Integer microseconds (for regular field values)
++        - String representations (for expression results)
++        """
++        if value is None:
++            return None
++        
++        # If it's already a timedelta, return as-is
++        if isinstance(value, datetime.timedelta):
++            return value
++        
++        # If it's an integer, treat as microseconds (existing behavior)
++        if isinstance(value, int):
++            return datetime.timedelta(0, 0, value)
++        
++        # If it's a string, parse it to get total microseconds
++        if isinstance(value, str):
++            try:
++                # Parse string duration manually
++                # Handle various formats:
++                # - '1 day, 1:00:00' (days and time)
++                # - '1:00:00' (time only)
++                # - '1.500000' (seconds with microseconds)
++                # - '0:00:01.500000' (time with microseconds)
++                
++                parts = value.split(', ')
++                days = 0
++                time_part = value
++                
++                if len(parts) == 2:
++                    # Has days and time
++                    days_part = parts[0]
++                    time_part = parts[1]
++                    
++                    # Extract days
++                    if days_part.endswith(' day'):
++                        days = int(days_part[:-4])
++                    elif days_part.endswith(' days'):
++                        days = int(days_part[:-5])
++                
++                # Check if it's a simple seconds format (e.g., '1.500000')
++                if ':' not in time_part:
++                    # Parse as seconds with optional microseconds
++                    if '.' in time_part:
++                        seconds, microseconds = time_part.split('.')
++                        seconds = float(seconds)
++                        microseconds = int(microseconds.ljust(6, '0')[:6])  # Pad to 6 digits, truncate if needed
++                    else:
++                        seconds = float(time_part)
++                        microseconds = 0
++                    
++                    # Calculate total microseconds
++                    total_seconds = days * 24 * 3600 + seconds
++                    total_microseconds = int(total_seconds * 1000000 + microseconds)
++                    
++                    return datetime.timedelta(microseconds=total_microseconds)
++                
++                # Parse time part (HH:MM:SS[.ffffff])
++                time_parts = time_part.split(':')
++                hours = int(time_parts[0])
++                minutes = int(time_parts[1])
++                
++                # Handle seconds which might include microseconds
++                seconds_part = time_parts[2]
++                if '.' in seconds_part:
++                    seconds, microseconds = seconds_part.split('.')
++                    seconds = int(seconds)
++                    microseconds = int(microseconds.ljust(6, '0')[:6])  # Pad to 6 digits, truncate if needed
++                else:
++                    seconds = int(seconds_part)
++                    microseconds = 0
++                
++                # Calculate total microseconds
++                total_seconds = days * 24 * 3600 + hours * 3600 + minutes * 60 + seconds
++                total_microseconds = total_seconds * 1000000 + microseconds
++                
++                return datetime.timedelta(microseconds=total_microseconds)
++                
++            except (ValueError, IndexError):
++                # If parsing fails, raise an error
++                raise ValueError(f"Cannot parse duration value: {value}")
++        
++        # For any other type, raise an error
++        raise TypeError(f"Unsupported duration value type: {type(value)}")'''
++
++# Replace the method
++new_content = content.replace(old_method, new_method)
++
++# Write the updated content back
++with open('/testbed/django/db/backends/base/operations.py', 'w') as f:
++    f.write(new_content)
++
++print("Successfully applied the fix!")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..94aede64e3
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test both SQLite and MySQL backends
++backends = [
++    {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    },
++    # Add MySQL if available
++]
++
++try:
++    import pymysql
++    backends.append({
++        'ENGINE': 'django.db.backends.mysql',
++        'NAME': 'test_duration',
++        'USER': 'root',
++        'PASSWORD': '',
++        'HOST': 'localhost',
++        'PORT': '3306',
++        'OPTIONS': {
++            'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
++        },
++    })
++except ImportError:
++    print("MySQL driver not available, skipping MySQL tests")
++
++for backend in backends:
++    print(f"\n=== Testing {backend['ENGINE']} ===")
++    
++    # Configure Django settings
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': backend
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    
++    django.setup()
++    
++    from django.db import models
++    from django.db.models import F
++    from datetime import timedelta
++    
++    # Create the model as described in the PR
++    class Experiment(models.Model):
++        estimated_time = models.DurationField()
++        
++        class Meta:
++            app_label = '__main__'
++    
++    try:
++        # Create the table
++        from django.db import connection
++        with connection.schema_editor() as schema_editor:
++            schema_editor.create_model(Experiment)
++        
++        # Create test data
++        Experiment.objects.create(estimated_time=timedelta(hours=1))
++        
++        # Test the issue case
++        print("Testing duration expression...")
++        delta = timedelta(1)
++        result = list(Experiment.objects.annotate(duration=F('estimated_time') + delta))
++        print(f"SUCCESS: {result[0].estimated_time} + {delta} = {result[0].duration}")
++        
++        # Test additional cases
++        test_cases = [
++            (timedelta(hours=2), 'hours'),
++            (timedelta(minutes=30), 'minutes'),
++            (timedelta(seconds=45), 'seconds'),
++            (timedelta(microseconds=123456), 'microseconds'),
++        ]
++        
++        for test_delta, description in test_cases:
++            try:
++                result = list(Experiment.objects.annotate(duration=F('estimated_time') + test_delta))
++                print(f"  {description}: {result[0].estimated_time} + {test_delta} = {result[0].duration}")
++            except Exception as e:
++                print(f"  {description}: ERROR - {e}")
++        
++        print(f"{backend['ENGINE']} tests passed!")
++        
++    except Exception as e:
++        print(f"{backend['ENGINE']} test failed: {e}")
++        import traceback
++        traceback.print_exc()
++
++print("\nAll tests completed!")
+diff --git a/debug_duration.py b/debug_duration.py
+new file mode 100644
+index 0000000000..9c17afd5cf
+--- /dev/null
++++ b/debug_duration.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F
++from datetime import timedelta
++
++# Create the model as described in the PR
++class Experiment(models.Model):
++    estimated_time = models.DurationField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Experiment)
++
++# Create test data
++Experiment.objects.create(estimated_time=timedelta(hours=1))
++
++# Let's debug what value is being passed to convert_durationfield_value
++original_convert = connection.ops.convert_durationfield_value
++
++def debug_convert_durationfield_value(value, expression, connection):
++    print(f"DEBUG: convert_durationfield_value called with value: {value!r}, type: {type(value)}")
++    return original_convert(value, expression, connection)
++
++connection.ops.convert_durationfield_value = debug_convert_durationfield_value
++
++# Try to reproduce the issue
++try:
++    delta = timedelta(1)
++    result = list(Experiment.objects.annotate(duration=F('estimated_time') + delta))
++    print("SUCCESS: No error occurred")
++    for exp in result:
++        print(f"Result: {exp.estimated_time}, {exp.duration}")
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/django/db/backends/base/operations.py b/django/db/backends/base/operations.py
+index 2e283a3193..fd01ca2ba6 100644
+--- a/django/db/backends/base/operations.py
++++ b/django/db/backends/base/operations.py
+@@ -579,8 +579,93 @@ class BaseDatabaseOperations:
+         return []
+ 
+     def convert_durationfield_value(self, value, expression, connection):
+-        if value is not None:
++        """
++        Convert duration field value from database to Python timedelta.
++        
++        Handles both:
++        - Integer microseconds (for regular field values)
++        - String representations (for expression results)
++        """
++        if value is None:
++            return None
++        
++        # If it's already a timedelta, return as-is
++        if isinstance(value, datetime.timedelta):
++            return value
++        
++        # If it's an integer, treat as microseconds (existing behavior)
++        if isinstance(value, int):
+             return datetime.timedelta(0, 0, value)
++        
++        # If it's a string, parse it to get total microseconds
++        if isinstance(value, str):
++            try:
++                # Parse string duration manually
++                # Handle various formats:
++                # - '1 day, 1:00:00' (days and time)
++                # - '1:00:00' (time only)
++                # - '1.500000' (seconds with microseconds)
++                # - '0:00:01.500000' (time with microseconds)
++                
++                parts = value.split(', ')
++                days = 0
++                time_part = value
++                
++                if len(parts) == 2:
++                    # Has days and time
++                    days_part = parts[0]
++                    time_part = parts[1]
++                    
++                    # Extract days
++                    if days_part.endswith(' day'):
++                        days = int(days_part[:-4])
++                    elif days_part.endswith(' days'):
++                        days = int(days_part[:-5])
++                
++                # Check if it's a simple seconds format (e.g., '1.500000')
++                if ':' not in time_part:
++                    # Parse as seconds with optional microseconds
++                    if '.' in time_part:
++                        seconds, microseconds = time_part.split('.')
++                        seconds = float(seconds)
++                        microseconds = int(microseconds.ljust(6, '0')[:6])  # Pad to 6 digits, truncate if needed
++                    else:
++                        seconds = float(time_part)
++                        microseconds = 0
++                    
++                    # Calculate total microseconds
++                    total_seconds = days * 24 * 3600 + seconds
++                    total_microseconds = int(total_seconds * 1000000 + microseconds)
++                    
++                    return datetime.timedelta(microseconds=total_microseconds)
++                
++                # Parse time part (HH:MM:SS[.ffffff])
++                time_parts = time_part.split(':')
++                hours = int(time_parts[0])
++                minutes = int(time_parts[1])
++                
++                # Handle seconds which might include microseconds
++                seconds_part = time_parts[2]
++                if '.' in seconds_part:
++                    seconds, microseconds = seconds_part.split('.')
++                    seconds = int(seconds)
++                    microseconds = int(microseconds.ljust(6, '0')[:6])  # Pad to 6 digits, truncate if needed
++                else:
++                    seconds = int(seconds_part)
++                    microseconds = 0
++                
++                # Calculate total microseconds
++                total_seconds = days * 24 * 3600 + hours * 3600 + minutes * 60 + seconds
++                total_microseconds = total_seconds * 1000000 + microseconds
++                
++                return datetime.timedelta(microseconds=total_microseconds)
++                
++            except (ValueError, IndexError):
++                # If parsing fails, raise an error
++                raise ValueError(f"Cannot parse duration value: {value}")
++        
++        # For any other type, raise an error
++        raise TypeError(f"Unsupported duration value type: {type(value)}")
+ 
+     def check_expression_support(self, expression):
+         """
+diff --git a/fix_duration_converter.py b/fix_duration_converter.py
+new file mode 100644
+index 0000000000..6fbfef7c8c
+--- /dev/null
++++ b/fix_duration_converter.py
+@@ -0,0 +1,112 @@
++import datetime
++import re
++
++def convert_durationfield_value(value, expression, connection):
++    """
++    Convert duration field value from database to Python timedelta.
++    
++    Handles both:
++    - Integer microseconds (for regular field values)
++    - String representations (for expression results)
++    """
++    if value is None:
++        return None
++    
++    # If it's already a timedelta, return as-is
++    if isinstance(value, datetime.timedelta):
++        return value
++    
++    # If it's an integer, treat as microseconds (existing behavior)
++    if isinstance(value, int):
++        return datetime.timedelta(0, 0, value)
++    
++    # If it's a string, parse it to get total microseconds
++    if isinstance(value, str):
++        try:
++            # Parse string duration manually
++            # Handle various formats:
++            # - '1 day, 1:00:00' (days and time)
++            # - '1:00:00' (time only)
++            # - '1.500000' (seconds with microseconds)
++            # - '0:00:01.500000' (time with microseconds)
++            
++            parts = value.split(', ')
++            days = 0
++            time_part = value
++            
++            if len(parts) == 2:
++                # Has days and time
++                days_part = parts[0]
++                time_part = parts[1]
++                
++                # Extract days
++                if days_part.endswith(' day'):
++                    days = int(days_part[:-4])
++                elif days_part.endswith(' days'):
++                    days = int(days_part[:-5])
++            
++            # Check if it's a simple seconds format (e.g., '1.500000')
++            if ':' not in time_part:
++                # Parse as seconds with optional microseconds
++                if '.' in time_part:
++                    seconds, microseconds = time_part.split('.')
++                    seconds = float(seconds)
++                    microseconds = int(microseconds.ljust(6, '0')[:6])  # Pad to 6 digits, truncate if needed
++                else:
++                    seconds = float(time_part)
++                    microseconds = 0
++                
++                # Calculate total microseconds
++                total_seconds = days * 24 * 3600 + seconds
++                total_microseconds = int(total_seconds * 1000000 + microseconds)
++                
++                return datetime.timedelta(microseconds=total_microseconds)
++            
++            # Parse time part (HH:MM:SS[.ffffff])
++            time_parts = time_part.split(':')
++            hours = int(time_parts[0])
++            minutes = int(time_parts[1])
++            
++            # Handle seconds which might include microseconds
++            seconds_part = time_parts[2]
++            if '.' in seconds_part:
++                seconds, microseconds = seconds_part.split('.')
++                seconds = int(seconds)
++                microseconds = int(microseconds.ljust(6, '0')[:6])  # Pad to 6 digits, truncate if needed
++            else:
++                seconds = int(seconds_part)
++                microseconds = 0
++            
++            # Calculate total microseconds
++            total_seconds = days * 24 * 3600 + hours * 3600 + minutes * 60 + seconds
++            total_microseconds = total_seconds * 1000000 + microseconds
++            
++            return datetime.timedelta(microseconds=total_microseconds)
++            
++        except (ValueError, IndexError):
++            # If parsing fails, raise an error
++            raise ValueError(f"Cannot parse duration value: {value}")
++    
++    # For any other type, raise an error
++    raise TypeError(f"Unsupported duration value type: {type(value)}")
++
++# Test the function
++if __name__ == "__main__":
++    # Test cases
++    test_cases = [
++        3600000000,  # Integer microseconds
++        '1 day, 1:00:00',  # String with days and time
++        '1:00:00',  # String with just time
++        '00:01:00',  # String with minutes
++        '1.500000',  # String with seconds and microseconds
++        '0:00:01.500000',  # String with microseconds
++        '2 days, 0:00:00',  # String with just days
++        '0:00:00',  # String with zero time
++    ]
++    
++    for test_case in test_cases:
++        try:
++            result = convert_durationfield_value(test_case, None, None)
++            print(f"Input: {test_case!r} -> Output: {result}")
++        except Exception as e:
++            print(f"Input: {test_case!r} -> Error: {e}")
+diff --git a/test_duration_fix.py b/test_duration_fix.py
+new file mode 100644
+index 0000000000..4f93f2bef3
+--- /dev/null
++++ b/test_duration_fix.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Test the fixed convert_durationfield_value function
++def test_convert_durationfield_value():
++    import datetime
++    from django.utils.duration import duration_microseconds
++    from datetime import timedelta
++    
++    # Test with integer microseconds (should work as before)
++    value1 = 3600000000  # 1 hour in microseconds
++    result1 = datetime.timedelta(0, 0, value1)
++    print(f"Integer input: {value1} -> {result1}")
++    
++    # Test with string representation (this is what breaks)
++    value2 = '1 day, 1:00:00'  # This is what expressions return
++    print(f"String input: {value2}")
++    
++    # This should work after our fix
++    try:
++        # Parse string duration to get total microseconds
++        parsed_td = timedelta(value2)
++        result2 = parsed_td
++        print(f"String parsing: '{value2}' -> {result2}")
++        print(f"Total microseconds: {duration_microseconds(result2)}")
++    except Exception as e:
++        print(f"Error parsing string: {e}")
++        
++    # Alternative approach: parse string manually
++    try:
++        # For string like '1 day, 1:00:00', we need to parse it
++        parts = value2.split(', ')
++        days = 0
++        time_part = value2
++        
++        if len(parts) == 2:
++            # Has days and time
++            days_part = parts[0]
++            time_part = parts[1]
++            
++            if days_part.endswith(' day'):
++                days = int(days_part[:-4])
++            elif days_part.endswith(' days'):
++                days = int(days_part[:-5])
++        
++        # Parse time part (HH:MM:SS)
++        time_parts = time_part.split(':')
++        hours = int(time_parts[0])
++        minutes = int(time_parts[1])
++        seconds = float(time_parts[2])
++        
++        total_seconds = days * 24 * 3600 + hours * 3600 + minutes * 60 + seconds
++        total_microseconds = int(total_seconds * 1000000)
++        
++        result3 = timedelta(microseconds=total_microseconds)
++        print(f"Manual parsing: '{value2}' -> {result3}")
++        print(f"Total microseconds: {total_microseconds}")
++        
++    except Exception as e:
++        print(f"Error in manual parsing: {e}")
++
++test_convert_durationfield_value()
+diff --git a/test_duration_issue.py b/test_duration_issue.py
+new file mode 100644
+index 0000000000..1a000ab3bd
+--- /dev/null
++++ b/test_duration_issue.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F
++from datetime import timedelta
++
++# Create the model as described in the PR
++class Experiment(models.Model):
++    estimated_time = models.DurationField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Experiment)
++
++# Create test data
++Experiment.objects.create(estimated_time=timedelta(hours=1))
++
++# Try to reproduce the issue
++try:
++    delta = timedelta(1)
++    result = list(Experiment.objects.annotate(duration=F('estimated_time') + delta))
++    print("SUCCESS: No error occurred")
++    for exp in result:
++        print(f"Result: {exp.estimated_time}, {exp.duration}")
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_sqlite_duration.py b/test_sqlite_duration.py
+new file mode 100644
+index 0000000000..1fcb47a360
+--- /dev/null
++++ b/test_sqlite_duration.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F
++from datetime import timedelta
++
++# Create the model as described in the PR
++class Experiment(models.Model):
++    estimated_time = models.DurationField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Experiment)
++
++# Create test data
++Experiment.objects.create(estimated_time=timedelta(hours=1))
++
++# Let's debug the SQL being generated
++from django.db import connection
++from django.db.models import F
++
++delta = timedelta(1)
++queryset = Experiment.objects.annotate(duration=F('estimated_time') + delta)
++
++print("SQL Query:")
++print(str(queryset.query))
++
++# Try to execute and see what happens
++try:
++    result = list(queryset)
++    print("SUCCESS: No error occurred")
++    for exp in result:
++        print(f"Result: {exp.estimated_time}, {exp.duration}")
++except Exception as e:
++    print(f"ERROR: {e}")
++    import traceback
++    traceback.print_exc()

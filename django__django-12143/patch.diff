@@ -1,0 +1,855 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 137e6faa0f..effc5e9296 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -1631,7 +1631,7 @@ class ModelAdmin(BaseModelAdmin):
+ 
+     def _get_edited_object_pks(self, request, prefix):
+         """Return POST data values of list_editable primary keys."""
+-        pk_pattern = re.compile(r'{}-\d+-{}$'.format(prefix, self.model._meta.pk.name))
++        pk_pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(prefix), re.escape(self.model._meta.pk.name)))
+         return [value for key, value in request.POST.items() if pk_pattern.match(key)]
+ 
+     def _get_list_editable_queryset(self, request, prefix):
+diff --git a/test_admin_regex_fix.py b/test_admin_regex_fix.py
+new file mode 100644
+index 0000000000..8cd8355725
+--- /dev/null
++++ b/test_admin_regex_fix.py
+@@ -0,0 +1,140 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the regex fix in Django admin changeform view.
++"""
++import sys
++import os
++import re
++from unittest.mock import Mock
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++from django.contrib.admin.options import ModelAdmin
++from django.db import models
++
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++
++class TestModelAdmin(ModelAdmin):
++    list_display = ['name']
++    list_editable = ['name']
++
++
++def test_regex_fix():
++    """Test that the regex fix works correctly with dangerous prefixes."""
++    print("=== Testing Regex Fix ===")
++    
++    # Create a mock admin instance
++    admin = TestModelAdmin(TestModel, None)
++    
++    # Test cases with various dangerous prefixes
++    test_cases = [
++        # (prefix, pk_name, should_match_keys, should_not_match_keys)
++        ("form", "id", ["form-0-id", "form-1-id"], ["formX0Xid", "form-0-name"]),
++        ("form.test", "id", ["form.test-0-id", "form.test-1-id"], ["formX0Xid", "form-0-id"]),
++        ("form[test]+", "id", ["form[test]+-0-id", "form[test]+-1-id"], ["formtestt-0-id", "formes-0-id"]),
++        ("form.[]+*?", "id", ["form.[]+*?-0-id"], ["formtestt-0-id", "formes-0-id"]),
++        ("normal_form", "id", ["normal_form-0-id", "normal_form-1-id"], ["normal_formX0Xid"]),
++    ]
++    
++    for prefix, pk_name, should_match, should_not_match in test_cases:
++        print(f"\nTesting prefix: '{prefix}', pk_name: '{pk_name}'")
++        
++        # Create the pattern using the fixed code
++        pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(prefix), re.escape(pk_name)))
++        print(f"  Pattern: {pattern.pattern}")
++        
++        # Test should_match cases
++        for key in should_match:
++            matches = bool(pattern.match(key))
++            print(f"  '{key}' matches: {matches} (expected: True)")
++            if not matches:
++                print(f"    ERROR: Expected '{key}' to match!")
++                return False
++        
++        # Test should_not_match cases
++        for key in should_not_match:
++            matches = bool(pattern.match(key))
++            print(f"  '{key}' matches: {matches} (expected: False)")
++            if matches:
++                print(f"    ERROR: Expected '{key}' NOT to match!")
++                return False
++    
++    print("\n=== All tests passed! ===")
++    return True
++
++
++def test_actual_method():
++    """Test the actual _get_edited_object_pks method."""
++    print("\n=== Testing Actual Method ===")
++    
++    # Create a mock admin instance
++    admin = TestModelAdmin(TestModel, None)
++    
++    # Mock request with POST data
++    mock_request = Mock()
++    mock_request.POST = {
++        'form.test-0-id': '1',
++        'form.test-1-id': '2',
++        'form.test-2-id': '3',
++        'formX0Xid': '4',  # Should not match
++        'other-0-id': '5',  # Should not match
++        'form.test-0-name': '6',  # Should not match (wrong field)
++    }
++    
++    # Test with dangerous prefix
++    result = admin._get_edited_object_pks(mock_request, 'form.test')
++    expected = ['1', '2', '3']
++    
++    print(f"Result: {result}")
++    print(f"Expected: {expected}")
++    
++    if result == expected:
++        print("SUCCESS: Method correctly filtered only matching keys")
++        return True
++    else:
++        print("ERROR: Method did not filter correctly")
++        return False
++
++
++if __name__ == "__main__":
++    success1 = test_regex_fix()
++    success2 = test_actual_method()
++    
++    if success1 and success2:
++        print("\nSUCCESS: All tests passed! The fix is working correctly.")
++        sys.exit(0)
++    else:
++        print("\nERROR: Some tests failed!")
++        sys.exit(1)
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 0000000000..05c13bba0d
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,208 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test to verify the regex fix handles all edge cases.
++"""
++import sys
++import os
++import re
++from unittest.mock import Mock
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++# Import the actual fixed code
++from django.contrib.admin.options import ModelAdmin
++from django.db import models
++
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++
++class TestModelAdmin(ModelAdmin):
++    list_display = ['name']
++    list_editable = ['name']
++
++
++def test_edge_cases():
++    """Test various edge cases for regex special characters."""
++    print("=== Testing Edge Cases ===")
++    
++    admin = TestModelAdmin(TestModel, None)
++    
++    edge_cases = [
++        # (prefix, pk_name, test_keys, expected_matches)
++        (
++            "form.test",
++            "id",
++            ["form.test-0-id", "form.test-1-id", "formX0Xid", "form.test-0-name"],
++            ["form.test-0-id", "form.test-1-id"]
++        ),
++        (
++            "form[test]+",
++            "id", 
++            ["form[test]+-0-id", "form[test]+-1-id", "formtestt-0-id", "formes-0-id"],
++            ["form[test]+-0-id", "form[test]+-1-id"]
++        ),
++        (
++            "form.[]+*?",
++            "id",
++            ["form.[]+*?-0-id", "form.[]+*?-1-id", "formtestt-0-id", "formtest-0-id"],
++            ["form.[]+*?-0-id", "form.[]+*?-1-id"]
++        ),
++        (
++            "form(test)",
++            "id",
++            ["form(test)-0-id", "form_test-1-id", "form分组-0-id"],
++            ["form(test)-0-id", "form_test-1-id"]
++        ),
++        (
++            "normal_form",
++            "id",
++            ["normal_form-0-id", "normal_form-1-id", "normal_formX0Xid"],
++            ["normal_form-0-id", "normal_form-1-id"]
++        ),
++        (
++            "form",
++            "pk",
++            ["form-0-pk", "form-1-pk", "form-0-id"],
++            ["form-0-pk", "form-1-pk"]
++        ),
++    ]
++    
++    all_passed = True
++    
++    for prefix, pk_name, test_keys, expected_matches in edge_cases:
++        print(f"\nTesting prefix: '{prefix}', pk_name: '{pk_name}'")
++        
++        # Create mock request
++        mock_request = Mock()
++        mock_request.POST = {key: str(i) for i, key in enumerate(test_keys)}
++        
++        # Get result
++        result = admin._get_edited_object_pks(mock_request, prefix)
++        
++        # Convert expected matches to values
++        expected_values = [str(i) for i, key in enumerate(test_keys) if key in expected_matches]
++        
++        print(f"  Expected matches: {expected_matches}")
++        print(f"  Result: {result}")
++        print(f"  Expected values: {expected_values}")
++        
++        if sorted(result) == sorted(expected_values):
++            print(f"  PASS PASS")
++        else:
++            print(f"  FAIL FAIL")
++            all_passed = False
++    
++    return all_passed
++
++
++def test_regression():
++    """Test that the fix doesn't break existing functionality."""
++    print("\n=== Testing Regression ===")
++    
++    admin = TestModelAdmin(TestModel, None)
++    
++    # Test with normal prefixes
++    normal_cases = [
++        ("form", ["form-0-id", "form-1-id", "form-2-id", "other-0-id"], ["form-0-id", "form-1-id", "form-2-id"]),
++        ("myform", ["myform-0-id", "myform-1-id", "myform-2-id", "form-0-id"], ["myform-0-id", "myform-1-id", "myform-2-id"]),
++        ("test_form", ["test_form-0-id", "test_form-1-id", "test_form-2-id"], ["test_form-0-id", "test_form-1-id", "test_form-2-id"]),
++    ]
++    
++    all_passed = True
++    
++    for prefix, test_keys, expected_matches in normal_cases:
++        print(f"\nTesting normal prefix: '{prefix}'")
++        
++        mock_request = Mock()
++        mock_request.POST = {key: str(i) for i, key in enumerate(test_keys)}
++        
++        result = admin._get_edited_object_pks(mock_request, prefix)
++        expected_values = [str(i) for i, key in enumerate(test_keys) if key in expected_matches]
++        
++        print(f"  Expected: {expected_matches}")
++        print(f"  Result: {result}")
++        
++        if sorted(result) == sorted(expected_values):
++            print(f"  PASS PASS")
++        else:
++            print(f"  FAIL FAIL")
++            all_passed = False
++    
++    return all_passed
++
++
++def test_security_vulnerability():
++    """Test that the security vulnerability is actually fixed."""
++    print("\n=== Testing Security Vulnerability Fix ===")
++    
++    admin = TestModelAdmin(TestModel, None)
++    
++    # This is the type of attack that would have been possible before the fix
++    dangerous_prefix = "form.test"
++    mock_request = Mock()
++    mock_request.POST = {
++        "form.test-0-id": "1",  # Legitimate
++        "formX0Xid": "2",       # Would have matched before (any char for '.')
++        "formtestt-0-id": "3",  # Would have matched before (any number of 't' for '+')
++        "form.test-1-id": "4",  # Legitimate
++    }
++    
++    result = admin._get_edited_object_pks(mock_request, dangerous_prefix)
++    expected = ["1", "4"]  # Only the legitimate ones
++    
++    print(f"Attack scenario with prefix: '{dangerous_prefix}'")
++    print(f"POST data: {dict(mock_request.POST)}")
++    print(f"Result: {result}")
++    print(f"Expected: {expected}")
++    
++    if result == expected:
++        print("SUCCESS: Security vulnerability is fixed")
++        return True
++    else:
++        print("ERROR: Security vulnerability is NOT fixed")
++        return False
++
++
++if __name__ == "__main__":
++    test1 = test_edge_cases()
++    test2 = test_regression()
++    test3 = test_security_vulnerability()
++    
++    if test1 and test2 and test3:
++        print("\n*** ALL TESTS PASSED ***")
++        print("The regex vulnerability fix is working correctly!")
++        sys.exit(0)
++    else:
++        print("\n*** SOME TESTS FAILED ***")
++        sys.exit(1)
+diff --git a/test_final_fix.py b/test_final_fix.py
+new file mode 100644
+index 0000000000..a935124336
+--- /dev/null
++++ b/test_final_fix.py
+@@ -0,0 +1,178 @@
++#!/usr/bin/env python3
++"""
++Final test to verify the regex fix works correctly.
++"""
++import sys
++import os
++import re
++from unittest.mock import Mock
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++# Import the actual fixed code
++from django.contrib.admin.options import ModelAdmin
++from django.db import models
++
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++
++class TestModelAdmin(ModelAdmin):
++    list_display = ['name']
++    list_editable = ['name']
++
++
++def test_security_fix():
++    """Test that the security vulnerability is fixed."""
++    print("=== Testing Security Vulnerability Fix ===")
++    
++    admin = TestModelAdmin(TestModel, None)
++    
++    # Test case 1: Dangerous prefix with dots
++    print("\nTest 1: Prefix with dots")
++    mock_request = Mock()
++    mock_request.POST = {
++        "form.test-0-id": "value1",
++        "formX0Xid": "value2",       # Should NOT match (would have matched before)
++        "form.test-1-id": "value3",
++        "formY0Yid": "value4",       # Should NOT match (would have matched before)
++    }
++    
++    result = admin._get_edited_object_pks(mock_request, "form.test")
++    expected = ["value1", "value3"]
++    
++    print(f"  Prefix: 'form.test'")
++    print(f"  POST data: {dict(mock_request.POST)}")
++    print(f"  Result: {result}")
++    print(f"  Expected: {expected}")
++    
++    if result == expected:
++        print("  PASS: Dots are properly escaped")
++        test1_pass = True
++    else:
++        print("  FAIL: Dots not properly escaped")
++        test1_pass = False
++    
++    # Test case 2: Dangerous prefix with brackets and plus
++    print("\nTest 2: Prefix with brackets and plus")
++    mock_request.POST = {
++        "form[test]+-0-id": "value1",
++        "formtestt-0-id": "value2",  # Should NOT match (would have matched before)
++        "formes-0-id": "value3",     # Should NOT match (would have matched before)
++        "form[test]+-1-id": "value4",
++    }
++    
++    result = admin._get_edited_object_pks(mock_request, "form[test]+")
++    expected = ["value1", "value4"]
++    
++    print(f"  Prefix: 'form[test]+'")
++    print(f"  POST data: {dict(mock_request.POST)}")
++    print(f"  Result: {result}")
++    print(f"  Expected: {expected}")
++    
++    if result == expected:
++        print("  PASS: Brackets and plus are properly escaped")
++        test2_pass = True
++    else:
++        print("  FAIL: Brackets and plus not properly escaped")
++        test2_pass = False
++    
++    # Test case 3: Normal prefix still works
++    print("\nTest 3: Normal prefix")
++    mock_request.POST = {
++        "form-0-id": "value1",
++        "form-1-id": "value2",
++        "form-2-id": "value3",
++        "formX0Xid": "value4",  # Should NOT match
++    }
++    
++    result = admin._get_edited_object_pks(mock_request, "form")
++    expected = ["value1", "value2", "value3"]
++    
++    print(f"  Prefix: 'form'")
++    print(f"  POST data: {dict(mock_request.POST)}")
++    print(f"  Result: {result}")
++    print(f"  Expected: {expected}")
++    
++    if result == expected:
++        print("  PASS: Normal prefix still works")
++        test3_pass = True
++    else:
++        print("  FAIL: Normal prefix broken")
++        test3_pass = False
++    
++    return test1_pass and test2_pass and test3_pass
++
++
++def test_regex_patterns():
++    """Test the actual regex patterns generated."""
++    print("\n=== Testing Regex Patterns ===")
++    
++    test_cases = [
++        ("form", "id", r"form-\d+-id$"),
++        ("form.test", "id", r"form\.test-\d+-id$"),
++        ("form[test]+", "id", r"form\[test\]\+-\d+-id$"),
++        ("form.[]+*?", "id", r"form\.\[\]\+\*\?-\d+-id$"),
++    ]
++    
++    all_passed = True
++    
++    for prefix, pk_name, expected_pattern in test_cases:
++        # Generate the pattern using the fixed code
++        pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(prefix), re.escape(pk_name)))
++        
++        print(f"  Prefix: '{prefix}', pk_name: '{pk_name}'")
++        print(f"  Generated pattern: {pattern.pattern}")
++        print(f"  Expected pattern: {expected_pattern}")
++        
++        if pattern.pattern == expected_pattern:
++            print("  PASS")
++        else:
++            print("  FAIL")
++            all_passed = False
++    
++    return all_passed
++
++
++if __name__ == "__main__":
++    test1 = test_security_fix()
++    test2 = test_regex_patterns()
++    
++    if test1 and test2:
++        print("\n*** ALL TESTS PASSED ***")
++        print("The regex vulnerability fix is working correctly!")
++        print("Security issue resolved: regex special characters in formset prefixes are now properly escaped.")
++        sys.exit(0)
++    else:
++        print("\n*** SOME TESTS FAILED ***")
++        sys.exit(1)
+diff --git a/test_minimal_fix.py b/test_minimal_fix.py
+new file mode 100644
+index 0000000000..2dc4654de3
+--- /dev/null
++++ b/test_minimal_fix.py
+@@ -0,0 +1,166 @@
++#!/usr/bin/env python3
++"""
++Minimal test to verify the fix works with the actual Django admin code.
++"""
++import sys
++import os
++import re
++from unittest.mock import Mock
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++# Import the actual fixed code
++from django.contrib.admin.options import ModelAdmin
++from django.db import models
++
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++
++class TestModelAdmin(ModelAdmin):
++    list_display = ['name']
++    list_editable = ['name']
++
++
++def test_dangerous_prefix():
++    """Test with a dangerous prefix that contains regex special characters."""
++    print("=== Testing Dangerous Prefix ===")
++    
++    admin = TestModelAdmin(TestModel, None)
++    
++    # Mock request with dangerous prefix
++    mock_request = Mock()
++    mock_request.POST = {
++        'form.test-0-id': '1',
++        'form.test-1-id': '2', 
++        'form.test-2-id': '3',
++        'formX0Xid': '4',  # Should NOT match (contains '.')
++        'form.test-0-name': '5',  # Should NOT match (wrong field)
++        'form.test-0-': '6',  # Should NOT match (incomplete)
++        'form.test-0-id-extra': '7',  # Should NOT match (extra chars)
++    }
++    
++    # Test with dangerous prefix
++    result = admin._get_edited_object_pks(mock_request, 'form.test')
++    expected = ['1', '2', '3']
++    
++    print(f"POST data: {dict(mock_request.POST)}")
++    print(f"Prefix: 'form.test'")
++    print(f"Result: {result}")
++    print(f"Expected: {expected}")
++    
++    if result == expected:
++        print("SUCCESS: Dangerous prefix handled correctly")
++        return True
++    else:
++        print("ERROR: Dangerous prefix not handled correctly")
++        return False
++
++
++def test_very_dangerous_prefix():
++    """Test with a very dangerous prefix containing multiple regex special chars."""
++    print("\n=== Testing Very Dangerous Prefix ===")
++    
++    admin = TestModelAdmin(TestModel, None)
++    
++    # Mock request with very dangerous prefix
++    mock_request = Mock()
++    mock_request.POST = {
++        'form[test]+-0-id': '1',
++        'form[test]+-1-id': '2',
++        'formtestt-0-id': '3',  # Should NOT match (due to '+')
++        'formes-0-id': '4',     # Should NOT match (due to '+')
++        'form[test]+-0-name': '5',  # Should NOT match (wrong field)
++    }
++    
++    # Test with very dangerous prefix
++    result = admin._get_edited_object_pks(mock_request, 'form[test]+')
++    expected = ['1', '2']
++    
++    print(f"POST data: {dict(mock_request.POST)}")
++    print(f"Prefix: 'form[test]+'")
++    print(f"Result: {result}")
++    print(f"Expected: {expected}")
++    
++    if result == expected:
++        print("SUCCESS: Very dangerous prefix handled correctly")
++        return True
++    else:
++        print("ERROR: Very dangerous prefix not handled correctly")
++        return False
++
++
++def test_normal_prefix():
++    """Test with a normal prefix to ensure we didn't break existing functionality."""
++    print("\n=== Testing Normal Prefix ===")
++    
++    admin = TestModelAdmin(TestModel, None)
++    
++    # Mock request with normal prefix
++    mock_request = Mock()
++    mock_request.POST = {
++        'form-0-id': '1',
++        'form-1-id': '2',
++        'form-2-id': '3',
++        'formX0Xid': '4',  # Should NOT match
++        'form-0-name': '5',  # Should NOT match (wrong field)
++    }
++    
++    # Test with normal prefix
++    result = admin._get_edited_object_pks(mock_request, 'form')
++    expected = ['1', '2', '3']
++    
++    print(f"POST data: {dict(mock_request.POST)}")
++    print(f"Prefix: 'form'")
++    print(f"Result: {result}")
++    print(f"Expected: {expected}")
++    
++    if result == expected:
++        print("SUCCESS: Normal prefix still works correctly")
++        return True
++    else:
++        print("ERROR: Normal prefix broken")
++        return False
++
++
++if __name__ == "__main__":
++    success1 = test_dangerous_prefix()
++    success2 = test_very_dangerous_prefix()
++    success3 = test_normal_prefix()
++    
++    if success1 and success2 and success3:
++        print("\nAll tests passed! The fix is working correctly.")
++        sys.exit(0)
++    else:
++        print("\nSome tests failed!")
++        sys.exit(1)
+diff --git a/test_regex_vulnerability.py b/test_regex_vulnerability.py
+new file mode 100644
+index 0000000000..a003ce1281
+--- /dev/null
++++ b/test_regex_vulnerability.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++"""
++Test script to demonstrate the regex vulnerability in Django admin.
++"""
++import re
++
++def test_current_vulnerable_code():
++    """Test the current vulnerable regex pattern."""
++    print("=== Testing Current Vulnerable Code ===")
++    
++    # Safe prefix
++    safe_prefix = "form"
++    pk_name = "id"
++    pattern = re.compile(r'{}-\d+-{}$'.format(safe_prefix, pk_name))
++    print(f"Safe prefix '{safe_prefix}': {pattern.pattern}")
++    
++    # Test matches
++    test_cases = ["form-0-id", "form-1-id", "form-2-id"]
++    for case in test_cases:
++        print(f"  '{case}' matches: {bool(pattern.match(case))}")
++    
++    print()
++    
++    # Dangerous prefix with regex special characters
++    dangerous_prefix = "form.test"  # Contains '.' which matches any character in regex
++    pattern_dangerous = re.compile(r'{}-\d+-{}$'.format(dangerous_prefix, pk_name))
++    print(f"Dangerous prefix '{dangerous_prefix}': {pattern_dangerous.pattern}")
++    
++    # Test matches - this will match more than intended!
++    test_cases_dangerous = [
++        "form-0-id",     # Should match
++        "formX0Xid",     # Should NOT match but will because of '.'
++        "form-0-id",     # Should match
++        "formY0Yid"      # Should NOT match but will because of '.'
++    ]
++    
++    for case in test_cases_dangerous:
++        print(f"  '{case}' matches: {bool(pattern_dangerous.match(case))}")
++    
++    print()
++    
++    # Even more dangerous prefix
++    very_dangerous_prefix = "form[test]+"  # Contains regex special chars
++    pattern_very_dangerous = re.compile(r'{}-\d+-{}$'.format(very_dangerous_prefix, pk_name))
++    print(f"Very dangerous prefix '{very_dangerous_prefix}': {pattern_very_dangerous.pattern}")
++    
++    # This could match almost anything!
++    test_cases_very_dangerous = [
++        "form-0-id",
++        "formtestt-0-id",  # Multiple 't's due to '+'
++        "formes-0-id",     # 'e' due to '+'
++    ]
++    
++    for case in test_cases_very_dangerous:
++        print(f"  '{case}' matches: {bool(pattern_very_dangerous.match(case))}")
++
++
++def test_fixed_code():
++    """Test the fixed regex pattern using re.escape()."""
++    print("=== Testing Fixed Code ===")
++    
++    # Test with dangerous prefix
++    dangerous_prefix = "form.test"
++    pk_name = "id"
++    pattern = re.compile(r'{}-\d+-{}$'.format(re.escape(dangerous_prefix), re.escape(pk_name)))
++    print(f"Fixed pattern: {pattern.pattern}")
++    
++    # Test matches - should only match intended cases
++    test_cases = [
++        "form.test-0-id",  # Should match
++        "formX0Xid",       # Should NOT match
++        "form.test-1-id",  # Should match
++        "formY0Yid"        # Should NOT match
++    ]
++    
++    for case in test_cases:
++        print(f"  '{case}' matches: {bool(pattern.match(case))}")
++    
++    print()
++    
++    # Test with very dangerous prefix
++    very_dangerous_prefix = "form[test]+"
++    pattern_very_dangerous = re.compile(r'{}-\d+-{}$'.format(re.escape(very_dangerous_prefix), re.escape(pk_name)))
++    print(f"Fixed very dangerous pattern: {pattern_very_dangerous.pattern}")
++    
++    test_cases_very_dangerous = [
++        "form[test]+-0-id",  # Should match
++        "formtestt-0-id",    # Should NOT match
++        "formes-0-id",       # Should NOT match
++        "form[test]+-1-id"   # Should match
++    ]
++    
++    for case in test_cases_very_dangerous:
++        print(f"  '{case}' matches: {bool(pattern_very_dangerous.match(case))}")
++
++
++if __name__ == "__main__":
++    test_current_vulnerable_code()
++    test_fixed_code()
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..30ab16f943
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,15 @@
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.admin',
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++    'django.contrib.sessions',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True

@@ -1,0 +1,433 @@
+diff --git a/astropy/io/ascii/html.py b/astropy/io/ascii/html.py
+index 266cf229cc..e50da081b5 100644
+--- a/astropy/io/ascii/html.py
++++ b/astropy/io/ascii/html.py
+@@ -345,16 +345,14 @@ class HTML(core.BaseReader):
+         """
+         # Check that table has only 1-d or 2-d columns. Above that fails.
+         self._check_multidim_table(table)
+-
+         cols = list(table.columns.values())
+-
+         self.data.header.cols = cols
+ 
+         if isinstance(self.data.fill_values, tuple):
+             self.data.fill_values = [self.data.fill_values]
+-
++        self.data.cols = cols
++        self.data._set_col_formats()
+         self.data._set_fill_values(cols)
+-
+         lines = []
+ 
+         # Set HTML escaping to False for any column in the raw_html_cols input
+diff --git a/debug_formats.py b/debug_formats.py
+new file mode 100644
+index 0000000000..524f50e086
+--- /dev/null
++++ b/debug_formats.py
+@@ -0,0 +1,25 @@
++from astropy.table import Table
++from io import StringIO
++
++# generate table
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++tc = t.copy()  # copy table
++
++# Let's check what the HTML writer's data.formats should be
++from astropy.io.ascii.html import HTML
++writer = HTML()
++print("Initial writer.data.formats:", writer.data.formats)
++
++# Simulate what happens when formats are passed
++formats = {"a": lambda x: f"{x:.2e}"}
++writer.data.formats = formats
++print("After setting formats:", writer.data.formats)
++
++# Check if _set_col_formats exists
++print("Has _set_col_formats method:", hasattr(writer.data, '_set_col_formats'))
++
++# Let's see what happens when we call _set_col_formats
++writer.data.cols = [tc['a'], tc['b']]
++print("Column 'a' format before _set_col_formats:", tc['a'].info.format)
++writer.data._set_col_formats()
++print("Column 'a' format after _set_col_formats:", tc['a'].info.format)
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..d8dceaf8f6
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,22 @@
++from astropy.table import Table
++from io import StringIO
++
++# generate table
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++tc = t.copy()  # copy table
++
++# Let's see what the column info format is before writing
++print("Column 'a' info.format before writing:")
++print(tc['a'].info.format)
++
++# Let's also check what happens if we set the format manually
++tc['a'].info.format = lambda x: f"{x:.2e}"
++print("\nColumn 'a' info.format after manual setting:")
++print(tc['a'].info.format)
++
++# Reset and try with formats parameter
++tc = t.copy()
++with StringIO() as sp:
++    tc.write(sp, format="html", formats={"a": lambda x: f"{x:.2e}"})
++    print("\nHTML output with formats parameter:")
++    print(sp.getvalue())
+diff --git a/debug_masked.py b/debug_masked.py
+new file mode 100644
+index 0000000000..1b67458232
+--- /dev/null
++++ b/debug_masked.py
+@@ -0,0 +1,11 @@
++from astropy.table import Table, MaskedColumn
++from io import StringIO
++
++print("Debugging masked column...")
++t = Table([MaskedColumn([1.23875234858e-24, 3.2348748432e-15, 5.789], mask=[True, False, False]), 
++           [2, 4, 6]], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"a": ".2e"})
++    output = sp.getvalue()
++    print("Output:")
++    print(output)
+diff --git a/pyproject.toml b/pyproject.toml
+index 7a3b85fc92..83f08ed124 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c0bae24b07
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,24 @@
++from astropy.table import Table
++from io import StringIO
++
++# generate table
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++tc = t.copy()  # copy table
++
++print("Testing HTML output with formats:")
++# print HTML table with "a" column formatted to show 2 decimal places
++with StringIO() as sp:
++    tc.write(sp, format="html", formats={"a": lambda x: f"{x:.2e}"})
++    print(sp.getvalue())
++
++print("\nTesting CSV output with formats:")
++# Compare with CSV
++with StringIO() as sp:
++    tc.write(sp, format="csv", formats={"a": lambda x: f"{x:.2e}"})
++    print(sp.getvalue())
++
++print("\nTesting RST output with formats:")
++# Compare with RST
++with StringIO() as sp:
++    tc.write(sp, format="ascii.rst", formats={"a": lambda x: f"{x:.2e}"})
++    print(sp.getvalue())
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..d5ec4f3a7e
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,58 @@
++from astropy.table import Table
++from io import StringIO
++
++# Test 1: Basic formatting with lambda
++print("Test 1: Basic formatting with lambda")
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"a": lambda x: f"{x:.2e}"})
++    output = sp.getvalue()
++    assert "1.24e-24" in output
++    assert "3.23e-15" in output
++    print("✓ PASSED")
++
++# Test 2: Formatting with format string
++print("\nTest 2: Formatting with format string")
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"a": ".3e"})
++    output = sp.getvalue()
++    assert "1.239e-24" in output
++    assert "3.235e-15" in output
++    print("✓ PASSED")
++
++# Test 3: Multiple columns with different formats
++print("\nTest 3: Multiple columns with different formats")
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2.567, 4.123)], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"a": ".2e", "b": ".1f"})
++    output = sp.getvalue()
++    assert "1.24e-24" in output
++    assert "3.23e-15" in output
++    assert "2.6" in output
++    assert "4.1" in output
++    print("✓ PASSED")
++
++# Test 4: No formats specified (should use default)
++print("\nTest 4: No formats specified (should use default)")
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html")
++    output = sp.getvalue()
++    # Should contain the full precision values
++    assert "1.23875234858e-24" in output
++    assert "3.2348748432e-15" in output
++    print("✓ PASSED")
++
++# Test 5: Empty formats dict
++print("\nTest 5: Empty formats dict")
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={})
++    output = sp.getvalue()
++    # Should contain the full precision values
++    assert "1.23875234858e-24" in output
++    assert "3.2348748432e-15" in output
++    print("✓ PASSED")
++
++print("\nAll tests passed! 🎉")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..ef0fee5a9e
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,53 @@
++from astropy.table import Table, MaskedColumn
++from io import StringIO
++import numpy as np
++
++print("Testing edge cases...")
++
++# Test 1: String column (should not be affected by formatting)
++print("Test 1: String column")
++t = Table([('hello', 'world'), (1.23875234858e-24, 3.2348748432e-15)], names=('str_col', 'num_col'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"num_col": ".2e"})
++    output = sp.getvalue()
++    assert "1.24e-24" in output
++    assert "hello" in output
++    assert "world" in output
++    print("✓ PASSED")
++
++# Test 2: Integer column (should not be affected by formatting)
++print("\nTest 2: Integer column")
++t = Table([(1, 2, 3), (1.23875234858e-24, 3.2348748432e-15, 4.567)], names=('int_col', 'num_col'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"num_col": ".2e"})
++    output = sp.getvalue()
++    assert "1.24e-24" in output
++    assert "<td>1</td>" in output
++    assert "<td>2</td>" in output
++    print("✓ PASSED")
++
++# Test 3: Masked column
++print("\nTest 3: Masked column")
++t = Table([MaskedColumn([1.23875234858e-24, 3.2348748432e-15, 5.789], mask=[True, False, False]), 
++           [2, 4, 6]], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"a": ".2e"})
++    output = sp.getvalue()
++    # The masked value should be empty, but the other values should be formatted
++    assert "3.23e-15" in output
++    assert "5.79e+00" in output
++    # Check that there are empty td elements for masked values
++    assert output.count("<td></td>") == 1
++    print("✓ PASSED")
++
++# Test 4: Non-existent column in formats (should be ignored)
++print("\nTest 4: Non-existent column in formats")
++t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++with StringIO() as sp:
++    t.write(sp, format="html", formats={"a": ".2e", "nonexistent": ".3f"})
++    output = sp.getvalue()
++    assert "1.24e-24" in output
++    assert "3.23e-15" in output
++    print("✓ PASSED")
++
++print("\nAll edge case tests passed! 🎉")
+diff --git a/test_formats_functionality.py b/test_formats_functionality.py
+new file mode 100644
+index 0000000000..c47b7274d9
+--- /dev/null
++++ b/test_formats_functionality.py
+@@ -0,0 +1,78 @@
++"""
++Test to verify that the formats parameter works correctly for HTML output.
++This test verifies the fix for the issue where HTML table output did not
++support the supplied "formats" parameter.
++"""
++from astropy.table import Table
++from io import StringIO
++import pytest
++
++
++def test_html_formats():
++    """Test that HTML output respects the formats parameter."""
++    # Test case 1: Basic formatting with lambda
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++    
++    with StringIO() as sp:
++        t.write(sp, format="html", formats={"a": lambda x: f"{x:.2e}"})
++        output = sp.getvalue()
++        
++        # Check that the formatted values are present
++        assert "1.24e-24" in output
++        assert "3.23e-15" in output
++        
++        # Check that the unformatted values are NOT present
++        assert "1.23875234858e-24" not in output
++        assert "3.2348748432e-15" not in output
++
++    # Test case 2: Format string instead of lambda
++    with StringIO() as sp:
++        t.write(sp, format="html", formats={"a": ".3e"})
++        output = sp.getvalue()
++        
++        assert "1.239e-24" in output
++        assert "3.235e-15" in output
++        assert "1.23875234858e-24" not in output
++
++    # Test case 3: Multiple columns with different formats
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2.567, 4.123)], names=('a', 'b'))
++    
++    with StringIO() as sp:
++        t.write(sp, format="html", formats={"a": ".2e", "b": ".1f"})
++        output = sp.getvalue()
++        
++        assert "1.24e-24" in output
++        assert "3.23e-15" in output
++        assert "2.6" in output
++        assert "4.1" in output
++
++    # Test case 4: No formats specified (should use default formatting)
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++    
++    with StringIO() as sp:
++        t.write(sp, format="html")
++        output = sp.getvalue()
++        
++        # Should contain the full precision values by default
++        assert "1.23875234858e-24" in output
++        assert "3.2348748432e-15" in output
++
++    # Test case 5: Column not in formats should be unaffected
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++    
++    with StringIO() as sp:
++        t.write(sp, format="html", formats={"a": ".2e"})
++        output = sp.getvalue()
++        
++        # Column 'a' should be formatted
++        assert "1.24e-24" in output
++        assert "3.23e-15" in output
++        
++        # Column 'b' should be in default format
++        assert "<td>2</td>" in output
++        assert "<td>4</td>" in output
++
++
++if __name__ == "__main__":
++    test_html_formats()
++    print("All HTML formats tests passed! ✅")
+diff --git a/test_html_formats.py b/test_html_formats.py
+new file mode 100644
+index 0000000000..595bd9733e
+--- /dev/null
++++ b/test_html_formats.py
+@@ -0,0 +1,80 @@
++"""
++Test to add to the existing test_html.py to verify that the formats parameter works correctly.
++This test should be added to the test suite to prevent regression.
++"""
++from astropy.table import Table
++from io import StringIO
++from astropy.io import ascii
++
++
++def test_html_formats():
++    """
++    Test that HTML output respects the formats parameter.
++    This addresses the issue where HTML table output did not support the supplied "formats" parameter.
++    """
++    # Test case 1: Basic formatting with lambda
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++    
++    buffer_output = StringIO()
++    t.write(buffer_output, format="html", formats={"a": lambda x: f"{x:.2e}"})
++    output = buffer_output.getvalue()
++    
++    # Check that the formatted values are present
++    assert "1.24e-24" in output
++    assert "3.23e-15" in output
++    
++    # Check that the unformatted values are NOT present
++    assert "1.23875234858e-24" not in output
++    assert "3.2348748432e-15" not in output
++
++    # Test case 2: Format string instead of lambda
++    buffer_output = StringIO()
++    t.write(buffer_output, format="html", formats={"a": ".3e"})
++    output = buffer_output.getvalue()
++    
++    assert "1.239e-24" in output
++    assert "3.235e-15" in output
++    assert "1.23875234858e-24" not in output
++
++    # Test case 3: Multiple columns with different formats
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2.567, 4.123)], names=('a', 'b'))
++    
++    buffer_output = StringIO()
++    t.write(buffer_output, format="html", formats={"a": ".2e", "b": ".1f"})
++    output = buffer_output.getvalue()
++    
++    assert "1.24e-24" in output
++    assert "3.23e-15" in output
++    assert "2.6" in output
++    assert "4.1" in output
++
++    # Test case 4: No formats specified (should use default formatting)
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++    
++    buffer_output = StringIO()
++    t.write(buffer_output, format="html")
++    output = buffer_output.getvalue()
++    
++    # Should contain the full precision values by default
++    assert "1.23875234858e-24" in output
++    assert "3.2348748432e-15" in output
++
++    # Test case 5: Column not in formats should be unaffected
++    t = Table([(1.23875234858e-24, 3.2348748432e-15), (2, 4)], names=('a', 'b'))
++    
++    buffer_output = StringIO()
++    t.write(buffer_output, format="html", formats={"a": ".2e"})
++    output = buffer_output.getvalue()
++    
++    # Column 'a' should be formatted
++    assert "1.24e-24" in output
++    assert "3.23e-15" in output
++    
++    # Column 'b' should be in default format
++    assert "<td>2</td>" in output
++    assert "<td>4</td>" in output
++
++
++if __name__ == "__main__":
++    test_html_formats()
++    print("All HTML formats tests passed! ✅")

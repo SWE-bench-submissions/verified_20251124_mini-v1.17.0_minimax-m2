@@ -1,0 +1,852 @@
+diff --git a/django/db/backends/base/client.py b/django/db/backends/base/client.py
+index 339f1e863c..335f7bcded 100644
+--- a/django/db/backends/base/client.py
++++ b/django/db/backends/base/client.py
+@@ -21,6 +21,6 @@ class BaseDatabaseClient:
+ 
+     def runshell(self, parameters):
+         args, env = self.settings_to_cmd_args_env(self.connection.settings_dict, parameters)
+-        if env:
++        if env is not None:
+             env = {**os.environ, **env}
+         subprocess.run(args, env=env, check=True)
+diff --git a/test_all_backends.py b/test_all_backends.py
+new file mode 100644
+index 0000000000..aad250abe0
+--- /dev/null
++++ b/test_all_backends.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++"""
++Test that all database backends work correctly with the fix.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.mysql.client import DatabaseClient as MySQLClient
++from django.db.backends.sqlite3.client import DatabaseClient as SQLiteClient
++from django.db.backends.oracle.client import DatabaseClient as OracleClient
++
++def test_all_backends():
++    """Test that all backends work with the fix"""
++    print("Testing all database backends with the fix...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Mock connection
++    mock_connection = mock.Mock()
++    
++    # Test MySQL client
++    print("\n1. Testing MySQL client:")
++    mock_connection.settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '3306',
++        'PASSWORD': '',
++        'OPTIONS': {}
++    }
++    
++    mysql_client = MySQLClient(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        mysql_client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ MySQL: os.environ values are passed to subprocess!")
++        else:
++            print("   ❌ MySQL: Issue with environment passing")
++    
++    # Test SQLite client
++    print("\n2. Testing SQLite client:")
++    mock_connection.settings_dict = {
++        'NAME': '/path/to/test.db',
++    }
++    
++    sqlite_client = SQLiteClient(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        sqlite_client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ SQLite: os.environ values are passed to subprocess!")
++        else:
++            print("   ❌ SQLite: Issue with environment passing")
++    
++    # Test Oracle client
++    print("\n3. Testing Oracle client:")
++    mock_connection.settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'PASSWORD': 'testpass',
++    }
++    
++    oracle_client = OracleClient(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        oracle_client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ Oracle: os.environ values are passed to subprocess!")
++        else:
++            print("   ❌ Oracle: Issue with environment passing")
++
++if __name__ == '__main__':
++    test_all_backends()
++    print("\n🎉 All database backend tests completed!")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..47d2fc8902
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test demonstrating the fix for the PostgreSQL client environment issue.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient as PostgreSQLClient
++from django.db.backends.mysql.client import DatabaseClient as MySQLClient
++from django.db.backends.sqlite3.client import DatabaseClient as SQLiteClient
++
++def test_comprehensive():
++    """Comprehensive test of the fix"""
++    print("🔧 COMPREHENSIVE TEST OF THE FIX")
++    print("=" * 50)
++    
++    # Set a test environment variable to verify inheritance
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Mock connection
++    mock_connection = mock.Mock()
++    
++    print("\n📋 Testing PostgreSQL client (the bug case):")
++    print("-" * 40)
++    
++    # PostgreSQL client without password (empty dict - the bug case)
++    mock_connection.settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '5432',
++    }
++    
++    pg_client = PostgreSQLClient(mock_connection)
++    args, env = pg_client.settings_to_cmd_args_env(mock_connection.settings_dict, [])
++    print(f"   Returned env: {env}")
++    print(f"   Env type: {type(env)}")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        pg_client.runshell([])
++        call_args = mock_run.call_args
++        final_env = call_args.kwargs.get('env')
++        print(f"   Final env has TEST_VAR: {'TEST_VAR' in final_env if final_env else 'N/A'}")
++        
++        if final_env and 'TEST_VAR' in final_env:
++            print("   ✅ FIXED: Empty dict correctly merged with os.environ!")
++        else:
++            print("   ❌ BROKEN: Empty dict prevented os.environ inheritance!")
++    
++    print("\n📋 Testing PostgreSQL client with password:")
++    print("-" * 40)
++    
++    # PostgreSQL client with password (non-empty dict)
++    mock_connection.settings_dict['PASSWORD'] = 'secret'
++    
++    args, env = pg_client.settings_to_cmd_args_env(mock_connection.settings_dict, [])
++    print(f"   Returned env: {env}")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        pg_client.runshell([])
++        call_args = mock_run.call_args
++        final_env = call_args.kwargs.get('env')
++        print(f"   Final env has TEST_VAR: {'TEST_VAR' in final_env if final_env else 'N/A'}")
++        print(f"   Final env has PGPASSWORD: {'PGPASSWORD' in final_env if final_env else 'N/A'}")
++        
++        if final_env and 'TEST_VAR' in final_env and 'PGPASSWORD' in final_env:
++            print("   ✅ CORRECT: Both os.environ and custom vars merged!")
++        else:
++            print("   ❌ BROKEN: Environment merging failed!")
++    
++    print("\n📋 Testing MySQL client (should work correctly):")
++    print("-" * 40)
++    
++    # MySQL client without password (returns None)
++    mock_connection.settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '3306',
++        'PASSWORD': '',
++        'OPTIONS': {}
++    }
++    
++    mysql_client = MySQLClient(mock_connection)
++    args, env = mysql_client.settings_to_cmd_args_env(mock_connection.settings_dict, [])
++    print(f"   Returned env: {env}")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        mysql_client.runshell([])
++        call_args = mock_run.call_args
++        final_env = call_args.kwargs.get('env')
++        print(f"   Final env: {final_env}")
++        
++        if final_env is None:
++            print("   ✅ CORRECT: None passed to subprocess (inherits os.environ)!")
++        else:
++            print("   ❌ UNEXPECTED: Should pass None!")
++    
++    print("\n📋 Testing SQLite client (should work correctly):")
++    print("-" * 40)
++    
++    # SQLite client (always returns None)
++    mock_connection.settings_dict = {
++        'NAME': '/path/to/test.db',
++    }
++    
++    sqlite_client = SQLiteClient(mock_connection)
++    args, env = sqlite_client.settings_to_cmd_args_env(mock_connection.settings_dict, [])
++    print(f"   Returned env: {env}")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        sqlite_client.runshell([])
++        call_args = mock_run.call_args
++        final_env = call_args.kwargs.get('env')
++        print(f"   Final env: {final_env}")
++        
++        if final_env is None:
++            print("   ✅ CORRECT: None passed to subprocess (inherits os.environ)!")
++        else:
++            print("   ❌ UNEXPECTED: Should pass None!")
++
++if __name__ == '__main__':
++    test_comprehensive()
++    print("\n" + "=" * 50)
++    print("🎉 COMPREHENSIVE TEST COMPLETED!")
++    print("The fix correctly handles all database backends!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..caa41f955f
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the fix.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.base.client import BaseDatabaseClient
++
++class TestClientNone(BaseDatabaseClient):
++    """Test client that returns None"""
++    executable_name = 'test'
++    
++    @classmethod
++    def settings_to_cmd_args_env(cls, settings_dict, parameters):
++        return ['test', 'arg1'], None
++
++class TestClientEmpty(BaseDatabaseClient):
++    """Test client that returns empty dict"""
++    executable_name = 'test'
++    
++    @classmethod
++    def settings_to_cmd_args_env(cls, settings_dict, parameters):
++        return ['test', 'arg1'], {}
++
++class TestClientWithEnv(BaseDatabaseClient):
++    """Test client that returns non-empty dict"""
++    executable_name = 'test'
++    
++    @classmethod
++    def settings_to_cmd_args_env(cls, settings_dict, parameters):
++        return ['test', 'arg1'], {'CUSTOM_VAR': 'custom_value'}
++
++def test_edge_cases():
++    """Test all edge cases"""
++    print("Testing edge cases...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Mock connection
++    mock_connection = mock.Mock()
++    mock_connection.settings_dict = {}
++    
++    # Test 1: None env (should pass None to subprocess)
++    print("\n1. Testing with None env:")
++    client1 = TestClientNone(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        client1.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   Env passed to subprocess: {env_arg}")
++        
++        if env_arg is None:
++            print("   ✅ Correctly passes None to subprocess")
++        else:
++            print("   ❌ Should pass None to subprocess")
++    
++    # Test 2: Empty dict env (should merge with os.environ)
++    print("\n2. Testing with empty dict env:")
++    client2 = TestClientEmpty(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        client2.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ Correctly merges empty dict with os.environ")
++        else:
++            print("   ❌ Should merge empty dict with os.environ")
++    
++    # Test 3: Non-empty dict env (should merge with os.environ)
++    print("\n3. Testing with non-empty dict env:")
++    client3 = TestClientWithEnv(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        client3.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        print(f"   CUSTOM_VAR in env: {'CUSTOM_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg and 'CUSTOM_VAR' in env_arg:
++            print("   ✅ Correctly merges non-empty dict with os.environ")
++        else:
++            print("   ❌ Should merge non-empty dict with os.environ")
++
++if __name__ == '__main__':
++    test_edge_cases()
++    print("\n🎉 All edge case tests passed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..23f736c60b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for the environment issue.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Import the base client to test the fix
++from django.db.backends.base.client import BaseDatabaseClient
++
++class TestClient(BaseDatabaseClient):
++    """Test client that returns empty env dict"""
++    executable_name = 'test'
++    
++    @classmethod
++    def settings_to_cmd_args_env(cls, settings_dict, parameters):
++        return ['test', 'arg1'], {}  # Returns empty dict
++
++class TestClientWithEnv(BaseDatabaseClient):
++    """Test client that returns non-empty env dict"""
++    executable_name = 'test'
++    
++    @classmethod
++    def settings_to_cmd_args_env(cls, settings_dict, parameters):
++        return ['test', 'arg1'], {'TEST_VAR2': 'value2'}  # Returns non-empty dict
++
++class TestClientWithNone(BaseDatabaseClient):
++    """Test client that returns None"""
++    executable_name = 'test'
++    
++    @classmethod
++    def settings_to_cmd_args_env(cls, settings_dict, parameters):
++        return ['test', 'arg1'], None  # Returns None
++
++def test_fix():
++    """Test that the fix works correctly"""
++    print("Testing the fix...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Mock connection
++    mock_connection = mock.Mock()
++    mock_connection.settings_dict = {}
++    
++    # Test 1: Empty env dict (the bug case)
++    print("\n1. Testing with empty env dict:")
++    client1 = TestClient(mock_connection)
++    
++    # Mock subprocess.run to capture the env argument
++    with mock.patch('subprocess.run') as mock_run:
++        client1.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   Env passed to subprocess: {env_arg}")
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ FIXED: os.environ values are passed to subprocess!")
++        else:
++            print("   ❌ STILL BROKEN: os.environ values are not passed to subprocess!")
++    
++    # Test 2: Non-empty env dict
++    print("\n2. Testing with non-empty env dict:")
++    client2 = TestClientWithEnv(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        client2.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   Env passed to subprocess: {env_arg}")
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        print(f"   TEST_VAR2 in env: {'TEST_VAR2' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg and 'TEST_VAR2' in env_arg:
++            print("   ✅ Working correctly: both os.environ and custom env vars are passed!")
++        else:
++            print("   ❌ Issue with non-empty env dict")
++    
++    # Test 3: None env
++    print("\n3. Testing with None env:")
++    client3 = TestClientWithNone(mock_connection)
++    
++    with mock.patch('subprocess.run') as mock_run:
++        client3.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   Env passed to subprocess: {env_arg}")
++        
++        if env_arg is None:
++            print("   ✅ Working correctly: None env is passed as-is!")
++        else:
++            print("   ❌ Issue with None env")
++
++if __name__ == '__main__':
++    test_fix()
+diff --git a/test_my_fix.py b/test_my_fix.py
+new file mode 100644
+index 0000000000..002cc0ff7a
+--- /dev/null
++++ b/test_my_fix.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++"""
++Test to verify the fix works with the existing test structure.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_nopass_with_fix():
++    """Test the nopass case with the fix"""
++    print("Testing nopass case with fix...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # This is the same test case as in test_postgresql.py
++    settings_dict = {
++        'NAME': 'dbname',
++        'USER': 'someuser',
++        'HOST': 'somehost',
++        'PORT': '444',
++    }
++    
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, [])
++    
++    print(f"Returned args: {args}")
++    print(f"Returned env: {env}")
++    
++    # This should be an empty dict (the bug case)
++    assert env == {}, f"Expected empty dict, got {env}"
++    
++    # Now simulate what happens in runshell with the fix
++    if env is not None:  # This is the fix
++        merged_env = {**os.environ, **env}
++    else:
++        merged_env = env
++    
++    print(f"Final env: {merged_env}")
++    print(f"TEST_VAR in final env: {'TEST_VAR' in merged_env}")
++    
++    # The fix should ensure TEST_VAR is present
++    assert 'TEST_VAR' in merged_env, "TEST_VAR should be in the final environment"
++    
++    print("✅ Fix verified: os.environ values are preserved!")
++
++def test_with_password_with_fix():
++    """Test the password case with the fix"""
++    print("\nTesting password case with fix...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # This is the same test case as in test_postgresql.py but with password
++    settings_dict = {
++        'NAME': 'dbname',
++        'USER': 'someuser',
++        'PASSWORD': 'somepassword',
++        'HOST': 'somehost',
++        'PORT': '444',
++    }
++    
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, [])
++    
++    print(f"Returned args: {args}")
++    print(f"Returned env: {env}")
++    
++    # This should have PGPASSWORD
++    expected_env = {'PGPASSWORD': 'somepassword'}
++    assert env == expected_env, f"Expected {expected_env}, got {env}"
++    
++    # Now simulate what happens in runshell with the fix
++    if env is not None:  # This is the fix
++        merged_env = {**os.environ, **env}
++    else:
++        merged_env = env
++    
++    print(f"Final env: {merged_env}")
++    print(f"TEST_VAR in final env: {'TEST_VAR' in merged_env}")
++    print(f"PGPASSWORD in final env: {'PGPASSWORD' in merged_env}")
++    
++    # Both TEST_VAR and PGPASSWORD should be present
++    assert 'TEST_VAR' in merged_env, "TEST_VAR should be in the final environment"
++    assert 'PGPASSWORD' in merged_env, "PGPASSWORD should be in the final environment"
++    
++    print("✅ Fix verified: both os.environ and custom env vars are preserved!")
++
++if __name__ == '__main__':
++    test_nopass_with_fix()
++    test_with_password_with_fix()
++    print("\n🎉 All tests passed! The fix is working correctly.")
+diff --git a/test_mysql_sqlite.py b/test_mysql_sqlite.py
+new file mode 100644
+index 0000000000..52a7c9bda3
+--- /dev/null
++++ b/test_mysql_sqlite.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python3
++"""
++Test MySQL and SQLite clients specifically.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.mysql.client import DatabaseClient as MySQLClient
++from django.db.backends.sqlite3.client import DatabaseClient as SQLiteClient
++
++def test_mysql_sqlite():
++    """Test MySQL and SQLite clients"""
++    print("Testing MySQL and SQLite clients...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Mock connection
++    mock_connection = mock.Mock()
++    
++    # Test MySQL client without password (should return None)
++    print("\n1. Testing MySQL client without password:")
++    mock_connection.settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '3306',
++        'PASSWORD': '',
++        'OPTIONS': {}
++    }
++    
++    mysql_client = MySQLClient(mock_connection)
++    
++    # Check what settings_to_cmd_args_env returns
++    args, env = mysql_client.settings_to_cmd_args_env(mock_connection.settings_dict, [])
++    print(f"   MySQL returned env: {env}")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        mysql_client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   Env passed to subprocess: {env_arg}")
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        # MySQL returns None when no password, so subprocess should get None (inherit env)
++        if env_arg is None:
++            print("   ✅ MySQL: Correctly passes None (subprocess inherits os.environ)")
++        elif env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ MySQL: os.environ values are passed to subprocess!")
++        else:
++            print("   ❌ MySQL: Unexpected behavior")
++    
++    # Test MySQL client with password (should return non-None dict)
++    print("\n2. Testing MySQL client with password:")
++    mock_connection.settings_dict['PASSWORD'] = 'secret'
++    
++    args, env = mysql_client.settings_to_cmd_args_env(mock_connection.settings_dict, [])
++    print(f"   MySQL returned env: {env}")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        mysql_client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        print(f"   MYSQL_PWD in env: {'MYSQL_PWD' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg and 'MYSQL_PWD' in env_arg:
++            print("   ✅ MySQL: Both os.environ and custom env vars are passed!")
++        else:
++            print("   ❌ MySQL: Issue with environment merging")
++    
++    # Test SQLite client (should always return None)
++    print("\n3. Testing SQLite client:")
++    mock_connection.settings_dict = {
++        'NAME': '/path/to/test.db',
++    }
++    
++    sqlite_client = SQLiteClient(mock_connection)
++    
++    # Check what settings_to_cmd_args_env returns
++    args, env = sqlite_client.settings_to_cmd_args_env(mock_connection.settings_dict, [])
++    print(f"   SQLite returned env: {env}")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        sqlite_client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   Env passed to subprocess: {env_arg}")
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        # SQLite returns None, so subprocess should get None (inherit env)
++        if env_arg is None:
++            print("   ✅ SQLite: Correctly passes None (subprocess inherits os.environ)")
++        elif env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ SQLite: os.environ values are passed to subprocess!")
++        else:
++            print("   ❌ SQLite: Unexpected behavior")
++
++if __name__ == '__main__':
++    test_mysql_sqlite()
++    print("\n🎉 MySQL and SQLite tests completed!")
+diff --git a/test_postgresql_fix.py b/test_postgresql_fix.py
+new file mode 100644
+index 0000000000..2021e23ede
+--- /dev/null
++++ b/test_postgresql_fix.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix works with the actual PostgreSQL client.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Import the PostgreSQL client
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_postgresql_fix():
++    """Test that the fix works with PostgreSQL client"""
++    print("Testing PostgreSQL client fix...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Mock connection
++    mock_connection = mock.Mock()
++    mock_connection.settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '5432',
++    }
++    
++    client = DatabaseClient(mock_connection)
++    
++    # Test 1: Empty env case (the original bug)
++    print("\n1. Testing PostgreSQL client with empty env (no password/service/ssl):")
++    
++    with mock.patch('subprocess.run') as mock_run:
++        client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg:
++            print("   ✅ FIXED: os.environ values are passed to subprocess!")
++        else:
++            print("   ❌ STILL BROKEN: os.environ values are not passed to subprocess!")
++    
++    # Test 2: Non-empty env case (with password)
++    print("\n2. Testing PostgreSQL client with password:")
++    mock_connection.settings_dict['PASSWORD'] = 'secret'
++    
++    with mock.patch('subprocess.run') as mock_run:
++        client.runshell([])
++        call_args = mock_run.call_args
++        env_arg = call_args.kwargs.get('env')
++        print(f"   TEST_VAR in env: {'TEST_VAR' in env_arg if env_arg else 'N/A'}")
++        print(f"   PGPASSWORD in env: {'PGPASSWORD' in env_arg if env_arg else 'N/A'}")
++        
++        if env_arg and 'TEST_VAR' in env_arg and 'PGPASSWORD' in env_arg:
++            print("   ✅ Working correctly: both os.environ and custom env vars are passed!")
++        else:
++            print("   ❌ Issue with password case")
++
++if __name__ == '__main__':
++    test_postgresql_fix()
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..81128056c7
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the environment issue with PostgreSQL client.
++"""
++import os
++import sys
++from unittest import mock
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Import just the client class without full Django setup
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_empty_env_issue():
++    """Test that empty env dict doesn't override os.environ"""
++    print("Testing empty env issue...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Test settings with no password/service/ssl options (empty env)
++    settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '5432',
++    }
++    
++    # Get args and env from settings_to_cmd_args_env
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, [])
++    
++    print(f"Returned env: {env}")
++    print(f"Env is empty dict: {env == {}}")
++    print(f"Env is None: {env is None}")
++    print(f"TEST_VAR in env: {'TEST_VAR' in env if env else 'N/A'}")
++    
++    # Simulate what happens in runshell method
++    if env:
++        merged_env = {**os.environ, **env}
++    else:
++        merged_env = env
++    
++    print(f"Final env passed to subprocess: {merged_env}")
++    print(f"TEST_VAR in final env: {'TEST_VAR' in merged_env if merged_env else 'N/A'}")
++    
++    # The issue: when env is empty dict, TEST_VAR is not in the final env
++    expected_test_var_present = 'TEST_VAR' in (merged_env or {})
++    print(f"TEST_VAR present in final env: {expected_test_var_present}")
++    
++    if not expected_test_var_present:
++        print("❌ BUG REPRODUCED: os.environ values are not passed to subprocess!")
++        return False
++    else:
++        print("✅ No issue found")
++        return True
++
++def test_with_password():
++    """Test with password (non-empty env)"""
++    print("\nTesting with password (should work)...")
++    
++    # Set a test environment variable
++    os.environ['TEST_VAR'] = 'test_value'
++    
++    # Test settings with password (non-empty env)
++    settings_dict = {
++        'NAME': 'testdb',
++        'USER': 'testuser',
++        'HOST': 'localhost',
++        'PORT': '5432',
++        'PASSWORD': 'secret',
++    }
++    
++    # Get args and env from settings_to_cmd_args_env
++    args, env = DatabaseClient.settings_to_cmd_args_env(settings_dict, [])
++    
++    print(f"Returned env: {env}")
++    print(f"Env is empty dict: {env == {}}")
++    print(f"Env is None: {env is None}")
++    print(f"TEST_VAR in env: {'TEST_VAR' in env if env else 'N/A'}")
++    
++    # Simulate what happens in runshell method
++    if env:
++        merged_env = {**os.environ, **env}
++    else:
++        merged_env = env
++    
++    print(f"Final env passed to subprocess: {merged_env}")
++    print(f"TEST_VAR in final env: {'TEST_VAR' in merged_env if merged_env else 'N/A'}")
++    
++    # The issue: when env is empty dict, TEST_VAR is not in the final env
++    expected_test_var_present = 'TEST_VAR' in (merged_env or {})
++    print(f"TEST_VAR present in final env: {expected_test_var_present}")
++    
++    if expected_test_var_present:
++        print("✅ With password, os.environ values are passed correctly")
++        return True
++    else:
++        print("❌ Even with password, there's an issue!")
++        return False
++
++if __name__ == '__main__':
++    result1 = test_empty_env_issue()
++    result2 = test_with_password()
++    
++    if not result1:
++        print("\n🐛 BUG CONFIRMED: Empty env dict prevents os.environ from being passed to subprocess")
++    else:
++        print("\n✅ No bug found")

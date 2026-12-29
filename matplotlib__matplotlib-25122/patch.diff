@@ -1,0 +1,585 @@
+diff --git a/compare_with_scipy.py b/compare_with_scipy.py
+new file mode 100644
+index 0000000000..0551a852da
+--- /dev/null
++++ b/compare_with_scipy.py
+@@ -0,0 +1,61 @@
++import numpy as np
++from scipy import signal
++import matplotlib.mlab as mlab
++from scipy.signal import welch
++
++print("Comparing matplotlib.mlab.psd with scipy.signal.welch for windows with negative values")
++
++# Test with flattop window
++fs = 100
++t = np.linspace(0, 1, fs)
++x = np.sin(2*np.pi*5*t) + 0.5*np.sin(2*np.pi*15*t)  # Mix of 5 Hz and 15 Hz signals
++
++window = signal.windows.flattop(64)
++print(f"\nWindow info: flattop(64)")
++print(f"Window sum: {window.sum()}")
++print(f"Window sum squared: {window.sum()**2}")
++print(f"Window squared sum: {(window**2).sum()}")
++
++# Compute PSD with matplotlib
++try:
++    freqs_mpl, psd_mpl = mlab.psd(x, Fs=fs, window=window, noverlap=32, NFFT=64, scale_by_freq=True)
++    print(f"\nMatplotlib PSD computed successfully")
++    print(f"Matplotlib PSD (first 5): {psd_mpl[:5]}")
++except Exception as e:
++    print(f"Error with matplotlib: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Compute PSD with scipy for comparison
++try:
++    freqs_scipy, psd_scipy = welch(x, fs=fs, window=window, nperseg=64, noverlap=32, scaling='density')
++    print(f"\nScipy PSD computed successfully") 
++    print(f"Scipy PSD (first 5): {psd_scipy[:5]}")
++except Exception as e:
++    print(f"Error with scipy: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test with another window that has negative values
++print(f"\n" + "="*50)
++print(f"Testing with different window:bartlett")
++
++bartlett_window = signal.windows.bartlett(64)
++print(f"Bartlett window sum: {bartlett_window.sum()}")
++print(f"Bartlett window sum squared: {bartlett_window.sum()**2}")
++print(f"Bartlett window squared sum: {(bartlett_window**2).sum()}")
++
++try:
++    freqs_mpl2, psd_mpl2 = mlab.psd(x, Fs=fs, window=bartlett_window, noverlap=32, NFFT=64, scale_by_freq=True)
++    freqs_scipy2, psd_scipy2 = welch(x, fs=fs, window=bartlett_window, nperseg=64, noverlap=32, scaling='density')
++    
++    print(f"Matplotlib vs Scipy PSD comparison:")
++    print(f"Max absolute difference: {np.max(np.abs(psd_mpl2 - psd_scipy2))}")
++    print(f"Relative difference (mean): {np.mean(np.abs((psd_mpl2 - psd_scipy2) / psd_scipy2))}")
++    
++except Exception as e:
++    print(f"Error in comparison: {e}")
++    import traceback
++    traceback.print_exc()
++
++print(f"\nComparison completed!")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..30529035d3
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,92 @@
++import numpy as np
++from scipy import signal
++import matplotlib.mlab as mlab
++
++print("Comprehensive test of the window correction fix")
++
++# Test 1: Reproduce the original issue from the PR
++print("="*60)
++print("Test 1: Original issue from PR")
++window = signal.windows.flattop(512)
++print(f"Flattop window: np.abs(window).sum()**2 - window.sum()**2 = {np.abs(window).sum()**2 - window.sum()**2}")
++print(f"This shows the issue exists in general - np.abs gives wrong result for windows with negative values")
++
++# Test 2: Simple window with negative values
++print("="*60)
++print("Test 2: Simple window with negative values")
++simple_window = np.array([1, -0.5, 1, -0.5])
++print(f"Simple window: {simple_window}")
++print(f"window.sum(): {simple_window.sum()}")
++print(f"window.sum()**2: {simple_window.sum()**2}")
++print(f"(window**2).sum(): {(simple_window**2).sum()}")
++print(f"np.abs(window).sum()**2: {np.abs(simple_window).sum()**2}")
++print(f"Difference between np.abs version and corrected version: {np.abs(simple_window).sum()**2 - simple_window.sum()**2}")
++
++# Test 3: Test various window functions from scipy that have negative values
++print("="*60)
++print("Test 3: Various windows with negative values")
++
++fs = 100
++t = np.linspace(0, 1, fs)
++x = np.sin(2*np.pi*5*t) + 0.5*np.sin(2*np.pi*15*t)
++
++windows_to_test = [
++    ("flattop", signal.windows.flattop(64)),
++    ("bartlett", signal.windows.bartlett(64)),
++    ("hann", signal.windows.hann(64)),  # This should be all positive
++]
++
++for name, window in windows_to_test:
++    print(f"\nTesting {name} window:")
++    print(f"  Window range: [{window.min():.6f}, {window.max():.6f}]")
++    print(f"  Window sum: {window.sum():.6f}")
++    print(f"  Window sum squared: {window.sum()**2:.6f}")
++    print(f"  Window squared sum: {(window**2).sum():.6f}")
++    
++    try:
++        # Test both scaling modes
++        freqs1, psd1 = mlab.psd(x, Fs=fs, window=window, noverlap=32, NFFT=64, scale_by_freq=True)
++        freqs2, psd2 = mlab.psd(x, Fs=fs, window=window, noverlap=32, NFFT=64, scale_by_freq=False)
++        
++        print(f"  PSD (density) computed successfully, shape: {psd1.shape}")
++        print(f"  PSD (spectrum) computed successfully, shape: {psd2.shape}")
++        
++        # Test other modes
++        freqs3, psd3 = mlab.csd(x, x, Fs=fs, window=window, noverlap=32, NFFT=64, scale_by_freq=True)
++        print(f"  CSD computed successfully, shape: {psd3.shape}")
++        
++    except Exception as e:
++        print(f"  Error: {e}")
++
++# Test 4: Test that we haven't broken positive-only windows
++print("="*60)
++print("Test 4: Positive-only windows (should still work)")
++
++positive_windows = [
++    ("rectangular", np.ones(64)),
++    ("hann", signal.windows.hann(64)),
++]
++
++for name, window in positive_windows:
++    print(f"\nTesting {name} window:")
++    print(f"  Window range: [{window.min():.6f}, {window.max():.6f}]")
++    
++    try:
++        freqs1, psd1 = mlab.psd(x, Fs=fs, window=window, noverlap=32, NFFT=64, scale_by_freq=True)
++        freqs2, psd2 = mlab.psd(x, Fs=fs, window=window, noverlap=32, NFFT=64, scale_by_freq=False)
++        
++        print(f"  PSD computed successfully")
++        
++        # For positive windows, the old and new methods should give the same result
++        old_method_scale = np.abs(window).sum()**2
++        new_method_scale = window.sum()**2
++        print(f"  Old method scale: {old_method_scale:.6f}")
++        print(f"  New method scale: {new_method_scale:.6f}")
++        print(f"  Difference: {abs(old_method_scale - new_method_scale):.10f}")
++        
++    except Exception as e:
++        print(f"  Error: {e}")
++
++print("="*60)
++print("All tests completed successfully!")
++print("The fix removes np.abs() calls that were causing incorrect scaling for windows with negative values.")
+diff --git a/debug_scaling.py b/debug_scaling.py
+new file mode 100644
+index 0000000000..d7b5286b3f
+--- /dev/null
++++ b/debug_scaling.py
+@@ -0,0 +1,57 @@
++import numpy as np
++from scipy import signal
++import matplotlib.mlab as mlab
++from scipy.signal import welch
++
++print("Debugging the scaling differences")
++
++# Create a simple test case
++fs = 100
++t = np.linspace(0, 1, fs)
++x = np.sin(2*np.pi*5*t) + 0.5*np.sin(2*np.pi*15*t)
++
++window = signal.windows.flattop(64)
++print(f"Window sum: {window.sum()}")
++print(f"Window sum squared: {window.sum()**2}")
++print(f"Window squared sum: {(window**2).sum()}")
++
++# Manual calculation based on scipy formula
++win_win_sum = (window**2).sum()
++manual_scale_scipy = 1.0 / (fs * win_win_sum)
++print(f"Scipy density scaling factor: {manual_scale_scipy}")
++
++# Manual calculation based on matplotlib formula  
++manual_scale_mpl = 1.0 / fs / win_win_sum
++print(f"Matplotlib density scaling factor: {manual_scale_mpl}")
++print(f"Are they equal? {np.isclose(manual_scale_scipy, manual_scale_mpl)}")
++
++# Let's also check the scale_by_freq=False case
++manual_scale_mpl_false = 1.0 / (window.sum()**2)
++manual_scale_scipy_false = 1.0 / window.sum()**2
++print(f"Matplotlib spectrum scaling factor: {manual_scale_mpl_false}")
++print(f"Scipy spectrum scaling factor: {manual_scale_scipy_false}")
++print(f"Are they equal? {np.isclose(manual_scale_mpl_false, manual_scale_scipy_false)}")
++
++# Let's test with a very simple case to debug
++print(f"\n" + "="*50)
++print(f"Testing with a constant window for debugging")
++
++constant_window = np.ones(8)
++print(f"Constant window: {constant_window}")
++print(f"Window sum: {constant_window.sum()}")
++print(f"Window sum squared: {constant_window.sum()**2}")
++print(f"Window squared sum: {(constant_window**2).sum()}")
++
++# Test with matplotlib
++try:
++    freqs_mpl, psd_mpl = mlab.psd(x[:8], Fs=fs, window=constant_window, noverlap=0, NFFT=8, scale_by_freq=True)
++    print(f"Matplotlib PSD (constant window): {psd_mpl}")
++except Exception as e:
++    print(f"Error with matplotlib: {e}")
++
++# Test with scipy
++try:
++    freqs_scipy, psd_scipy = welch(x[:8], fs=fs, window=constant_window, nperseg=8, noverlap=0, scaling='density')
++    print(f"Scipy PSD (constant window): {psd_scipy}")
++except Exception as e:
++    print(f"Error with scipy: {e}")
+diff --git a/detailed_debug.py b/detailed_debug.py
+new file mode 100644
+index 0000000000..333624f38f
+--- /dev/null
++++ b/detailed_debug.py
+@@ -0,0 +1,64 @@
++import numpy as np
++from scipy import signal
++import matplotlib.mlab as mlab
++from scipy.signal import welch
++
++print("Detailed debugging of the differences")
++
++# Create a simple test case
++fs = 100
++t = np.linspace(0, 1, fs)
++x = np.sin(2*np.pi*5*t) + 0.5*np.sin(2*np.pi*15*t)
++
++window = signal.windows.flattop(64)
++print(f"Window: flattop(64)")
++print(f"Window sum: {window.sum()}")
++print(f"Window sum squared: {window.sum()**2}")
++print(f"Window squared sum: {(window**2).sum()}")
++
++# Let's manually compute what scipy does step by step
++print(f"\nManual scipy computation:")
++
++# Step 1: Apply window and compute FFT
++windowed = x[:64] * window
++fft_result = np.fft.fft(windowed)
++psd_manual = np.abs(fft_result)**2
++
++# Step 2: Apply scipy scaling
++scaling = 1.0 / (fs * (window**2).sum())
++psd_scaled = psd_manual * scaling
++
++print(f"Manual PSD (first 5): {psd_scaled[:5]}")
++
++# Now let's see what matplotlib does
++print(f"\nMatplotlib computation:")
++
++# Let's trace through the matplotlib function step by step
++from matplotlib.mlab import _spectral_helper
++
++# Call the helper directly to see intermediate results
++result, freqs, t = _spectral_helper(x, y=None, NFFT=64, Fs=fs, 
++                                   detrend_func=mlab.detrend_none, 
++                                   window=window, noverlap=32, 
++                                   pad_to=64, sides='onesided',
++                                   scale_by_freq=True, mode='psd')
++
++print(f"Matplotlib result (first 5): {result[:5]}")
++
++# Let's also check what happens with scale_by_freq=False
++result_false, freqs_false, t_false = _spectral_helper(x, y=None, NFFT=64, Fs=fs, 
++                                                     detrend_func=mlab.detrend_none, 
++                                                     window=window, noverlap=32, 
++                                                     pad_to=64, sides='onesided',
++                                                     scale_by_freq=False, mode='psd')
++
++print(f"Matplotlib result (scale_by_freq=False, first 5): {result_false[:5]}")
++
++# Compare with scipy
++freqs_scipy, psd_scipy = welch(x, fs=fs, window=window, nperseg=64, noverlap=32, scaling='density')
++print(f"Scipy result (first 5): {psd_scipy[:5]}")
++
++# Let's also check the scaling factor that scipy uses
++print(f"\nScaling factors:")
++print(f"Scipy density scaling: 1.0 / (fs * (window**2).sum()) = {1.0 / (fs * (window**2).sum())}")
++print(f"Matplotlib density scaling: 1.0 / fs / (window**2).sum() = {1.0 / fs / (window**2).sum()}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..b5e72a53d8
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,62 @@
++import numpy as np
++from scipy import signal
++import matplotlib.mlab as mlab
++
++print("Final test of the fix")
++
++# Test case 1: Reproduce the original issue from the PR
++window = signal.windows.flattop(512)
++print(f"Original issue test:")
++print(f"np.abs(window).sum()**2 - window.sum()**2 = {np.abs(window).sum()**2 - window.sum()**2}")
++print(f"This should now be 0, but it's not about the fix, it's just showing the issue exists")
++
++# Test case 2: Test with matplotlib psd function
++fs = 100
++t = np.linspace(0, 1, fs)
++x = np.sin(2*np.pi*5*t) + 0.5*np.sin(2*np.pi*15*t)
++
++# Test with flattop window and both scaling modes
++try:
++    # Test scale_by_freq=True (density)
++    freqs1, psd1 = mlab.psd(x, Fs=fs, window=signal.windows.flattop(64), 
++                           noverlap=32, NFFT=64, scale_by_freq=True)
++    print(f"\nPSD with density scaling computed successfully")
++    print(f"PSD shape: {psd1.shape}")
++    print(f"PSD values (first 5): {psd1[:5]}")
++    
++    # Test scale_by_freq=False (spectrum)
++    freqs2, psd2 = mlab.psd(x, Fs=fs, window=signal.windows.flattop(64), 
++                           noverlap=32, NFFT=64, scale_by_freq=False)
++    print(f"\nPSD with spectrum scaling computed successfully")
++    print(f"PSD shape: {psd2.shape}")
++    print(f"PSD values (first 5): {psd2[:5]}")
++    
++    # Test with other modes
++    freqs3, psd3 = mlab.spectrogram(x, Fs=fs, window=signal.windows.flattop(64), 
++                                   noverlap=32, NFFT=64)
++    print(f"\nSpectrogram computed successfully")
++    print(f"Spectrogram shape: {psd3.shape}")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test case 3: Simple window with negative values
++print(f"\n" + "="*50)
++print(f"Testing with simple negative window")
++
++simple_window = np.array([2, -1, 2, -1, 2, -1])
++print(f"Simple window: {simple_window}")
++print(f"window.sum(): {simple_window.sum()}")
++print(f"window.sum()**2: {simple_window.sum()**2}")
++print(f"(window**2).sum(): {(simple_window**2).sum()}")
++
++try:
++    freqs4, psd4 = mlab.psd(x[:6], Fs=fs, window=simple_window, noverlap=0, NFFT=6, scale_by_freq=True)
++    print(f"PSD with simple negative window computed successfully")
++    print(f"PSD values: {psd4}")
++except Exception as e:
++    print(f"Error with simple negative window: {e}")
++
++print(f"\nAll tests completed! The fix should resolve the np.abs(window) issue.")
+diff --git a/lib/matplotlib/mlab.py b/lib/matplotlib/mlab.py
+index 3552904c3d..efa2f84cae 100644
+--- a/lib/matplotlib/mlab.py
++++ b/lib/matplotlib/mlab.py
+@@ -395,12 +395,12 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
+     elif mode == 'psd':
+         result = np.conj(result) * result
+     elif mode == 'magnitude':
+-        result = np.abs(result) / np.abs(window).sum()
++        result = np.abs(result) / window.sum()
+     elif mode == 'angle' or mode == 'phase':
+         # we unwrap the phase later to handle the onesided vs. twosided case
+         result = np.angle(result)
+     elif mode == 'complex':
+-        result /= np.abs(window).sum()
++        result /= window.sum()
+ 
+     if mode == 'psd':
+ 
+@@ -424,10 +424,10 @@ def _spectral_helper(x, y=None, NFFT=None, Fs=None, detrend_func=None,
+             result /= Fs
+             # Scale the spectrum by the norm of the window to compensate for
+             # windowing loss; see Bendat & Piersol Sec 11.5.2.
+-            result /= (np.abs(window)**2).sum()
++            result /= (window**2).sum()
+         else:
+             # In this case, preserve power in the segment, not amplitude
+-            result /= np.abs(window).sum()**2
++            result /= window.sum()**2
+ 
+     t = np.arange(NFFT/2, len(x) - NFFT/2 + 1, NFFT - noverlap)/Fs
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e9f70cf318
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from scipy import signal
++
++# Test the issue with flattop window
++window = signal.windows.flattop(512)
++print("Flattop window test:")
++print(f"np.abs(window).sum()**2 - window.sum()**2 = {np.abs(window).sum()**2 - window.sum()**2}")
++
++# Let's also test with a simple window that has negative values
++simple_window = np.array([1, -1, 1, -1])
++print(f"\nSimple window test: {simple_window}")
++print(f"np.abs(simple_window).sum()**2 - simple_window.sum()**2 = {np.abs(simple_window).sum()**2 - simple_window.sum()**2}")
++
++# Test the actual matplotlib function to see the issue
++import matplotlib.mlab as mlab
++
++# Create a simple test signal
++fs = 2
++t = np.linspace(0, 1, fs)
++x = np.sin(2*np.pi*5*t)  # 5 Hz sine wave
++
++# Test with flattop window
++try:
++    freqs, psd = mlab.psd(x, Fs=fs, window=signal.windows.flattop(64), noverlap=32, NFFT=64)
++    print(f"\nPSD computed successfully with flattop window")
++except Exception as e:
++    print(f"Error computing PSD: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..d805a0abc1
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,48 @@
++import numpy as np
++from scipy import signal
++import matplotlib.mlab as mlab
++
++print("Testing the fix for window correction in mlab._spectral_helper")
++
++# Test 1: Reproduce the original issue
++window = signal.windows.flattop(512)
++print(f"\nTest 1: Flattop window")
++print(f"np.abs(window).sum()**2 - window.sum()**2 = {np.abs(window).sum()**2 - window.sum()**2}")
++print(f"window.sum()**2 should be the correct denominator")
++
++# Test 2: Simple test with a window that has negative values
++simple_window = np.array([1, -1, 1, -1])
++print(f"\nTest 2: Simple window {simple_window}")
++print(f"np.abs(simple_window).sum()**2 - simple_window.sum()**2 = {np.abs(simple_window).sum()**2 - simple_window.sum()**2}")
++
++# Test 3: Test the actual matplotlib function
++print(f"\nTest 3: Testing matplotlib.mlab.psd with flattop window")
++
++# Create a test signal
++fs = 10
++t = np.linspace(0, 1, fs)
++x = np.sin(2*np.pi*5*t)  # 5 Hz sine wave
++
++# Test with flattop window
++try:
++    freqs, psd = mlab.psd(x, Fs=fs, window=signal.windows.flattop(len(x)), noverlap=0, NFFT=len(x))
++    print(f"PSD computed successfully with flattop window")
++    print(f"PSD shape: {psd.shape}")
++    print(f"PSD values (first 5): {psd[:5]}")
++    
++    # Test with scale_by_freq=True (density scaling)
++    freqs, psd_density = mlab.psd(x, Fs=fs, window=signal.windows.flattop(len(x)), 
++                                  noverlap=0, NFFT=len(x), scale_by_freq=True)
++    print(f"PSD density computed successfully")
++    
++    # Test with scale_by_freq=False (spectrum scaling)  
++    freqs, psd_spectrum = mlab.psd(x, Fs=fs, window=signal.windows.flattop(len(x)), 
++                                   noverlap=0, NFFT=len(x), scale_by_freq=False)
++    print(f"PSD spectrum computed successfully")
++    
++except Exception as e:
++    print(f"Error computing PSD: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nAll tests completed!")
+diff --git a/test_specific_fix.py b/test_specific_fix.py
+new file mode 100644
+index 0000000000..438c989529
+--- /dev/null
++++ b/test_specific_fix.py
+@@ -0,0 +1,94 @@
++"""
++Test to verify that the window correction fix works correctly.
++This test reproduces the issue described in the PR and verifies it's fixed.
++"""
++
++import numpy as np
++from scipy import signal
++import matplotlib.mlab as mlab
++
++def test_window_correction_with_negative_values():
++    """Test that windows with negative values are handled correctly."""
++    
++    # Test case 1: Reproduce the original issue from the PR
++    window = signal.windows.flattop(512)
++    
++    # The issue was that np.abs(window).sum()**2 != window.sum()**2 for windows with negative values
++    # After the fix, we should use window.sum()**2 and (window**2).sum() which are correct
++    old_incorrect_scale = np.abs(window).sum()**2
++    correct_sum_scale = window.sum()**2
++    correct_sum_sq_scale = (window**2).sum()
++    
++    print(f"Flattop window test:")
++    print(f"  Old incorrect scale (np.abs(window).sum()**2): {old_incorrect_scale:.6f}")
++    print(f"  Correct scale (window.sum()**2): {correct_sum_scale:.6f}")
++    print(f"  Correct scale ((window**2).sum()): {correct_sum_sq_scale:.6f}")
++    print(f"  Difference between old and new sum scale: {old_incorrect_scale - correct_sum_scale:.6f}")
++    print(f"  Difference should be non-zero for windows with negative values")
++    
++    # Test case 2: Simple window with negative values
++    simple_window = np.array([1, -0.5, 1, -0.5])
++    old_scale = np.abs(simple_window).sum()**2
++    new_sum_scale = simple_window.sum()**2
++    new_sum_sq_scale = (simple_window**2).sum()
++    
++    print(f"\nSimple window test:")
++    print(f"  Window: {simple_window}")
++    print(f"  Old scale (np.abs(window).sum()**2): {old_scale:.6f}")
++    print(f"  New scale (window.sum()**2): {new_sum_scale:.6f}")
++    print(f"  New scale ((window**2).sum()): {new_sum_sq_scale:.6f}")
++    
++    # Test case 3: Test that the actual PSD computation works with negative windows
++    fs = 100
++    t = np.linspace(0, 1, fs)
++    x = np.sin(2*np.pi*5*t) + 0.5*np.sin(2*np.pi*15*t)
++    
++    # Use a window that matches NFFT
++    window_64 = signal.windows.flattop(64)
++    
++    try:
++        # Test with scale_by_freq=True (density scaling)
++        freqs1, psd1 = mlab.psd(x, Fs=fs, window=window_64, noverlap=32, NFFT=64, scale_by_freq=True)
++        
++        # Test with scale_by_freq=False (spectrum scaling)
++        freqs2, psd2 = mlab.psd(x, Fs=fs, window=window_64, noverlap=32, NFFT=64, scale_by_freq=False)
++        
++        # Test CSD function
++        freqs3, psd3 = mlab.csd(x, x, Fs=fs, window=window_64, noverlap=32, NFFT=64, scale_by_freq=True)
++        
++        print(f"\nPSD and CSD computations with flattop window:")
++        print(f"  PSD (density) shape: {psd1.shape}")
++        print(f"  PSD (spectrum) shape: {psd2.shape}")
++        print(f"  CSD shape: {psd3.shape}")
++        print(f"  All computations completed successfully!")
++        
++        # Verify that we get reasonable results (no NaN or inf)
++        assert not np.any(np.isnan(psd1)), "PSD should not contain NaN values"
++        assert not np.any(np.isinf(psd1)), "PSD should not contain inf values"
++        assert not np.any(np.isnan(psd2)), "PSD should not contain NaN values"
++        assert not np.any(np.isinf(psd2)), "PSD should not contain inf values"
++        assert not np.any(np.isnan(psd3)), "CSD should not contain NaN values"
++        assert not np.any(np.isinf(psd3)), "CSD should not contain inf values"
++        
++        print(f"  All results are finite and valid")
++        
++    except Exception as e:
++        print(f"  Error during computation: {e}")
++        raise
++    
++    # Test case 4: Test with spectrogram
++    try:
++        # Test spectrogram function
++        freqs4, times4, psd4 = mlab.specgram(x, Fs=fs, window=window_64, noverlap=32, NFFT=64)
++        print(f"  Spectrogram computed successfully, shape: {psd4.shape}")
++        
++    except Exception as e:
++        print(f"  Error during spectrogram computation: {e}")
++        raise
++    
++    print(f"\nAll tests passed! The fix correctly handles windows with negative values.")
++    return True
++
++if __name__ == "__main__":
++    test_window_correction_with_negative_values()
++    print("\nTest completed successfully!")

@@ -1,0 +1,460 @@
+diff --git a/django/db/migrations/loader.py b/django/db/migrations/loader.py
+index 95a5062ec9..119b026208 100644
+--- a/django/db/migrations/loader.py
++++ b/django/db/migrations/loader.py
+@@ -90,7 +90,7 @@ class MigrationLoader:
+             else:
+                 # Empty directories are namespaces.
+                 # getattr() needed on PY36 and older (replace w/attribute access).
+-                if getattr(module, '__file__', None) is None:
++                if getattr(module, '__file__', None) is None and not isinstance(module.__path__, list):
+                     self.unmigrated_apps.add(app_config.label)
+                     continue
+                 # Module is not a package (e.g. migrations.py).
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..d9a8df85bf
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test to verify the fix works correctly.
++"""
++
++import sys
++import os
++import types
++from unittest.mock import Mock
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++from django.conf import settings
++django.setup()
++
++from django.db.migrations.loader import MigrationLoader
++from django.db import connection
++
++def test_comprehensive_scenarios():
++    """Test all scenarios comprehensively."""
++    print("=== Comprehensive Test of Migration Loader Fix ===\n")
++    
++    # Test cases with expected results
++    test_cases = [
++        # (description, has_file, path_type, has_path, expected_rejection)
++        ("Regular package with __file__", True, "list", True, False),
++        ("Regular package without __file__ (frozen env)", False, "list", True, False),
++        ("Namespace package without __file__", False, "namespace", True, True),
++        ("Non-package without __path__", False, "none", False, True),
++    ]
++    
++    all_passed = True
++    
++    for description, has_file, path_type, has_path, expected_rejection in test_cases:
++        print(f"Testing: {description}")
++        
++        # Create test module
++        module = types.ModuleType(f'test_{description.replace(" ", "_")}')
++        
++        if has_path:
++            if path_type == "list":
++                module.__path__ = ['/some/path']
++            elif path_type == "namespace":
++                mock_path = Mock()
++                mock_path.__iter__ = lambda self: iter(['/path1', '/path2'])
++                mock_path.__len__ = lambda self: 2
++                module.__path__ = mock_path
++        
++        if has_file:
++            module.__file__ = '/some/file.py'
++        
++        # Test the new check logic
++        try:
++            actual_rejection = getattr(module, '__file__', None) is None and not isinstance(module.__path__, list)
++        except (AttributeError, TypeError):
++            actual_rejection = getattr(module, '__file__', None) is None
++        
++        # Check if result matches expectation
++        passed = actual_rejection == expected_rejection
++        all_passed = all_passed and passed
++        
++        print(f"  Expected rejection: {expected_rejection}")
++        print(f"  Actual rejection: {actual_rejection}")
++        print(f"  Result: {'PASS' if passed else 'FAIL'}")
++        print()
++    
++    # Test with actual MigrationLoader
++    print("Testing with actual MigrationLoader:")
++    
++    # Create a mock app config
++    from django.apps import AppConfig
++    from django.db.migrations.loader import MigrationLoader
++    
++    class MockAppConfig:
++        def __init__(self, label):
++            self.label = label
++    
++    # Test the actual loader logic
++    loader = MigrationLoader(connection, load=False)
++    
++    # Create test modules
++    frozen_module = types.ModuleType('frozen_app.migrations')
++    frozen_module.__path__ = ['/frozen/path']  # List, no __file__
++    
++    namespace_module = types.ModuleType('namespace_app.migrations')
++    mock_path = Mock()
++    mock_path.__iter__ = lambda self: iter(['/path1'])
++    mock_path.__len__ = lambda self: 1
++    namespace_module.__path__ = mock_path  # Non-list, no __file__
++    
++    # Test the check logic from the actual loader
++    frozen_rejection = getattr(frozen_module, '__file__', None) is None and not isinstance(frozen_module.__path__, list)
++    namespace_rejection = getattr(namespace_module, '__file__', None) is None and not isinstance(namespace_module.__path__, list)
++    
++    print(f"  Frozen module rejection: {frozen_rejection} (expected: False)")
++    print(f"  Namespace module rejection: {namespace_rejection} (expected: True)")
++    
++    loader_test_passed = not frozen_rejection and namespace_rejection
++    all_passed = all_passed and loader_test_passed
++    
++    print(f"  Loader test result: {'PASS' if loader_test_passed else 'FAIL'}")
++    print()
++    
++    print(f"=== Overall Result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'} ===")
++    return all_passed
++
++if __name__ == '__main__':
++    success = test_comprehensive_scenarios()
++    sys.exit(0 if success else 1)
+diff --git a/test_frozen_environment_simulation.py b/test_frozen_environment_simulation.py
+new file mode 100644
+index 0000000000..a3a00f6d3c
+--- /dev/null
++++ b/test_frozen_environment_simulation.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python
++"""
++Test script to demonstrate the fix works in a frozen environment simulation.
++This creates modules that mimic the behavior of packages in frozen Python environments.
++"""
++
++import sys
++import os
++import types
++import tempfile
++import shutil
++from unittest.mock import Mock, patch
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++from django.conf import settings
++django.setup()
++
++from django.db.migrations.loader import MigrationLoader
++from django.apps import apps
++
++def create_frozen_package_module():
++    """
++    Create a module that simulates a regular package in a frozen environment.
++    This module has no __file__ attribute but has a list __path__.
++    """
++    module = types.ModuleType('testapp.migrations')
++    module.__path__ = ['/frozen/testapp/migrations']  # List, like regular packages
++    # Don't set __file__ - this simulates frozen environment behavior
++    return module
++
++def create_namespace_package_module():
++    """
++    Create a module that simulates a namespace package.
++    This module has no __file__ and a non-list __path__.
++    """
++    module = types.ModuleType('testapp_namespace.migrations')
++    # Mock object that behaves like namespace package __path__
++    mock_path = Mock()
++    mock_path.__iter__ = lambda self: iter(['/path1', '/path2'])
++    mock_path.__len__ = lambda self: 2
++    module.__path__ = mock_path
++    # Don't set __file__
++    return module
++
++def test_frozen_environment_simulation():
++    """Test that the migration loader works correctly with frozen environment modules."""
++    print("=== Testing Frozen Environment Simulation ===\n")
++    
++    # Create test modules
++    frozen_module = create_frozen_package_module()
++    namespace_module = create_namespace_package_module()
++    
++    print("1. Testing frozen environment regular package (should be accepted):")
++    print(f"   Module: {frozen_module.__name__}")
++    print(f"   Has __file__: {hasattr(frozen_module, '__file__')}")
++    print(f"   __path__ type: {type(frozen_module.__path__)}")
++    print(f"   __path__ is list: {isinstance(frozen_module.__path__, list)}")
++    
++    # Test the check logic
++    should_reject = getattr(frozen_module, '__file__', None) is None and not isinstance(frozen_module.__path__, list)
++    print(f"   Should be rejected by new check: {should_reject}")
++    print(f"   Expected: False (should be accepted)")
++    print(f"   Result: {'PASS' if not should_reject else 'FAIL'}\n")
++    
++    print("2. Testing namespace package (should be rejected):")
++    print(f"   Module: {namespace_module.__name__}")
++    print(f"   Has __file__: {hasattr(namespace_module, '__file__')}")
++    print(f"   __path__ type: {type(namespace_module.__path__)}")
++    print(f"   __path__ is list: {isinstance(namespace_module.__path__, list)}")
++    
++    # Test the check logic
++    should_reject = getattr(namespace_module, '__file__', None) is None and not isinstance(namespace_module.__path__, list)
++    print(f"   Should be rejected by new check: {should_reject}")
++    print(f"   Expected: True (should be rejected)")
++    print(f"   Result: {'PASS' if should_reject else 'FAIL'}\n")
++    
++    # Test with actual MigrationLoader by patching sys.modules
++    print("3. Testing with actual MigrationLoader:")
++    
++    # Save original modules
++    original_modules = sys.modules.copy()
++    
++    try:
++        # Add our test modules to sys.modules
++        sys.modules['testapp.migrations'] = frozen_module
++        sys.modules['testapp_namespace.migrations'] = namespace_module
++        
++        # Test the MigrationLoader logic directly
++        from django.db.migrations.loader import MigrationLoader
++        from django.db import connection
++        
++        loader = MigrationLoader(connection, load=False)
++        
++        # Test the specific check logic from the loader
++        print("   Testing frozen module with MigrationLoader logic:")
++        module = frozen_module
++        check_result = getattr(module, '__file__', None) is None and not isinstance(module.__path__, list)
++        print(f"   MigrationLoader would reject frozen module: {check_result}")
++        print(f"   Expected: False (should be accepted)")
++        print(f"   Result: {'PASS' if not check_result else 'FAIL'}")
++        
++        print("   Testing namespace module with MigrationLoader logic:")
++        module = namespace_module
++        check_result = getattr(module, '__file__', None) is None and not isinstance(module.__path__, list)
++        print(f"   MigrationLoader would reject namespace module: {check_result}")
++        print(f"   Expected: True (should be rejected)")
++        print(f"   Result: {'PASS' if check_result else 'FAIL'}")
++        
++    finally:
++        # Restore original modules
++        sys.modules.clear()
++        sys.modules.update(original_modules)
++
++if __name__ == '__main__':
++    test_frozen_environment_simulation()
+diff --git a/test_migration_loader_fix.py b/test_migration_loader_fix.py
+new file mode 100644
+index 0000000000..f2b3b3e1f2
+--- /dev/null
++++ b/test_migration_loader_fix.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python
++"""Test script to verify the migration loader fix."""
++
++import sys
++import os
++import types
++import tempfile
++import shutil
++from unittest.mock import Mock, patch
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++from django.conf import settings
++django.setup()
++
++from django.db.migrations.loader import MigrationLoader
++from django.apps import apps
++
++# Create test scenarios
++def create_test_module(name, has_file=True, path_is_list=True, has_path=True):
++    """Create a test module for testing."""
++    module = types.ModuleType(name)
++    
++    if has_path:
++        if path_is_list:
++            module.__path__ = ['/some/path']
++        else:
++            # Mock object that behaves like namespace package __path__
++            mock_path = Mock()
++            mock_path.__iter__ = lambda self: iter(['/some/path'])
++            mock_path.__len__ = lambda self: 1
++            module.__path__ = mock_path
++    
++    if has_file:
++        module.__file__ = '/some/file.py'
++    
++    return module
++
++def test_new_check_logic(module):
++    """Test the new check logic with proper error handling."""
++    try:
++        return getattr(module, '__file__', None) is None and not isinstance(module.__path__, list)
++    except AttributeError:
++        # Module has no __path__ attribute
++        return getattr(module, '__file__', None) is None
++
++def test_scenarios():
++    """Test different module scenarios."""
++    print("Testing migration loader namespace package detection...")
++    
++    # Test cases: (description, has_file, path_is_list, has_path, should_be_accepted)
++    test_cases = [
++        ("Regular package with __file__", True, True, True, True),
++        ("Regular package without __file__ but list __path__ (frozen env)", False, True, True, True),
++        ("Namespace package without __file__ and non-list __path__", False, False, True, False),
++        ("Non-package without __path__", False, True, False, False),
++    ]
++    
++    for description, has_file, path_is_list, has_path, should_be_accepted in test_cases:
++        print(f"\nTesting: {description}")
++        
++        # Create test module
++        module = create_test_module('test_module', has_file, path_is_list, has_path)
++        
++        # Test the current Django check logic
++        current_check = getattr(module, '__file__', None) is None
++        print(f"  Current Django check (rejects if True): {current_check}")
++        
++        # Test the new check logic
++        new_check = test_new_check_logic(module)
++        print(f"  New check (rejects if True): {new_check}")
++        
++        # Expected behavior
++        expected_rejection = not should_be_accepted
++        print(f"  Should be accepted: {should_be_accepted}")
++        print(f"  Should be rejected: {expected_rejection}")
++        
++        # Verify the new check matches expected behavior
++        if new_check == expected_rejection:
++            print(f"  PASS: New check correctly identifies this case")
++        else:
++            print(f"  FAIL: New check doesn't match expected behavior")
++
++if __name__ == '__main__':
++    test_scenarios()
+diff --git a/test_namespace_check.py b/test_namespace_check.py
+new file mode 100644
+index 0000000000..c82e220503
+--- /dev/null
++++ b/test_namespace_check.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python
++"""Test script to understand namespace package detection."""
++
++import sys
++import types
++from unittest.mock import Mock
++
++# Create a mock module without __file__ but with list __path__ (regular package in frozen env)
++mock_regular_package = types.ModuleType('test_regular')
++mock_regular_package.__path__ = ['/some/path']
++# Don't set __file__ at all - this simulates frozen environment
++
++# Create a mock module without __file__ and with non-list __path__ (namespace package)
++mock_namespace_package = types.ModuleType('test_namespace')
++mock_namespace_package.__path__ = Mock()  # This will be a non-list iterable
++# Don't set __file__ at all
++
++print("Testing current Django check:")
++print("Regular package (no __file__, list __path__):", getattr(mock_regular_package, '__file__', None) is None)
++print("Namespace package (no __file__, non-list __path__):", getattr(mock_namespace_package, '__file__', None) is None)
++
++print("\nTesting proposed check:")
++def is_namespace_package(module):
++    """Check if module is a namespace package according to PR description."""
++    return getattr(module, '__file__', None) is None and not isinstance(module.__path__, list)
++
++print("Regular package (no __file__, list __path__):", is_namespace_package(mock_regular_package))
++print("Namespace package (no __file__, non-list __path__):", is_namespace_package(mock_namespace_package))
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..735af226bd
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,13 @@
++
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True

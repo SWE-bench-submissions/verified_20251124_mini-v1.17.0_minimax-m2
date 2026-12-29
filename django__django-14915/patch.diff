@@ -1,0 +1,514 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 5dcf923c12..ffaf4299b6 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1171,6 +1171,8 @@ class ModelChoiceIteratorValue:
+             other = other.value
+         return self.value == other
+ 
++    def __hash__(self):
++        return hash(self.value)
+ 
+ class ModelChoiceIterator:
+     def __init__(self, field):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a0730850c5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.forms.models import ModelChoiceIteratorValue
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the hashability issue
++def test_hashability():
++    print("Testing ModelChoiceIteratorValue hashability...")
++    
++    # Create a mock instance
++    instance = TestModel(id=1, name="Test")
++    
++    # Create a ModelChoiceIteratorValue
++    value = ModelChoiceIteratorValue(1, instance)
++    
++    print(f"Created value: {value}")
++    print(f"Value type: {type(value)}")
++    
++    # Test if it's hashable
++    try:
++        hash_value = hash(value)
++        print(f"SUCCESS: hash(value) = {hash_value}")
++    except TypeError as e:
++        print(f"ERROR: {e}")
++        return False
++    
++    # Test using it as a dictionary key
++    try:
++        test_dict = {value: "test_value"}
++        print(f"SUCCESS: Can use as dict key: {test_dict}")
++    except TypeError as e:
++        print(f"ERROR: Cannot use as dict key: {e}")
++        return False
++    
++    # Test using it in a set
++    try:
++        test_set = {value}
++        print(f"SUCCESS: Can use in set: {test_set}")
++    except TypeError as e:
++        print(f"ERROR: Cannot use in set: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_hashability()
++    if not success:
++        print("\nISSUE REPRODUCED: ModelChoiceIteratorValue is not hashable")
++        sys.exit(1)
++    else:
++        print("\nSUCCESS: ModelChoiceIteratorValue is hashable")
++        sys.exit(0)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..33f807e1bb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,143 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.forms.models import ModelChoiceIteratorValue
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_comprehensive_hashability():
++    print("Testing ModelChoiceIteratorValue comprehensive hashability...")
++    
++    # Create mock instances
++    instance1 = TestModel(id=1, name="Test1")
++    instance2 = TestModel(id=2, name="Test2")
++    instance3 = TestModel(id=1, name="Test3")  # Same ID as instance1
++    
++    # Create ModelChoiceIteratorValue objects
++    value1 = ModelChoiceIteratorValue(1, instance1)
++    value2 = ModelChoiceIteratorValue(2, instance2)
++    value3 = ModelChoiceIteratorValue(1, instance3)  # Same value as value1, different instance
++    
++    print(f"value1: {value1} (value={value1.value}, instance={value1.instance})")
++    print(f"value2: {value2} (value={value2.value}, instance={value2.instance})")
++    print(f"value3: {value3} (value={value3.value}, instance={value3.instance})")
++    
++    # Test 1: Basic hashability
++    try:
++        hash1 = hash(value1)
++        hash2 = hash(value2)
++        hash3 = hash(value3)
++        print(f"✓ Hash values: value1={hash1}, value2={hash2}, value3={hash3}")
++    except TypeError as e:
++        print(f"✗ Hash test failed: {e}")
++        return False
++    
++    # Test 2: Hash consistency (same object should have same hash)
++    hash1_again = hash(value1)
++    if hash1 == hash1_again:
++        print("✓ Hash consistency: same object returns same hash")
++    else:
++        print("✗ Hash consistency failed: same object returns different hash")
++        return False
++    
++    # Test 3: Equal objects should have equal hashes
++    if value1 == value3:
++        if hash1 == hash3:
++            print("✓ Equal objects have equal hashes")
++        else:
++            print("✗ Equal objects have different hashes")
++            return False
++    else:
++        print("✗ Objects that should be equal are not")
++        return False
++    
++    # Test 4: Different objects can have different hashes (not required, but expected)
++    if value1 != value2:
++        if hash1 != hash2:
++            print("✓ Different objects have different hashes (as expected)")
++        else:
++            print("⚠ Different objects have same hash (collisions are allowed)")
++    
++    # Test 5: Using in sets
++    try:
++        test_set = {value1, value2, value3}
++        print(f"✓ Set test: {len(test_set)} unique objects in set")
++        if len(test_set) != 2:  # value1 and value3 should be considered equal
++            print("✗ Set test failed: expected 2 unique objects")
++            return False
++    except Exception as e:
++        print(f"✗ Set test failed: {e}")
++        return False
++    
++    # Test 6: Using as dictionary keys
++    try:
++        test_dict = {value1: "value1", value2: "value2", value3: "value3"}
++        print(f"✓ Dict test: {len(test_dict)} unique keys in dict")
++        if len(test_dict) != 2:  # value1 and value3 should be considered equal
++            print("✗ Dict test failed: expected 2 unique keys")
++            return False
++        
++        # Test retrieval
++        if test_dict[value1] == "value3" and test_dict[value3] == "value3":
++            print("✓ Dict retrieval: equal objects map to same value")
++        else:
++            print("✗ Dict retrieval failed")
++            return False
++    except Exception as e:
++        print(f"✗ Dict test failed: {e}")
++        return False
++    
++    # Test 7: Comparison with non-ModelChoiceIteratorValue objects
++    if value1 == 1:
++        print("✓ Equality with raw value works")
++    else:
++        print("✗ Equality with raw value failed")
++        return False
++    
++    # Test 8: Hash consistency with raw values
++    if hash(value1) == hash(1):
++        print("✓ Hash consistency with raw value")
++    else:
++        print("✗ Hash inconsistency with raw value")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_comprehensive_hashability()
++    if success:
++        print("\n🎉 ALL TESTS PASSED: ModelChoiceIteratorValue hashability works correctly!")
++        sys.exit(0)
++    else:
++        print("\n❌ TESTS FAILED: Issues with ModelChoiceIteratorValue hashability")
++        sys.exit(1)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..f0c1b89eaf
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++import json
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.forms.models import ModelChoiceIteratorValue
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    first_name = models.CharField(max_length=100)
++    last_name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestForm(ModelForm):
++    class Meta:
++        model = TestModel
++        fields = ['first_name', 'last_name']
++
++def test_exact_pr_scenario():
++    """Test the exact scenario described in the PR"""
++    print("Testing exact PR scenario...")
++    
++    # Create a custom widget that mimics the PR scenario
++    class CustomSelectWidget:
++        def __init__(self):
++            self.show_fields = {
++                1: ['first_name', 'last_name'],
++                2: ['first_name']
++            }
++        
++        def create_option(self, name, value, label, selected, index, subindex=None, attrs=None):
++            """This is the exact method from the PR that was failing"""
++            context = {'attrs': attrs or {}}
++            if not value:
++                return context
++            if value in self.show_fields:  # This was failing before the fix
++                context['attrs']['data-fields'] = json.dumps(self.show_fields[value])
++            return context
++    
++    # Create mock instances and values
++    instance1 = TestModel(id=1, first_name="John", last_name="Doe")
++    instance2 = TestModel(id=2, first_name="Jane", last_name="Smith")
++    
++    value1 = ModelChoiceIteratorValue(1, instance1)
++    value2 = ModelChoiceIteratorValue(2, instance2)
++    
++    widget = CustomSelectWidget()
++    
++    # Test the exact failing scenario
++    try:
++        context1 = widget.create_option('test', value1, 'John Doe', False, 0, attrs={})
++        context2 = widget.create_option('test', value2, 'Jane Smith', False, 1, attrs={})
++        
++        print(f"✓ Context 1: {context1}")
++        print(f"✓ Context 2: {context2}")
++        
++        # Verify the data-fields attribute was set correctly
++        if 'data-fields' in context1['attrs']:
++            fields_data = json.loads(context1['attrs']['data-fields'])
++            if fields_data == ['first_name', 'last_name']:
++                print("✓ value1 data-fields attribute set correctly")
++            else:
++                print("✗ value1 data-fields attribute incorrect")
++                return False
++        else:
++            print("✗ value1 data-fields attribute missing")
++            return False
++            
++        if 'data-fields' in context2['attrs']:
++            fields_data = json.loads(context2['attrs']['data-fields'])
++            if fields_data == ['first_name']:
++                print("✓ value2 data-fields attribute set correctly")
++            else:
++                print("✗ value2 data-fields attribute incorrect")
++                return False
++        else:
++            print("✗ value2 data-fields attribute missing")
++            return False
++            
++    except Exception as e:
++        print(f"✗ PR scenario test failed: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_exact_pr_scenario()
++    if success:
++        print("\n🎉 FINAL VERIFICATION PASSED: The exact PR scenario now works!")
++        print("✅ ModelChoiceIteratorValue is now hashable and can be used in dictionaries")
++        sys.exit(0)
++    else:
++        print("\n❌ FINAL VERIFICATION FAILED: The PR scenario still doesn't work")
++        sys.exit(1)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..76aafb8565
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++import json
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm
++from django.forms.models import ModelChoiceIteratorValue
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    first_name = models.CharField(max_length=100)
++    last_name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++def test_pr_scenario():
++    print("Testing PR scenario: ModelChoiceIteratorValue in dict and list membership...")
++    
++    # Create mock instances
++    instance1 = TestModel(id=1, first_name="John", last_name="Doe")
++    instance2 = TestModel(id=2, first_name="Jane", last_name="Smith")
++    
++    # Create ModelChoiceIteratorValue objects (simulating what Django forms do)
++    value1 = ModelChoiceIteratorValue(1, instance1)
++    value2 = ModelChoiceIteratorValue(2, instance2)
++    
++    print(f"Created values: {value1}, {value2}")
++    
++    # Test 1: Using in dictionary (the failing case from PR)
++    show_fields = {
++        1: ['first_name', 'last_name'],
++        2: ['first_name']
++    }
++    
++    try:
++        if value1 in show_fields:
++            fields_data = json.dumps(show_fields[value1])
++            print(f"✓ Dict membership test 1: {fields_data}")
++        else:
++            print("✗ Dict membership test 1 failed: value1 not found in dict")
++            return False
++    except Exception as e:
++        print(f"✗ Dict membership test 1 failed: {e}")
++        return False
++    
++    try:
++        if value2 in show_fields:
++            fields_data = json.dumps(show_fields[value2])
++            print(f"✓ Dict membership test 2: {fields_data}")
++        else:
++            print("✗ Dict membership test 2 failed: value2 not found in dict")
++            return False
++    except Exception as e:
++        print(f"✗ Dict membership test 2 failed: {e}")
++        return False
++    
++    # Test 2: Using in list (the working case from PR)
++    allowed_values = [1, 2]
++    
++    try:
++        if value1 in allowed_values:
++            print("✓ List membership test 1: value1 found in allowed_values")
++        else:
++            print("✗ List membership test 1 failed: value1 not found in allowed_values")
++            return False
++    except Exception as e:
++        print(f"✗ List membership test 1 failed: {e}")
++        return False
++    
++    try:
++        if value2 in allowed_values:
++            print("✓ List membership test 2: value2 found in allowed_values")
++        else:
++            print("✗ List membership test 2 failed: value2 not found in allowed_values")
++            return False
++    except Exception as e:
++        print(f"✗ List membership test 2 failed: {e}")
++        return False
++    
++    # Test 3: Simulate the exact create_option method from PR
++    def create_option_simulation(value, show_fields):
++        """Simulate the create_option method from the PR"""
++        if not value:
++            return None
++        if value in show_fields:  # This was failing before the fix
++            return json.dumps(show_fields[value])
++        return None
++    
++    try:
++        result1 = create_option_simulation(value1, show_fields)
++        result2 = create_option_simulation(value2, show_fields)
++        print(f"✓ create_option simulation: value1 -> {result1}, value2 -> {result2}")
++    except Exception as e:
++        print(f"✗ create_option simulation failed: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_pr_scenario()
++    if success:
++        print("\n🎉 PR SCENARIO TEST PASSED: The original issue is fixed!")
++        sys.exit(0)
++    else:
++        print("\n❌ PR SCENARIO TEST FAILED: The issue is not fixed")
++        sys.exit(1)

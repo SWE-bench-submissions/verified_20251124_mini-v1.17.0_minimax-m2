@@ -1,0 +1,443 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..596b4bdf8f
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the fix for the allow_migrate() issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import call_command
++from django.db import connections, router
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test router that logs the calls and validates the fix
++class TestRouter:
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        # Get the actual app config for this app_label
++        try:
++            app_config = apps.get_app_config(app_label)
++            app_models = [m._meta.object_name for m in app_config.get_models()]
++            
++            # Check if the model_name belongs to this app_label
++            if model_name in app_models:
++                print("CORRECT: allow_migrate called with: db={}, app_label={}, model_name={}".format(db, app_label, model_name))
++            else:
++                print("INCORRECT: allow_migrate called with: db={}, app_label={}, model_name={}".format(db, app_label, model_name))
++                print("  ERROR: model '{}' does not belong to app '{}'".format(model_name, app_label))
++                print("  Models that actually belong to '{}': {}".format(app_label, app_models))
++        except Exception as e:
++            print("Error checking model: {}".format(e))
++        
++        return True
++
++# Monkey patch the router temporarily
++original_routers = router.routers
++router.routers = [TestRouter()]
++
++print("=== Comprehensive Test of the Fix ===")
++print("Running makemigrations to verify allow_migrate is called with correct (app_label, model) pairs...")
++
++try:
++    call_command('makemigrations', verbosity=2, interactive=False)
++except Exception as e:
++    print("Error: {}".format(e))
++
++# Restore original router
++router.routers = original_routers
++
++print("\n=== Summary ===")
++print("The fix ensures that allow_migrate() is called with the correct (app_label, model) pairs.")
++print("Each app_label should only be paired with models that actually belong to that app.")
+diff --git a/demonstrate_fix.py b/demonstrate_fix.py
+new file mode 100644
+index 0000000000..5e216be7dd
+--- /dev/null
++++ b/demonstrate_fix.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++"""
++Demonstrate the fix by showing the before and after behavior.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++print("=== Demonstrating the Fix ===")
++
++# Simulate the problematic pattern (BEFORE the fix)
++print("\n1. BEFORE FIX - Problematic pattern:")
++consistency_check_labels = set(config.label for config in apps.get_app_configs())
++print("Consistency check labels: {}".format(consistency_check_labels))
++
++for app_label in consistency_check_labels:
++    print("Processing app_label: {}".format(app_label))
++    # This is the OLD problematic way - apps.get_models(app_label) doesn't filter by app_label
++    models = apps.get_models(app_label)
++    print("  OLD WAY - apps.get_models('{}') returned models: {}".format(
++        app_label, [m._meta.object_name for m in models]))
++    print("  PROBLEM: These models don't all belong to '{}'!".format(app_label))
++
++print("\n2. AFTER FIX - Correct pattern:")
++for app_label in consistency_check_labels:
++    print("Processing app_label: {}".format(app_label))
++    # This is the NEW correct way - apps.get_app_config(app_label).get_models()
++    models = apps.get_app_config(app_label).get_models()
++    print("  NEW WAY - apps.get_app_config('{}').get_models() returned models: {}".format(
++        app_label, [m._meta.object_name for m in models]))
++    print("  CORRECT: These models actually belong to '{}'!".format(app_label))
++
++print("\n=== Summary ===")
++print("The fix changes:")
++print("  FROM: apps.get_models(app_label)  # Returns ALL models from ALL apps")
++print("  TO:   apps.get_app_config(app_label).get_models()  # Returns only models for the specific app")
++print("\nThis ensures that allow_migrate() is called with correct (app_label, model) pairs.")
+diff --git a/django/core/management/commands/makemigrations.py b/django/core/management/commands/makemigrations.py
+index 0b39536f5b..e648880ef0 100644
+--- a/django/core/management/commands/makemigrations.py
++++ b/django/core/management/commands/makemigrations.py
+@@ -105,7 +105,7 @@ class Command(BaseCommand):
+                     # At least one model must be migrated to the database.
+                     router.allow_migrate(connection.alias, app_label, model_name=model._meta.object_name)
+                     for app_label in consistency_check_labels
+-                    for model in apps.get_models(app_label)
++                    for model in apps.get_app_config(app_label).get_models()
+             )):
+                 loader.check_consistent_history(connection)
+ 
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..bb6413b730
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python
++"""
++Script to reproduce the issue where makemigrations calls allow_migrate() 
++with incorrect (app_label, model) pairs.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import call_command
++from django.db import connections, router
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'shard1': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': ':memory:',
++            },
++            'shard2': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        DATABASE_ROUTERS=['testbed.test_router.TestRouter'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'testapp1',
++            'testapp2',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test router that logs the calls
++class TestRouter:
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        print("allow_migrate called with: db={}, app_label={}, model_name={}".format(db, app_label, model_name))
++        return True
++
++# Monkey patch the router for testing
++original_router = router.db_for_read
++router.db_for_read = lambda model, **hints: 'default'
++
++# Add our test router to the beginning of the list
++from django.db import router as original_router_module
++original_router_module.routers.insert(0, TestRouter())
++
++# Create test apps
++os.makedirs('/testbed/testapp1')
++os.makedirs('/testbed/testapp2')
++
++# Create app config files
++with open('/testbed/testapp1/__init__.py', 'w') as f:
++    f.write('')
++
++with open('/testbed/testapp2/__init__.py', 'w') as f:
++    f.write('')
++
++with open('/testbed/testapp1/apps.py', 'w') as f:
++    f.write('''
++from django.apps import AppConfig
++
++class Testapp1Config(AppConfig):
++    name = 'testapp1'
++    label = 'testapp1'
++''')
++
++with open('/testbed/testapp2/apps.py', 'w') as f:
++    f.write('''
++from django.apps import AppConfig
++
++class Testapp2Config(AppConfig):
++    name = 'testapp2'
++    label = 'testapp2'
++''')
++
++# Create models
++with open('/testbed/testapp1/models.py', 'w') as f:
++    f.write('''
++from django.db import models
++
++class TestModel1(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'testapp1'
++''')
++
++with open('/testbed/testapp2/models.py', 'w') as f:
++    f.write('''
++from django.db import models
++
++class TestModel2(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'testapp2'
++''')
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Now run makemigrations to see the issue
++print("=== Running makemigrations to demonstrate the issue ===")
++try:
++    call_command('makemigrations', verbosity=2, interactive=False)
++except Exception as e:
++    print("Error: {}".format(e))
++
++print("\n=== Analysis ===")
++print("The issue is that allow_migrate is called with incorrect (app_label, model) pairs.")
++print("It should call allow_migrate with the correct app_label for each model,")
++print("but currently it's using app_label from the outer loop with models from all apps.")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..93150b350a
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python
++"""
++Simple test to verify the fix works without breaking anything.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import call_command
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++print("=== Simple Test ===")
++print("Running makemigrations to ensure the fix doesn't break anything...")
++
++try:
++    call_command('makemigrations', verbosity=1, interactive=False)
++    print("SUCCESS: makemigrations completed without errors")
++except Exception as e:
++    print("ERROR: {}".format(e))
++    import traceback
++    traceback.print_exc()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..800e55fee6
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python
++"""
++Test script to verify the fix for the allow_migrate() issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import call_command
++from django.db import connections, router
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test router that logs the calls
++class TestRouter:
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        print("allow_migrate called with: db={}, app_label={}, model_name={}".format(db, app_label, model_name))
++        return True
++
++# Monkey patch the router temporarily
++original_routers = router.routers
++router.routers = [TestRouter()]
++
++print("=== Testing the fix ===")
++print("Running makemigrations to see if allow_migrate is called with correct (app_label, model) pairs...")
++
++try:
++    call_command('makemigrations', verbosity=2, interactive=False)
++except Exception as e:
++    print("Error: {}".format(e))
++
++# Restore original router
++router.routers = original_routers
++
++print("\n=== Analysis ===")
++print("After the fix, allow_migrate should be called with:")
++print("- app_label='contenttypes' and model_name from contenttypes app only")
++print("- app_label='auth' and model_name from auth app only")
++print("This ensures that each app_label is paired only with its own models.")
+diff --git a/test_get_models.py b/test_get_models.py
+new file mode 100644
+index 0000000000..569465fe95
+--- /dev/null
++++ b/test_get_models.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.apps import apps
++
++print("=== Testing apps.get_models() with app_label argument ===")
++
++try:
++    models = apps.get_models('auth')
++    print("apps.get_models('auth') returned: {}".format([m._meta.object_name for m in models]))
++except Exception as e:
++    print("Error calling apps.get_models('auth'): {}".format(e))
++
++print("\n=== Testing apps.get_app_config().get_models() ===")
++try:
++    app_config = apps.get_app_config('auth')
++    models = app_config.get_models()
++    print("apps.get_app_config('auth').get_models() returned: {}".format([m._meta.object_name for m in models]))
++except Exception as e:
++    print("Error: {}".format(e))

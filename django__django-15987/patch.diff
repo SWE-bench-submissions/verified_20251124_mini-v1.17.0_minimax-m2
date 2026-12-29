@@ -1,0 +1,1062 @@
+diff --git a/django/core/management/commands/loaddata.py b/django/core/management/commands/loaddata.py
+index ac97f13161..be2118f84d 100644
+--- a/django/core/management/commands/loaddata.py
++++ b/django/core/management/commands/loaddata.py
+@@ -362,12 +362,16 @@ class Command(BaseCommand):
+         """
+         dirs = []
+         fixture_dirs = settings.FIXTURE_DIRS
+-        if len(fixture_dirs) != len(set(fixture_dirs)):
++        # Normalize paths to strings for proper duplicate detection
++        normalized_fixture_dirs = [str(os.path.realpath(d)) for d in fixture_dirs]
++        if len(normalized_fixture_dirs) != len(set(normalized_fixture_dirs)):
+             raise ImproperlyConfigured("settings.FIXTURE_DIRS contains duplicates.")
+         for app_config in apps.get_app_configs():
+             app_label = app_config.label
+             app_dir = os.path.join(app_config.path, "fixtures")
+-            if app_dir in fixture_dirs:
++            # Normalize app_dir for comparison with fixture_dirs
++            normalized_app_dir = str(os.path.realpath(app_dir))
++            if normalized_app_dir in normalized_fixture_dirs:
+                 raise ImproperlyConfigured(
+                     "'%s' is a default fixture directory for the '%s' app "
+                     "and cannot be listed in settings.FIXTURE_DIRS."
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..41f355c9ac
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python3
++"""
++Final verification that the fix for the PR issue is complete and correct.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.core.exceptions import ImproperlyConfigured
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def final_verification():
++    """Final verification of the fix."""
++    
++    print("=== FINAL VERIFICATION OF FIX ===\n")
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        test_dir1 = os.path.join(tmpdir, 'test_fixture1')
++        test_dir2 = os.path.join(tmpdir, 'test_fixture2')
++        os.makedirs(test_dir1)
++        os.makedirs(test_dir2)
++        
++        # Create subdirectory for path normalization test
++        subdir = os.path.join(test_dir1, 'subdir')
++        os.makedirs(subdir)
++        
++        test_cases = [
++            # Cases that SHOULD raise ImproperlyConfigured (duplicates detected)
++            ("Same Path instance twice", [Path(test_dir1), Path(test_dir1)], True),
++            ("Different Path objects same path", [Path(test_dir1), Path(test_dir1)], True),
++            ("Path and string same path", [Path(test_dir1), test_dir1], True),
++            ("Two strings same path", [test_dir1, test_dir1], True),
++            ("Path with .. and real path", [Path(os.path.join(subdir, '..')), Path(test_dir1)], True),
++            ("Mixed types with duplicate", [Path(test_dir1), test_dir2, Path(test_dir1)], True),
++            
++            # Cases that should NOT raise exception (no duplicates)
++            ("Different paths", [Path(test_dir1), Path(test_dir2)], False),
++            ("Path and string different paths", [Path(test_dir1), test_dir2], False),
++            ("Empty list", [], False),
++            ("Single Path", [Path(test_dir1)], False),
++            ("Single string", [test_dir1], False),
++        ]
++        
++        passed = 0
++        failed = 0
++        
++        for name, fixture_dirs, should_raise in test_cases:
++            print(f"Testing: {name}")
++            print(f"  Fixture dirs: {fixture_dirs}")
++            print(f"  Should raise: {should_raise}")
++            
++            settings.FIXTURE_DIRS = fixture_dirs
++            
++            try:
++                from django.core.management.commands.loaddata import Command
++                cmd = Command()
++                cmd.app_label = None
++                fixture_dirs_result = cmd.fixture_dirs
++                
++                if should_raise:
++                    print(f"  ❌ FAILED: Expected exception but got result: {fixture_dirs_result}")
++                    failed += 1
++                else:
++                    print(f"  ✅ PASSED: No exception as expected, result: {fixture_dirs_result}")
++                    passed += 1
++                    
++            except ImproperlyConfigured as e:
++                if should_raise and "duplicates" in str(e):
++                    print(f"  ✅ PASSED: Correctly detected duplicates: {e}")
++                    passed += 1
++                elif not should_raise:
++                    print(f"  ❌ FAILED: Unexpected exception: {e}")
++                    failed += 1
++                else:
++                    print(f"  ❌ FAILED: Wrong exception: {e}")
++                    failed += 1
++            except Exception as e:
++                print(f"  ❌ FAILED: Unexpected exception type: {type(e).__name__}: {e}")
++                failed += 1
++            
++            print()
++        
++        print("=== FINAL RESULTS ===")
++        print(f"Passed: {passed}")
++        print(f"Failed: {failed}")
++        print(f"Total: {passed + failed}")
++        
++        if failed == 0:
++            print("\n🎉 ALL TESTS PASSED! The fix is working correctly.")
++            print("\nSummary of what the fix accomplishes:")
++            print("✅ Detects duplicates when Path instances are used")
++            print("✅ Detects duplicates when Path and string are mixed")
++            print("✅ Detects duplicates when paths have different representations")
++            print("✅ Maintains backward compatibility with string-only paths")
++            print("✅ Does not false-positive on actually different paths")
++            return True
++        else:
++            print(f"\n💥 {failed} TESTS FAILED! The fix needs more work.")
++            return False
++
++if __name__ == '__main__':
++    success = final_verification()
++    sys.exit(0 if success else 1)
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 0000000000..9575a00846
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,175 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the FIXTURE_DIRS duplicate detection fix.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.core import management
++from django.core.exceptions import ImproperlyConfigured
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_duplicate_detection():
++    """Test that duplicate detection works with Path instances."""
++    
++    print("=== Testing FIXTURE_DIRS duplicate detection with Path instances ===\n")
++    
++    # Create temporary directories for testing
++    with tempfile.TemporaryDirectory() as tmpdir:
++        test_dir1 = os.path.join(tmpdir, 'test_fixture1')
++        test_dir2 = os.path.join(tmpdir, 'test_fixture2')
++        os.makedirs(test_dir1)
++        os.makedirs(test_dir2)
++        
++        # Create subdirectory for testing .. path resolution
++        subdir = os.path.join(test_dir1, 'subdir')
++        os.makedirs(subdir)
++        
++        test_cases = [
++            {
++                'name': 'Same Path instance twice',
++                'fixture_dirs': [Path(test_dir1), Path(test_dir1)],
++                'should_raise': True,
++                'description': 'Should detect duplicate when same Path instance is used twice'
++            },
++            {
++                'name': 'Different Path objects pointing to same path',
++                'fixture_dirs': [Path(test_dir1), Path(test_dir1)],
++                'should_raise': True,
++                'description': 'Should detect duplicate when different Path objects point to same directory'
++            },
++            {
++                'name': 'Path object and string pointing to same path',
++                'fixture_dirs': [Path(test_dir1), test_dir1],
++                'should_raise': True,
++                'description': 'Should detect duplicate when Path object and string point to same directory'
++            },
++            {
++                'name': 'Two strings pointing to same path',
++                'fixture_dirs': [test_dir1, test_dir1],
++                'should_raise': True,
++                'description': 'Should detect duplicate when two strings point to same directory'
++            },
++            {
++                'name': 'Path with .. and real path (resolving to same directory)',
++                'fixture_dirs': [Path(os.path.join(subdir, '..')), Path(test_dir1)],
++                'should_raise': True,
++                'description': 'Should detect duplicate when paths have different representations but resolve to same directory'
++            },
++            {
++                'name': 'Different paths',
++                'fixture_dirs': [Path(test_dir1), Path(test_dir2)],
++                'should_raise': False,
++                'description': 'Should NOT detect duplicate when paths are actually different'
++            },
++            {
++                'name': 'Path and string different paths',
++                'fixture_dirs': [Path(test_dir1), test_dir2],
++                'should_raise': False,
++                'description': 'Should NOT detect duplicate when Path and string point to different directories'
++            },
++            {
++                'name': 'Mixed Path and string different paths',
++                'fixture_dirs': [Path(test_dir1), test_dir2, Path(test_dir1)],
++                'should_raise': True,
++                'description': 'Should detect duplicate in mixed list with actual duplicate'
++            }
++        ]
++        
++        passed = 0
++        failed = 0
++        
++        for test_case in test_cases:
++            print(f"Test: {test_case['name']}")
++            print(f"Description: {test_case['description']}")
++            print(f"Fixture dirs: {test_case['fixture_dirs']}")
++            
++            # Debug: Show resolved paths
++            resolved_paths = []
++            for p in test_case['fixture_dirs']:
++                if isinstance(p, Path):
++                    resolved_paths.append(str(p.resolve()))
++                else:
++                    resolved_paths.append(str(os.path.realpath(p)))
++            print(f"  Resolved paths: {resolved_paths}")
++            
++            settings.FIXTURE_DIRS = test_case['fixture_dirs']
++            
++            try:
++                # Try to create the command and access fixture_dirs
++                from django.core.management.commands.loaddata import Command
++                cmd = Command()
++                cmd.app_label = None  # Initialize to avoid AttributeError
++                fixture_dirs_result = cmd.fixture_dirs
++                
++                if test_case['should_raise']:
++                    print("❌ FAILED: Expected ImproperlyConfigured exception but none was raised")
++                    print(f"   Result: {fixture_dirs_result}")
++                    failed += 1
++                else:
++                    print("✅ PASSED: No duplicate detected as expected")
++                    passed += 1
++                    
++            except ImproperlyConfigured as e:
++                if test_case['should_raise'] and "duplicates" in str(e):
++                    print("✅ PASSED: Duplicate detection worked correctly")
++                    print(f"   Exception: {e}")
++                    passed += 1
++                elif not test_case['should_raise']:
++                    print("❌ FAILED: Unexpected ImproperlyConfigured exception")
++                    print(f"   Exception: {e}")
++                    failed += 1
++                else:
++                    print("❌ FAILED: Wrong exception type")
++                    print(f"   Exception: {e}")
++                    failed += 1
++            except Exception as e:
++                print(f"❌ FAILED: Unexpected exception: {type(e).__name__}: {e}")
++                failed += 1
++                
++            print()
++        
++        print(f"=== Test Results ===")
++        print(f"Passed: {passed}")
++        print(f"Failed: {failed}")
++        print(f"Total: {passed + failed}")
++        
++        if failed == 0:
++            print("🎉 All tests passed!")
++            return True
++        else:
++            print("💥 Some tests failed!")
++            return False
++
++if __name__ == '__main__':
++    success = test_duplicate_detection()
++    sys.exit(0 if success else 1)
+diff --git a/test_django_fixture_tests.py b/test_django_fixture_tests.py
+new file mode 100644
+index 0000000000..d9b3c0c517
+--- /dev/null
++++ b/test_django_fixture_tests.py
+@@ -0,0 +1,133 @@
++#!/usr/bin/env python3
++"""
++Test to verify that existing Django fixture tests still pass with our fix.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.core import management
++from django.core.exceptions import ImproperlyConfigured
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_django_fixture_duplicate_tests():
++    """Test that mimics the existing Django fixture duplicate tests."""
++    
++    print("=== Testing existing Django fixture duplicate functionality ===\n")
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        fixture_dir1 = os.path.join(tmpdir, 'fixtures_1')
++        fixture_dir2 = os.path.join(tmpdir, 'fixtures_2')
++        fixture_dir3 = os.path.join(tmpdir, 'fixtures')
++        os.makedirs(fixture_dir1)
++        os.makedirs(fixture_dir2)
++        os.makedirs(fixture_dir3)
++        
++        # Test 1: String duplicates (existing functionality)
++        print("Test 1: String duplicates (existing functionality)")
++        settings.FIXTURE_DIRS = [fixture_dir1, fixture_dir1]
++        
++        try:
++            from django.core.management.commands.loaddata import Command
++            cmd = Command()
++            cmd.app_label = None
++            fixture_dirs = cmd.fixture_dirs
++            print("❌ FAILED: Expected exception but none was raised")
++            return False
++        except ImproperlyConfigured as e:
++            if "duplicates" in str(e):
++                print(f"✅ PASSED: {e}")
++            else:
++                print(f"❌ FAILED: Wrong exception: {e}")
++                return False
++        except Exception as e:
++            print(f"❌ FAILED: Unexpected exception: {type(e).__name__}: {e}")
++            return False
++        
++        # Test 2: Path duplicates (new functionality)
++        print("\nTest 2: Path duplicates (new functionality)")
++        settings.FIXTURE_DIRS = [Path(fixture_dir1), Path(fixture_dir1)]
++        
++        try:
++            cmd = Command()
++            cmd.app_label = None
++            fixture_dirs = cmd.fixture_dirs
++            print("❌ FAILED: Expected exception but none was raised")
++            return False
++        except ImproperlyConfigured as e:
++            if "duplicates" in str(e):
++                print(f"✅ PASSED: {e}")
++            else:
++                print(f"❌ FAILED: Wrong exception: {e}")
++                return False
++        except Exception as e:
++            print(f"❌ FAILED: Unexpected exception: {type(e).__name__}: {e}")
++            return False
++        
++        # Test 3: Mixed Path and string duplicates (new functionality)
++        print("\nTest 3: Mixed Path and string duplicates (new functionality)")
++        settings.FIXTURE_DIRS = [Path(fixture_dir1), fixture_dir1]
++        
++        try:
++            cmd = Command()
++            cmd.app_label = None
++            fixture_dirs = cmd.fixture_dirs
++            print("❌ FAILED: Expected exception but none was raised")
++            return False
++        except ImproperlyConfigured as e:
++            if "duplicates" in str(e):
++                print(f"✅ PASSED: {e}")
++            else:
++                print(f"❌ FAILED: Wrong exception: {e}")
++                return False
++        except Exception as e:
++            print(f"❌ FAILED: Unexpected exception: {type(e).__name__}: {e}")
++            return False
++        
++        # Test 4: No duplicates (should work)
++        print("\nTest 4: No duplicates (should work)")
++        settings.FIXTURE_DIRS = [fixture_dir1, Path(fixture_dir2)]
++        
++        try:
++            cmd = Command()
++            cmd.app_label = None
++            fixture_dirs = cmd.fixture_dirs
++            print(f"✅ PASSED: fixture_dirs = {fixture_dirs}")
++        except Exception as e:
++            print(f"❌ FAILED: {type(e).__name__}: {e}")
++            return False
++        
++        print("\n🎉 All Django fixture tests passed!")
++        return True
++
++if __name__ == '__main__':
++    success = test_django_fixture_duplicate_tests()
++    sys.exit(0 if success else 1)
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..7409b38921
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python3
++"""
++Test to verify existing functionality still works with the fix.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.core import management
++from django.core.exceptions import ImproperlyConfigured
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_existing_functionality():
++    """Test that existing functionality still works."""
++    
++    print("=== Testing existing functionality ===\n")
++    
++    # Test 1: Normal fixture loading (no duplicates)
++    print("Test 1: Normal fixture loading (no duplicates)")
++    settings.FIXTURE_DIRS = []
++    
++    try:
++        from django.core.management.commands.loaddata import Command
++        cmd = Command()
++        cmd.app_label = None
++        fixture_dirs = cmd.fixture_dirs
++        print(f"✅ PASSED: fixture_dirs = {fixture_dirs}")
++    except Exception as e:
++        print(f"❌ FAILED: {type(e).__name__}: {e}")
++        return False
++    
++    # Test 2: String paths (should still work)
++    print("\nTest 2: String paths (should still work)")
++    with tempfile.TemporaryDirectory() as tmpdir:
++        test_dir1 = os.path.join(tmpdir, 'test1')
++        test_dir2 = os.path.join(tmpdir, 'test2')
++        os.makedirs(test_dir1)
++        os.makedirs(test_dir2)
++        
++        settings.FIXTURE_DIRS = [test_dir1, test_dir2]
++        
++        try:
++            cmd = Command()
++            cmd.app_label = None
++            fixture_dirs = cmd.fixture_dirs
++            print(f"✅ PASSED: fixture_dirs = {fixture_dirs}")
++        except Exception as e:
++            print(f"❌ FAILED: {type(e).__name__}: {e}")
++            return False
++    
++    # Test 3: String duplicates (should still raise exception)
++    print("\nTest 3: String duplicates (should still raise exception)")
++    settings.FIXTURE_DIRS = ['/tmp/test1', '/tmp/test1']
++    
++    try:
++        cmd = Command()
++        cmd.app_label = None
++        fixture_dirs = cmd.fixture_dirs
++        print("❌ FAILED: Expected exception but none was raised")
++        return False
++    except ImproperlyConfigured as e:
++        if "duplicates" in str(e):
++            print(f"✅ PASSED: Correct exception raised: {e}")
++        else:
++            print(f"❌ FAILED: Wrong exception: {e}")
++            return False
++    except Exception as e:
++        print(f"❌ FAILED: Unexpected exception: {type(e).__name__}: {e}")
++        return False
++    
++    # Test 4: Path instances should work
++    print("\nTest 4: Path instances should work")
++    with tempfile.TemporaryDirectory() as tmpdir:
++        test_dir1 = os.path.join(tmpdir, 'test1')
++        test_dir2 = os.path.join(tmpdir, 'test2')
++        os.makedirs(test_dir1)
++        os.makedirs(test_dir2)
++        
++        settings.FIXTURE_DIRS = [Path(test_dir1), Path(test_dir2)]
++        
++        try:
++            cmd = Command()
++            cmd.app_label = None
++            fixture_dirs = cmd.fixture_dirs
++            print(f"✅ PASSED: fixture_dirs = {fixture_dirs}")
++        except Exception as e:
++            print(f"❌ FAILED: {type(e).__name__}: {e}")
++            return False
++    
++    print("\n🎉 All existing functionality tests passed!")
++    return True
++
++if __name__ == '__main__':
++    success = test_existing_functionality()
++    sys.exit(0 if success else 1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..c52f70d550
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++"""
++Test the fix for FIXTURE_DIRS duplicate detection with Path instances.
++"""
++import os
++import sys
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_scenario(name, fixture_dirs, should_fail=True):
++    print(f"\n--- Testing {name} ---")
++    settings.FIXTURE_DIRS = fixture_dirs
++    
++    try:
++        from django.core.management.commands.loaddata import Command
++        cmd = Command()
++        # Initialize app_label to avoid AttributeError
++        cmd.app_label = None
++        fixture_dirs_result = cmd.fixture_dirs
++        if should_fail:
++            print("ERROR: Duplicate detection failed - no exception was raised!")
++            print(f"Result: {fixture_dirs_result}")
++            return False
++        else:
++            print("SUCCESS: No duplicate detected as expected")
++            return True
++    except Exception as e:
++        print(f"Exception raised: {type(e).__name__}: {e}")
++        if should_fail and "duplicates" in str(e):
++            print("SUCCESS: Duplicate detection worked correctly")
++            return True
++        elif not should_fail:
++            print("ERROR: Unexpected exception raised")
++            return False
++        else:
++            print("ERROR: Wrong exception type raised")
++            return False
++
++# Test different scenarios
++test_cases = [
++    ("same Path instance twice", [Path('/tmp/test'), Path('/tmp/test')], True),
++    ("different Path objects pointing to same path", [Path('/tmp/test'), Path('/tmp/test')], True),
++    ("Path object and string pointing to same path", [Path('/tmp/test'), '/tmp/test'], True),
++    ("two strings pointing to same path", ['/tmp/test', '/tmp/test'], True),
++    ("Path with .. and real path", [Path('/tmp/../tmp/test'), Path('/tmp/test')], True),
++    ("different paths", [Path('/tmp/test1'), Path('/tmp/test2')], False),
++    ("Path and string different paths", [Path('/tmp/test1'), '/tmp/test2'], False),
++]
++
++for name, fixture_dirs, should_fail in test_cases:
++    test_scenario(name, fixture_dirs, should_fail)
+diff --git a/test_path_comparison.py b/test_path_comparison.py
+new file mode 100644
+index 0000000000..252854ab0e
+--- /dev/null
++++ b/test_path_comparison.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++"""
++Test to understand Path vs string comparison in sets
++"""
++from pathlib import Path
++
++# Test different scenarios
++test_cases = [
++    ("same Path instance twice", [Path('/tmp/test'), Path('/tmp/test')]),
++    ("different Path objects pointing to same path", [Path('/tmp/test'), Path('/tmp/test')]),
++    ("Path object and string pointing to same path", [Path('/tmp/test'), '/tmp/test']),
++    ("two strings pointing to same path", ['/tmp/test', '/tmp/test']),
++    ("Path with .. and real path", [Path('/tmp/../tmp/test'), Path('/tmp/test')]),
++]
++
++for name, paths in test_cases:
++    print(f"\n--- Testing {name} ---")
++    print(f"Original list: {paths}")
++    print(f"Length of original list: {len(paths)}")
++    print(f"Length of set: {len(set(paths))}")
++    print(f"Are they equal? {len(paths) == len(set(paths))}")
++    
++    # Test individual comparisons
++    if len(paths) == 2:
++        print(f"paths[0] == paths[1]: {paths[0] == paths[1]}")
++        print(f"str(paths[0]) == str(paths[1]): {str(paths[0]) == str(paths[1])}")
++        print(f"paths[0] == paths[1] (as strings): {str(paths[0]) == paths[1]}")
+diff --git a/test_path_resolution.py b/test_path_resolution.py
+new file mode 100644
+index 0000000000..a528264576
+--- /dev/null
++++ b/test_path_resolution.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python3
++"""
++Test path resolution to understand the failing test case.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Create temporary directories for testing
++with tempfile.TemporaryDirectory() as tmpdir:
++    test_dir1 = os.path.join(tmpdir, 'test_fixture1')
++    test_dir2 = os.path.join(tmpdir, 'test_fixture2')
++    os.makedirs(test_dir1)
++    os.makedirs(test_dir2)
++    
++    print(f"tmpdir: {tmpdir}")
++    print(f"test_dir1: {test_dir1}")
++    print(f"test_dir2: {test_dir2}")
++    
++    # Test different path combinations
++    path1 = Path(os.path.join(tmpdir, 'test_fixture1', '..'))
++    path2 = Path(test_dir1)
++    path3 = Path(os.path.join(tmpdir, 'test_fixture1'))
++    
++    print(f"\nPath1: {path1}")
++    print(f"Path1 resolved: {path1.resolve()}")
++    print(f"Path2: {path2}")
++    print(f"Path2 resolved: {path2.resolve()}")
++    print(f"Path3: {path3}")
++    print(f"Path3 resolved: {path3.resolve()}")
++    
++    print(f"\nPath1 == Path2: {path1 == path2}")
++    print(f"Path1.resolve() == Path2.resolve(): {path1.resolve() == path2.resolve()}")
++    print(f"Path3 == Path2: {path3 == path2}")
++    print(f"Path3.resolve() == Path2.resolve(): {path3.resolve() == path2.resolve()}")
+diff --git a/test_pr_issue_fix.py b/test_pr_issue_fix.py
+new file mode 100644
+index 0000000000..c92392ea9b
+--- /dev/null
++++ b/test_pr_issue_fix.py
+@@ -0,0 +1,141 @@
++#!/usr/bin/env python3
++"""
++Test specifically for the PR issue: "Fixture dirs duplicates undetected if dir is Path instance"
++
++This test reproduces the exact issue described in the PR and verifies that the fix works.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.core import management
++from django.core.exceptions import ImproperlyConfigured
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_pr_issue():
++    """Test the specific PR issue: duplicate detection with Path instances."""
++    
++    print("=== Testing PR Issue: 'Fixture dirs duplicates undetected if dir is Path instance' ===\n")
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        test_dir = os.path.join(tmpdir, 'fixture_dir')
++        os.makedirs(test_dir)
++        
++        print("Creating test scenario with Path instances in FIXTURE_DIRS...")
++        
++        # This is the exact scenario from the PR: Path instances with duplicates
++        settings.FIXTURE_DIRS = [
++            Path(test_dir),  # First occurrence
++            Path(test_dir),  # Duplicate - should be detected!
++        ]
++        
++        print(f"FIXTURE_DIRS = {settings.FIXTURE_DIRS}")
++        print("Expected behavior: Should raise ImproperlyConfigured with 'duplicates' message")
++        
++        try:
++            # Try to create the command and access fixture_dirs
++            from django.core.management.commands.loaddata import Command
++            cmd = Command()
++            cmd.app_label = None  # Initialize to avoid AttributeError
++            fixture_dirs = cmd.fixture_dirs
++            
++            # If we get here, the duplicate detection failed
++            print("❌ ISSUE NOT FIXED: Duplicate detection failed!")
++            print(f"   Result: {fixture_dirs}")
++            print("   This means the bug described in the PR still exists.")
++            return False
++            
++        except ImproperlyConfigured as e:
++            if "duplicates" in str(e):
++                print("✅ ISSUE FIXED: Duplicate detection works correctly!")
++                print(f"   Exception raised: {e}")
++                print("   The fix successfully detects duplicates when Path instances are used.")
++                return True
++            else:
++                print("❌ WRONG EXCEPTION: ImproperlyConfigured raised but not for duplicates")
++                print(f"   Exception: {e}")
++                return False
++                
++        except Exception as e:
++            print(f"❌ UNEXPECTED EXCEPTION: {type(e).__name__}: {e}")
++            return False
++
++def test_before_fix_simulation():
++    """Simulate what would happen before the fix (for comparison)."""
++    
++    print("\n=== Simulating behavior before fix ===\n")
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        test_dir = os.path.join(tmpdir, 'fixture_dir')
++        os.makedirs(test_dir)
++        
++        # Test the old logic (without normalization)
++        fixture_dirs = [Path(test_dir), Path(test_dir)]
++        
++        print(f"Fixture dirs: {fixture_dirs}")
++        print(f"len(fixture_dirs): {len(fixture_dirs)}")
++        print(f"len(set(fixture_dirs)): {len(set(fixture_dirs))}")
++        print(f"Would old logic detect duplicates? {len(fixture_dirs) != len(set(fixture_dirs))}")
++        
++        # Test with mixed types
++        mixed_fixture_dirs = [Path(test_dir), test_dir]
++        print(f"\nMixed types: {mixed_fixture_dirs}")
++        print(f"len(mixed_fixture_dirs): {len(mixed_fixture_dirs)}")
++        print(f"len(set(mixed_fixture_dirs)): {len(set(mixed_fixture_dirs))}")
++        print(f"Would old logic detect duplicates? {len(mixed_fixture_dirs) != len(set(mixed_fixture_dirs))}")
++        
++        # Test with path normalization
++        normalized_dirs = [str(os.path.realpath(d)) for d in fixture_dirs]
++        print(f"\nWith normalization: {normalized_dirs}")
++        print(f"len(normalized_dirs): {len(normalized_dirs)}")
++        print(f"len(set(normalized_dirs)): {len(set(normalized_dirs))}")
++        print(f"Would new logic detect duplicates? {len(normalized_dirs) != len(set(normalized_dirs))}")
++
++if __name__ == '__main__':
++    print("Testing the fix for PR issue: 'Fixture dirs duplicates undetected if dir is Path instance'\n")
++    
++    # Show the difference between old and new logic
++    test_before_fix_simulation()
++    
++    # Test the actual fix
++    success = test_pr_issue()
++    
++    print(f"\n=== Final Result ===")
++    if success:
++        print("🎉 SUCCESS: The PR issue has been fixed!")
++        print("   - Duplicate detection now works with Path instances")
++        print("   - Mixed Path/string duplicates are detected")
++        print("   - Path normalization is handled correctly")
++    else:
++        print("💥 FAILURE: The PR issue is not fixed!")
++        print("   - The bug described in the PR still exists")
++    
++    sys.exit(0 if success else 1)
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..2f82fd9d0b
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the FIXTURE_DIRS duplicate detection issue with Path instances.
++"""
++import os
++import sys
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        FIXTURE_DIRS=[
++            Path('/tmp/test_fixture_dir'),  # Path instance
++            Path('/tmp/test_fixture_dir'),  # Same Path instance - should be detected as duplicate
++        ],
++    )
++
++django.setup()
++
++# Now try to import and use the loaddata command
++try:
++    from django.core.management.commands.loaddata import Command
++    cmd = Command()
++    
++    # This should trigger the duplicate detection
++    fixture_dirs = cmd.fixture_dirs
++    print("ERROR: Duplicate detection failed - no exception was raised!")
++    
++except Exception as e:
++    print(f"Exception raised: {type(e).__name__}: {e}")
++    if "duplicates" in str(e):
++        print("SUCCESS: Duplicate detection worked correctly")
++    else:
++        print("ERROR: Wrong exception type raised")
++        
++# Test with string paths (should work)
++print("\n--- Testing with string paths ---")
++settings.FIXTURE_DIRS = ['/tmp/test_fixture_dir', '/tmp/test_fixture_dir']
++
++try:
++    from django.core.management.commands.loaddata import Command
++    cmd = Command()
++    fixture_dirs = cmd.fixture_dirs
++    print("ERROR: Duplicate detection failed - no exception was raised!")
++except Exception as e:
++    print(f"Exception raised: {type(e).__name__}: {e}")
++    if "duplicates" in str(e):
++        print("SUCCESS: Duplicate detection worked correctly with strings")
++    else:
++        print("ERROR: Wrong exception type raised")
+diff --git a/test_reproduce_issue2.py b/test_reproduce_issue2.py
+new file mode 100644
+index 0000000000..4c0a478b72
+--- /dev/null
++++ b/test_reproduce_issue2.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the FIXTURE_DIRS duplicate detection issue with Path instances.
++"""
++import os
++import sys
++from pathlib import Path
++
++# Add Django to the path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++# Configure Django with minimal settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++def test_scenario(name, fixture_dirs):
++    print(f"\n--- Testing {name} ---")
++    settings.FIXTURE_DIRS = fixture_dirs
++    
++    try:
++        from django.core.management.commands.loaddata import Command
++        cmd = Command()
++        fixture_dirs_result = cmd.fixture_dirs
++        print("ERROR: Duplicate detection failed - no exception was raised!")
++        print(f"Result: {fixture_dirs_result}")
++        return False
++    except Exception as e:
++        print(f"Exception raised: {type(e).__name__}: {e}")
++        if "duplicates" in str(e):
++            print("SUCCESS: Duplicate detection worked correctly")
++            return True
++        else:
++            print("ERROR: Wrong exception type raised")
++            return False
++
++# Test different scenarios
++test_cases = [
++    ("same Path instance twice", [Path('/tmp/test'), Path('/tmp/test')]),
++    ("different Path objects pointing to same path", [Path('/tmp/test'), Path('/tmp/test')]),
++    ("Path object and string pointing to same path", [Path('/tmp/test'), '/tmp/test']),
++    ("two strings pointing to same path", ['/tmp/test', '/tmp/test']),
++    ("Path with .. and real path", [Path('/tmp/../tmp/test'), Path('/tmp/test')]),
++]
++
++for name, fixture_dirs in test_cases:
++    test_scenario(name, fixture_dirs)

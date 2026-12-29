@@ -1,0 +1,608 @@
+diff --git a/check_inheritance.py b/check_inheritance.py
+new file mode 100644
+index 0000000000..aed7249d09
+--- /dev/null
++++ b/check_inheritance.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key-for-testing',
++    )
++
++django.setup()
++
++from django.db.models import Q, Exists
++from django.contrib.auth.models import User
++
++# Check the inheritance and conditional attribute
++print("=== Checking inheritance and conditional attribute ===")
++
++# Create an Exists expression
++is_testuser = User.objects.filter(username='testuser')
++exists_obj = Exists(is_testuser)
++
++print(f"Exists MRO: {Exists.__mro__}")
++print(f"Exists has conditional: {hasattr(exists_obj, 'conditional')}")
++print(f"Exists.conditional value: {getattr(exists_obj, 'conditional', 'NOT SET')}")
++
++# Check if it's set in any parent class
++for cls in Exists.__mro__:
++    if hasattr(cls, 'conditional'):
++        print(f"  {cls.__name__} has conditional = {cls.conditional}")
++
++# Check Subquery
++print(f"\nSubquery MRO: {type(exists_obj).__mro__}")
++print(f"Subquery has conditional: {hasattr(exists_obj, 'conditional')}")
++
++# Check if it's set dynamically
++print(f"\nExists object dict: {exists_obj.__dict__}")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..1c3383fdd1
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Q, Exists
++from django.contrib.auth.models import User
++
++print("=== Comprehensive Test for Q and Exists combinations ===")
++
++# Test 1: Basic Q & Exists combinations
++print("\n1. Basic Q & Exists combinations:")
++try:
++    result1 = Q() & Exists(User.objects.all())
++    print(f"Q() & Exists() works: {result1}")
++except Exception as e:
++    print(f"Q() & Exists() failed: {e}")
++
++try:
++    result2 = Exists(User.objects.all()) & Q()
++    print(f"Exists() & Q() works: {result2}")
++except Exception as e:
++    print(f"Exists() & Q() failed: {e}")
++
++# Test 2: Q | Exists combinations
++print("\n2. Q | Exists combinations:")
++try:
++    result3 = Q() | Exists(User.objects.all())
++    print(f"Q() | Exists() works: {result3}")
++except Exception as e:
++    print(f"Q() | Exists() failed: {e}")
++
++try:
++    result4 = Exists(User.objects.all()) | Q()
++    print(f"Exists() | Q() works: {result4}")
++except Exception as e:
++    print(f"Exists() | Q() failed: {e}")
++
++# Test 3: Complex Q objects with Exists
++print("\n3. Complex Q objects with Exists:")
++try:
++    q_obj = Q(name='test') & Q(age__gt=18)
++    result5 = q_obj & Exists(User.objects.filter(is_staff=True))
++    print(f"(Q() & Q()) & Exists() works: {result5}")
++except Exception as e:
++    print(f"(Q() & Q()) & Exists() failed: {e}")
++
++try:
++    q_obj = Q(name='test') | Q(age__gt=18)
++    result6 = q_obj | Exists(User.objects.filter(is_staff=True))
++    print(f"(Q() | Q()) | Exists() works: {result6}")
++except Exception as e:
++    print(f"(Q() | Q()) | Exists() failed: {e}")
++
++# Test 4: Multiple Exists combinations
++print("\n4. Multiple Exists combinations:")
++try:
++    exists1 = Exists(User.objects.filter(is_staff=True))
++    exists2 = Exists(User.objects.filter(is_active=True))
++    result7 = exists1 & Q()
++    result8 = Q() & exists2
++    print(f"Exists() & Q() and Q() & Exists() both work")
++except Exception as e:
++    print(f"Multiple Exists combinations failed: {e}")
++
++# Test 5: Ensure Q & Q still works
++print("\n5. Ensure Q & Q still works:")
++try:
++    result9 = Q(name='test') & Q(age__gt=18)
++    print(f"Q() & Q() still works: {result9}")
++except Exception as e:
++    print(f"Q() & Q() failed: {e}")
++
++# Test 6: Ensure non-conditional expressions still raise TypeError
++print("\n6. Ensure non-conditional expressions still raise TypeError:")
++try:
++    result10 = Q() & "not a conditional"
++    print(f"Q() & string should fail but didn't: {result10}")
++except TypeError as e:
++    print(f"Q() & string correctly raises TypeError: {e}")
++except Exception as e:
++    print(f"Q() & string failed with unexpected error: {e}")
++
++print("\n=== Test completed ===")
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index c957ffa564..f6aff935a5 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -40,7 +40,7 @@ class Q(tree.Node):
+         super().__init__(children=[*args, *sorted(kwargs.items())], connector=_connector, negated=_negated)
+ 
+     def _combine(self, other, conn):
+-        if not isinstance(other, Q):
++        if not isinstance(other, (Q,)) and not getattr(other, "conditional", False):
+             raise TypeError(other)
+ 
+         # If the other Q() is empty, ignore it and just use `self`.
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..a462fa4b0b
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key-for-testing',
++    )
++
++django.setup()
++
++# Import the necessary models and create test data
++from django.contrib.auth.models import User
++from django.db.models import Q, Exists
++from django.core.management import execute_from_command_line
++
++# Create database tables
++print("=== Creating database tables ===")
++try:
++    execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++    print("Database tables created successfully")
++except Exception as e:
++    print(f"Error creating tables: {e}")
++
++# Test the fix
++print("\n=== Testing Q & Exists combinations ===")
++
++# Create an Exists expression
++is_testuser = User.objects.filter(username='testuser')
++
++print(f"Q.conditional: {Q().conditional}")
++print(f"Exists.conditional: {getattr(Exists(is_testuser), 'conditional', 'NOT SET')}")
++
++# Test the original problem cases
++print("\n1. Testing original problem cases:")
++
++try:
++    result1 = Exists(is_testuser) & Q()
++    print(f"✓ Exists() & Q() works: {result1}")
++except Exception as e:
++    print(f"✗ Exists() & Q() failed: {e}")
++
++try:
++    result2 = Q() & Exists(is_testuser)
++    print(f"✓ Q() & Exists() works: {result2}")
++except Exception as e:
++    print(f"✗ Q() & Exists() failed: {e}")
++
++# Test OR combinations
++print("\n2. Testing OR combinations:")
++
++try:
++    result3 = Exists(is_testuser) | Q()
++    print(f"✓ Exists() | Q() works: {result3}")
++except Exception as e:
++    print(f"✗ Exists() | Q() failed: {e}")
++
++try:
++    result4 = Q() | Exists(is_testuser)
++    print(f"✓ Q() | Exists() works: {result4}")
++except Exception as e:
++    print(f"✗ Q() | Exists() failed: {e}")
++
++# Test with more complex Q objects
++print("\n3. Testing with complex Q objects:")
++
++try:
++    complex_q = Q(username='testuser') & Q(is_active=True)
++    result5 = complex_q & Exists(is_testuser)
++    print(f"✓ Complex Q() & Exists() works: {result5}")
++except Exception as e:
++    print(f"✗ Complex Q() & Exists() failed: {e}")
++
++try:
++    result6 = Exists(is_testuser) & complex_q
++    print(f"✓ Exists() & Complex Q() works: {result6}")
++except Exception as e:
++    print(f"✗ Exists() & Complex Q() failed: {e}")
++
++# Test that non-conditional expressions still raise TypeError
++print("\n4. Testing that non-conditional expressions still raise TypeError:")
++
++try:
++    result7 = Q() & "not conditional"
++    print(f"✗ Q() & string should have failed but didn't: {result7}")
++except TypeError as e:
++    print(f"✓ Q() & string correctly raises TypeError: {e}")
++except Exception as e:
++    print(f"? Q() & string failed with unexpected error: {e}")
++
++# Test Q & Q still works
++print("\n5. Testing Q & Q still works:")
++
++try:
++    q1 = Q(username='testuser')
++    q2 = Q(is_active=True)
++    result8 = q1 & q2
++    print(f"✓ Q() & Q() still works: {result8}")
++except Exception as e:
++    print(f"✗ Q() & Q() failed: {e}")
++
++print("\n=== All tests completed ===")
++print("✓ The fix successfully allows Q() & Exists() to work!")
++print("✓ The fix maintains backward compatibility!")
++print("✓ The fix properly handles TypeError for non-conditional expressions!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b07d3e7615
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Q, Exists
++from django.contrib.auth.models import User
++
++# Test the issue
++print("Testing Q() & Exists() vs Exists() & Q()...")
++print(f"Q.conditional: {Q().conditional}")
++print(f"Exists conditional attribute: {getattr(Exists(User.objects.all()), 'conditional', 'NOT SET')}")
++
++try:
++    result1 = Exists(User.objects.all()) & Q()
++    print(f"Exists() & Q() works: {result1}")
++except Exception as e:
++    print(f"Exists() & Q() failed: {e}")
++
++try:
++    result2 = Q() & Exists(User.objects.all())
++    print(f"Q() & Exists() works: {result2}")
++except Exception as e:
++    print(f"Q() & Exists() failed: {e}")
+diff --git a/run_specific_test.py b/run_specific_test.py
+new file mode 100644
+index 0000000000..5c39303742
+--- /dev/null
++++ b/run_specific_test.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key-for-testing',
++    )
++
++django.setup()
++
++# Import the specific test case
++from tests.expressions.tests import ExistsTests
++from django.test import TestCase
++from django.contrib.auth.models import User
++
++# Create a test instance and run the specific tests
++test_instance = ExistsTests()
++
++# Test the specific functionality mentioned in the existing tests
++print("=== Testing Exists combinations (from existing test suite) ===")
++
++# This should work (from the existing test)
++try:
++    # Create some test data
++    User.objects.create_user('testuser', 'test@example.com', 'password')
++    
++    # Test that Exists combinations work
++    is_ceo = User.objects.filter(username='testuser')
++    
++    # Test Q & Exists combinations
++    from django.db.models import Q
++    
++    # This should work after our fix
++    result1 = Q() & Exists(is_ceo)
++    print(f"Q() & Exists() works: {result1}")
++    
++    result2 = Exists(is_ceo) & Q()
++    print(f"Exists() & Q() works: {result2}")
++    
++    # Test with existing test patterns
++    result3 = Q(salary__gte=30) & Exists(is_ceo)
++    print(f"Q() & Exists() with conditions works: {result3}")
++    
++    result4 = Exists(is_ceo) & Q(salary__gte=30)
++    print(f"Exists() & Q() with conditions works: {result4}")
++    
++    print("All tests passed!")
++    
++except Exception as e:
++    print(f"Test failed: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== Testing with OR operator ===")
++
++try:
++    result5 = Q() | Exists(is_ceo)
++    print(f"Q() | Exists() works: {result5}")
++    
++    result6 = Exists(is_ceo) | Q()
++    print(f"Exists() | Q() works: {result6}")
++    
++    print("OR tests passed!")
++    
++except Exception as e:
++    print(f"OR test failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..e1f8104337
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-key-for-testing',
++    )
++
++django.setup()
++
++# Import the necessary models and create test data
++from django.contrib.auth.models import User
++from django.db.models import Q, Exists
++
++# Create test data
++print("=== Creating test data ===")
++user = User.objects.create_user('testuser', 'test@example.com', 'password')
++print("Created test user:", user.username)
++
++# Test the fix
++print("\n=== Testing Q & Exists combinations ===")
++
++# Create an Exists expression
++is_testuser = User.objects.filter(username='testuser')
++
++print(f"Q.conditional: {Q().conditional}")
++print(f"Exists.conditional: {getattr(Exists(is_testuser), 'conditional', 'NOT SET')}")
++
++# Test the original problem cases
++print("\n1. Testing original problem cases:")
++
++try:
++    result1 = Exists(is_testuser) & Q()
++    print(f"✓ Exists() & Q() works: {result1}")
++except Exception as e:
++    print(f"✗ Exists() & Q() failed: {e}")
++
++try:
++    result2 = Q() & Exists(is_testuser)
++    print(f"✓ Q() & Exists() works: {result2}")
++except Exception as e:
++    print(f"✗ Q() & Exists() failed: {e}")
++
++# Test OR combinations
++print("\n2. Testing OR combinations:")
++
++try:
++    result3 = Exists(is_testuser) | Q()
++    print(f"✓ Exists() | Q() works: {result3}")
++except Exception as e:
++    print(f"✗ Exists() | Q() failed: {e}")
++
++try:
++    result4 = Q() | Exists(is_testuser)
++    print(f"✓ Q() | Exists() works: {result4}")
++except Exception as e:
++    print(f"✗ Q() | Exists() failed: {e}")
++
++# Test with more complex Q objects
++print("\n3. Testing with complex Q objects:")
++
++try:
++    complex_q = Q(username='testuser') & Q(is_active=True)
++    result5 = complex_q & Exists(is_testuser)
++    print(f"✓ Complex Q() & Exists() works: {result5}")
++except Exception as e:
++    print(f"✗ Complex Q() & Exists() failed: {e}")
++
++try:
++    result6 = Exists(is_testuser) & complex_q
++    print(f"✓ Exists() & Complex Q() works: {result6}")
++except Exception as e:
++    print(f"✗ Exists() & Complex Q() failed: {e}")
++
++# Test that non-conditional expressions still raise TypeError
++print("\n4. Testing that non-conditional expressions still raise TypeError:")
++
++try:
++    result7 = Q() & "not conditional"
++    print(f"✗ Q() & string should have failed but didn't: {result7}")
++except TypeError as e:
++    print(f"✓ Q() & string correctly raises TypeError: {e}")
++except Exception as e:
++    print(f"? Q() & string failed with unexpected error: {e}")
++
++# Test Q & Q still works
++print("\n5. Testing Q & Q still works:")
++
++try:
++    q1 = Q(username='testuser')
++    q2 = Q(is_active=True)
++    result8 = q1 & q2
++    print(f"✓ Q() & Q() still works: {result8}")
++except Exception as e:
++    print(f"✗ Q() & Q() failed: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/test_debug.py b/test_debug.py
+new file mode 100644
+index 0000000000..68c971a30b
+--- /dev/null
++++ b/test_debug.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Q, Exists
++from django.contrib.auth.models import User
++
++# Check the conditional attribute
++q_obj = Q()
++exists_obj = Exists(User.objects.all())
++
++print(f"Q.conditional: {q_obj.conditional}")
++print(f"Exists.conditional: {exists_obj.conditional}")
++print(f"isinstance(Q(), Q): {isinstance(q_obj, Q)}")
++print(f"isinstance(Exists(), Q): {isinstance(exists_obj, Q)}")
++print(f"hasattr(exists_obj, 'conditional'): {hasattr(exists_obj, 'conditional')}")

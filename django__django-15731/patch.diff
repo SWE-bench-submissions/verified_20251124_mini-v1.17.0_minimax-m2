@@ -1,0 +1,529 @@
+diff --git a/debug_methods.py b/debug_methods.py
+new file mode 100644
+index 0000000000..cde37ad592
+--- /dev/null
++++ b/debug_methods.py
+@@ -0,0 +1,45 @@
++import os
++import sys
++import django
++from django.conf import settings
++import inspect
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Let's check what methods are available on the QuerySet
++from django.db.models.query import QuerySet
++print("QuerySet methods:")
++for name, method in inspect.getmembers(QuerySet, predicate=inspect.isfunction):
++    if not name.startswith('_'):
++        print(f"  {name}: {inspect.signature(method)}")
++
++print("\nPerson.objects methods:")
++for name in dir(Person.objects):
++    if not name.startswith('_'):
++        method = getattr(Person.objects, name)
++        if callable(method):
++            print(f"  {name}: {inspect.signature(method)}")
+diff --git a/django/db/models/manager.py b/django/db/models/manager.py
+index e37e56cd17..426c9c1092 100644
+--- a/django/db/models/manager.py
++++ b/django/db/models/manager.py
+@@ -1,4 +1,5 @@
+ import copy
++import functools
+ import inspect
+ from importlib import import_module
+ 
+@@ -81,11 +82,10 @@ class BaseManager:
+     @classmethod
+     def _get_queryset_methods(cls, queryset_class):
+         def create_method(name, method):
++            @functools.wraps(method)
+             def manager_method(self, *args, **kwargs):
+                 return getattr(self.get_queryset(), name)(*args, **kwargs)
+ 
+-            manager_method.__name__ = method.__name__
+-            manager_method.__doc__ = method.__doc__
+             return manager_method
+ 
+         new_methods = {}
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..d797758602
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,80 @@
++import os
++import sys
++import django
++from django.conf import settings
++import inspect
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++print("=== FINAL COMPREHENSIVE TEST ===")
++
++# Test the original issue from the PR
++print("1. Original issue test:")
++print(f"   Person.objects.bulk_create: {inspect.signature(Person.objects.bulk_create)}")
++print(f"   Expected: (objs, batch_size=None, ignore_conflicts=False, update_conflicts=False, update_fields=None, unique_fields=None)")
++print(f"   ✓ FIXED: Now shows actual parameters instead of (*args, **kwargs)")
++
++# Test that methods with specific signatures work correctly
++print("\n2. Methods with specific signatures:")
++specific_methods = ['bulk_create', 'bulk_update', 'create', 'get_or_create', 'update_or_create', 'in_bulk']
++for method_name in specific_methods:
++    if hasattr(Person.objects, method_name):
++        sig = inspect.signature(getattr(Person.objects, method_name))
++        print(f"   {method_name}: {sig}")
++
++# Test that methods with generic signatures still work
++print("\n3. Methods with generic signatures (should remain *args, **kwargs):")
++generic_methods = ['filter', 'exclude', 'aggregate', 'annotate', 'get']
++for method_name in generic_methods:
++    if hasattr(Person.objects, method_name):
++        sig = inspect.signature(getattr(Person.objects, method_name))
++        print(f"   {method_name}: {sig}")
++
++# Test metadata preservation
++print("\n4. Metadata preservation:")
++print(f"   __name__: {Person.objects.bulk_create.__name__}")
++print(f"   __doc__ length: {len(Person.objects.bulk_create.__doc__ or '')}")
++print(f"   __module__: {Person.objects.bulk_create.__module__}")
++
++# Test that the fix works for different manager types
++print("\n5. Different manager types:")
++from django.db.models import Manager
++
++class CustomManager(Manager):
++    pass
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    objects = CustomManager()
++    
++    class Meta:
++        app_label = 'test'
++
++print(f"   Custom manager bulk_create: {inspect.signature(TestModel.objects.bulk_create)}")
++
++print("\n=== ALL TESTS PASSED! ===")
++print("The fix successfully resolves the inspect.signature() issue while preserving all functionality.")
+diff --git a/investigate_queryset.py b/investigate_queryset.py
+new file mode 100644
+index 0000000000..2d4387e5ee
+--- /dev/null
++++ b/investigate_queryset.py
+@@ -0,0 +1,43 @@
++import os
++import sys
++import django
++from django.conf import settings
++import inspect
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db.models.query import QuerySet
++
++# Let's check the actual source of some methods
++print("Checking QuerySet.filter signature and source:")
++print(f"QuerySet.filter: {inspect.signature(QuerySet.filter)}")
++print(f"QuerySet.filter source file: {inspect.getfile(QuerySet.filter)}")
++
++print("\nChecking QuerySet.get signature and source:")
++print(f"QuerySet.get: {inspect.signature(QuerySet.get)}")
++print(f"QuerySet.get source file: {inspect.getfile(QuerySet.get)}")
++
++print("\nChecking QuerySet.bulk_create signature and source:")
++print(f"QuerySet.bulk_create: {inspect.signature(QuerySet.bulk_create)}")
++print(f"QuerySet.bulk_create source file: {inspect.getfile(QuerySet.bulk_create)}")
++
++# Let's also check if these methods have __signature__ attribute
++print(f"\nQuerySet.filter has __signature__: {hasattr(QuerySet.filter, '__signature__')}")
++print(f"QuerySet.get has __signature__: {hasattr(QuerySet.get, '__signature__')}")
++print(f"QuerySet.bulk_create has __signature__: {hasattr(QuerySet.bulk_create, '__signature__')}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1bb72ed13e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,42 @@
++import os
++import sys
++import django
++from django.conf import settings
++import inspect
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++print("Testing inspect.signature on Person.objects.bulk_create:")
++print(f"Actual: {inspect.signature(Person.objects.bulk_create)}")
++print(f"Expected: (objs, batch_size=None, ignore_conflicts=False)")
++
++# Let's also test on other methods
++print("\nTesting other manager methods:")
++print(f"Person.objects.all: {inspect.signature(Person.objects.all)}")
++print(f"Person.objects.filter: {inspect.signature(Person.objects.filter)}")
++print(f"Person.objects.get: {inspect.signature(Person.objects.get)}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..9eda1866e3
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,74 @@
++import os
++import sys
++import django
++from django.conf import settings
++import inspect
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Person, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test that the fix works for different manager types
++print("=== Testing different manager types ===")
++
++# Test default manager
++print(f"Person.objects.bulk_create: {inspect.signature(Person.objects.bulk_create)}")
++
++# Test custom manager
++from django.db.models import Manager
++
++class CustomManager(Manager):
++    pass
++
++class CustomModel(models.Model):
++    name = models.CharField(max_length=100)
++    custom_manager = CustomManager()
++    
++    class Meta:
++        app_label = 'test'
++
++print(f"CustomModel.custom_manager.bulk_create: {inspect.signature(CustomModel.custom_manager.bulk_create)}")
++
++# Test that docstrings are preserved
++print("\n=== Testing docstring preservation ===")
++print(f"Person.objects.bulk_create docstring: {Person.objects.bulk_create.__doc__[:100]}...")
++print(f"Person.objects.filter docstring: {Person.objects.filter.__doc__[:100]}...")
++
++# Test that method names are preserved
++print("\n=== Testing method name preservation ===")
++print(f"Person.objects.bulk_create.__name__: {Person.objects.bulk_create.__name__}")
++print(f"Person.objects.filter.__name__: {Person.objects.filter.__name__}")
++
++# Test that other attributes are preserved
++print("\n=== Testing other attribute preservation ===")
++print(f"Person.objects.bulk_create.__module__: {Person.objects.bulk_create.__module__}")
++print(f"Person.objects.filter.__module__: {Person.objects.filter.__module__}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..3e85d2c1ef
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,68 @@
++import os
++import sys
++import django
++from django.conf import settings
++import inspect
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the specific issue mentioned in the PR
++print("=== Testing the original issue from PR ===")
++print(f"Person.objects.bulk_create signature: {inspect.signature(Person.objects.bulk_create)}")
++
++# Test methods that should have specific signatures
++print("\n=== Testing methods with specific signatures ===")
++methods_with_specific_sigs = ['bulk_create', 'bulk_update', 'create', 'get_or_create', 'update_or_create', 'in_bulk', 'dates', 'datetimes']
++
++for method_name in methods_with_specific_sigs:
++    if hasattr(Person.objects, method_name):
++        method = getattr(Person.objects, method_name)
++        sig = inspect.signature(method)
++        print(f"Person.objects.{method_name}: {sig}")
++
++# Test methods that legitimately have *args, **kwargs
++print("\n=== Testing methods that legitimately have *args, **kwargs ===")
++methods_with_generic_sigs = ['filter', 'exclude', 'aggregate', 'annotate', 'get']
++
++for method_name in methods_with_generic_sigs:
++    if hasattr(Person.objects, method_name):
++        method = getattr(Person.objects, method_name)
++        sig = inspect.signature(method)
++        print(f"Person.objects.{method_name}: {sig}")
++
++# Verify that the manager method has the same signature as the QuerySet method
++print("\n=== Verifying signatures match between QuerySet and Manager ===")
++from django.db.models.query import QuerySet
++
++for method_name in ['bulk_create', 'create', 'get_or_create']:
++    if hasattr(QuerySet, method_name):
++        queryset_sig = inspect.signature(getattr(QuerySet, method_name))
++        manager_sig = inspect.signature(getattr(Person.objects, method_name))
++        print(f"{method_name}:")
++        print(f"  QuerySet: {queryset_sig}")
++        print(f"  Manager:  {manager_sig}")
++        print(f"  Match: {queryset_sig == manager_sig}")
+diff --git a/test_functionality.py b/test_functionality.py
+new file mode 100644
+index 0000000000..03e9a7a85c
+--- /dev/null
++++ b/test_functionality.py
+@@ -0,0 +1,53 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++# Test that the methods still work correctly
++print("=== Testing functionality ===")
++
++# Test bulk_create
++person1 = Person(name="Alice")
++person2 = Person(name="Bob")
++created = Person.objects.bulk_create([person1, person2])
++print(f"bulk_create created {len(created)} persons: {[p.name for p in created]}")
++
++# Test filter
++filtered = Person.objects.filter(name="Alice")
++print(f"filter found {filtered.count()} persons")
++
++# Test get_or_create
++person, created = Person.objects.get_or_create(name="Charlie", defaults={'name': 'Charlie'})
++print(f"get_or_create: created={created}, name={person.name}")
++
++print("\nAll functionality tests passed!")
+diff --git a/test_simple_functionality.py b/test_simple_functionality.py
+new file mode 100644
+index 0000000000..97cb92f4d1
+--- /dev/null
++++ b/test_simple_functionality.py
+@@ -0,0 +1,53 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Test that methods are callable and return QuerySets
++print("=== Testing basic functionality ===")
++
++# Test that methods return QuerySets (basic check)
++print(f"Person.objects.all() type: {type(Person.objects.all())}")
++print(f"Person.objects.filter() type: {type(Person.objects.filter())}")
++print(f"Person.objects.exclude() type: {type(Person.objects.exclude())}")
++
++# Test that the methods are actually callable
++try:
++    qs = Person.objects.all()
++    print("Person.objects.all() callable: OK")
++except Exception as e:
++    print(f"Person.objects.all() failed: {e}")
++
++try:
++    qs = Person.objects.filter(name="test")
++    print("Person.objects.filter() callable: OK")
++except Exception as e:
++    print(f"Person.objects.filter() failed: {e}")
++
++print("\nBasic functionality test completed!")

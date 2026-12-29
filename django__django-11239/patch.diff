@@ -1,0 +1,988 @@
+diff --git a/add_ssl_tests.py b/add_ssl_tests.py
+new file mode 100644
+index 0000000000..af993561fc
+--- /dev/null
++++ b/add_ssl_tests.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python3
++
++# Define the new test methods to add
++new_tests = '''
++    def test_ssl_parameters(self):
++        """Test that SSL parameters are properly passed as environment variables."""
++        dbinfo = {
++            'database': 'dbname',
++            'user': 'someuser',
++            'password': 'somepassword',
++            'host': 'somehost',
++            'port': '444',
++            'sslmode': 'verify-ca',
++            'sslrootcert': 'ca.crt',
++            'sslcert': 'client_cert_chain.crt',
++            'sslkey': 'client_key.key'
++        }
++        
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.pgpassword = env.get('PGPASSWORD')
++            self.pgsslmode = env.get('PGSSLMODE')
++            self.pgsslrootcert = env.get('PGSSLROOTCERT')
++            self.pgsslcert = env.get('PGSSLCERT')
++            self.pgsslkey = env.get('PGSSLKEY')
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            self.subprocess_args,
++            ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname']
++        )
++        
++        # Check SSL environment variables
++        self.assertEqual(self.pgpassword, 'somepassword')
++        self.assertEqual(self.pgsslmode, 'verify-ca')
++        self.assertEqual(self.pgsslrootcert, 'ca.crt')
++        self.assertEqual(self.pgsslcert, 'client_cert_chain.crt')
++        self.assertEqual(self.pgsslkey, 'client_key.key')
++
++    def test_partial_ssl_parameters(self):
++        """Test that only provided SSL parameters are set."""
++        dbinfo = {
++            'database': 'dbname',
++            'user': 'someuser',
++            'host': 'somehost',
++            'sslmode': 'require',
++            'sslcert': 'client.crt'
++        }
++        
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.pgpassword = env.get('PGPASSWORD')
++            self.pgsslmode = env.get('PGSSLMODE')
++            self.pgsslrootcert = env.get('PGSSLROOTCERT')
++            self.pgsslcert = env.get('PGSSLCERT')
++            self.pgsslkey = env.get('PGSSLKEY')
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            self.subprocess_args,
++            ['psql', '-U', 'someuser', '-h', 'somehost', 'dbname']
++        )
++        
++        # Check that only provided SSL parameters are set
++        self.assertEqual(self.pgsslmode, 'require')
++        self.assertEqual(self.pgsslcert, 'client.crt')
++        self.assertIsNone(self.pgsslrootcert)
++        self.assertIsNone(self.pgsslkey)
++        self.assertIsNone(self.pgpassword)
++'''
++
++# Read the existing test file and append the new tests
++with open('/testbed/tests/dbshell/test_postgresql.py', 'a') as f:
++    f.write(new_tests)
++
++print("Added SSL tests to test_postgresql.py")
+diff --git a/django/db/backends/postgresql/client.py b/django/db/backends/postgresql/client.py
+index cf4df76882..d69a9c17e2 100644
+--- a/django/db/backends/postgresql/client.py
++++ b/django/db/backends/postgresql/client.py
+@@ -30,6 +30,22 @@ class DatabaseClient(BaseDatabaseClient):
+         subprocess_env = os.environ.copy()
+         if passwd:
+             subprocess_env['PGPASSWORD'] = str(passwd)
++        
++        # Add SSL-related environment variables
++        sslmode = conn_params.get('sslmode')
++        sslrootcert = conn_params.get('sslrootcert')
++        sslcert = conn_params.get('sslcert')
++        sslkey = conn_params.get('sslkey')
++        
++        if sslmode:
++            subprocess_env['PGSSLMODE'] = str(sslmode)
++        if sslrootcert:
++            subprocess_env['PGSSLROOTCERT'] = str(sslrootcert)
++        if sslcert:
++            subprocess_env['PGSSLCERT'] = str(sslcert)
++        if sslkey:
++            subprocess_env['PGSSLKEY'] = str(sslkey)
++        
+         try:
+             # Allow SIGINT to pass to psql to abort queries.
+             signal.signal(signal.SIGINT, signal.SIG_IGN)
+diff --git a/research_ssl.py b/research_ssl.py
+new file mode 100644
+index 0000000000..e98377bdc0
+--- /dev/null
++++ b/research_ssl.py
+@@ -0,0 +1,20 @@
++#!/usr/bin/env python3
++
++# Research PostgreSQL SSL environment variables
++# According to PostgreSQL documentation, psql supports these environment variables:
++# PGSSLMODE - correspond to sslmode
++# PGSSLROOTCERT - corresponds to sslrootcert  
++# PGSSLCERT - corresponds to sslcert
++# PGSSLKEY - corresponds to sslkey
++
++print("PostgreSQL SSL environment variables:")
++print("PGSSLMODE - SSL connection mode (e.g., 'verify-ca')")
++print("PGSSLROOTCERT - Root certificate file")
++print("PGSSLCERT - Client certificate file") 
++print("PGSSLKEY - Client key file")
++print()
++print("These map to the Django OPTIONS parameters:")
++print("'sslmode' -> PGSSLMODE")
++print("'sslrootcert' -> PGSSLROOTCERT")
++print("'sslcert' -> PGSSLCERT")
++print("'sslkey' -> PGSSLKEY")
+diff --git a/run_ssl_tests.py b/run_ssl_tests.py
+new file mode 100644
+index 0000000000..b8ef48fcc3
+--- /dev/null
++++ b/run_ssl_tests.py
+@@ -0,0 +1,129 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'test',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now run the tests
++from django.test import TestCase
++from django.db.backends.postgresql.client import DatabaseClient
++from unittest import mock
++import subprocess
++
++class PostgreSqlDbshellSSLTestCase(TestCase):
++    
++    def test_ssl_parameters(self):
++        """Test that SSL parameters are properly passed as environment variables."""
++        dbinfo = {
++            'database': 'dbname',
++            'user': 'someuser',
++            'password': 'somepassword',
++            'host': 'somehost',
++            'port': '444',
++            'sslmode': 'verify-ca',
++            'sslrootcert': 'ca.crt',
++            'sslcert': 'client_cert_chain.crt',
++            'sslkey': 'client_key.key'
++        }
++        
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.pgpassword = env.get('PGPASSWORD')
++            self.pgsslmode = env.get('PGSSLMODE')
++            self.pgsslrootcert = env.get('PGSSLROOTCERT')
++            self.pgsslcert = env.get('PGSSLCERT')
++            self.pgsslkey = env.get('PGSSLKEY')
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            self.subprocess_args,
++            ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname']
++        )
++        
++        # Check SSL environment variables
++        self.assertEqual(self.pgpassword, 'somepassword')
++        self.assertEqual(self.pgsslmode, 'verify-ca')
++        self.assertEqual(self.pgsslrootcert, 'ca.crt')
++        self.assertEqual(self.pgsslcert, 'client_cert_chain.crt')
++        self.assertEqual(self.pgsslkey, 'client_key.key')
++
++    def test_partial_ssl_parameters(self):
++        """Test that only provided SSL parameters are set."""
++        dbinfo = {
++            'database': 'dbname',
++            'user': 'someuser',
++            'host': 'somehost',
++            'sslmode': 'require',
++            'sslcert': 'client.crt'
++        }
++        
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.pgpassword = env.get('PGPASSWORD')
++            self.pgsslmode = env.get('PGSSLMODE')
++            self.pgsslrootcert = env.get('PGSSLROOTCERT')
++            self.pgsslcert = env.get('PGSSLCERT')
++            self.pgsslkey = env.get('PGSSLKEY')
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            self.subprocess_args,
++            ['psql', '-U', 'someuser', '-h', 'somehost', 'dbname']
++        )
++        
++        # Check that only provided SSL parameters are set
++        self.assertEqual(self.pgsslmode, 'require')
++        self.assertEqual(self.pgsslcert, 'client.crt')
++        self.assertIsNone(self.pgsslrootcert)
++        self.assertIsNone(self.pgsslkey)
++        self.assertIsNone(self.pgpassword)
++
++if __name__ == '__main__':
++    import unittest
++    
++    # Mock the signal module to avoid issues in test environment
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        suite = unittest.TestLoader().loadTestsFromTestCase(PostgreSqlDbshellSSLTestCase)
++        runner = unittest.TextTestRunner(verbosity=2)
++        result = runner.run(suite)
++        
++        if result.wasSuccessful():
++            print("\nAll SSL tests passed!")
++        else:
++            print(f"\nTests failed: {len(result.failures)} failures, {len(result.errors)} errors")
++            for failure in result.failures:
++                print(f"FAILURE: {failure[0]}")
++                print(failure[1])
++            for error in result.errors:
++                print(f"ERROR: {error[0]}")
++                print(error[1])
+diff --git a/test_ssl_final.py b/test_ssl_final.py
+new file mode 100644
+index 0000000000..3ee28ae8b6
+--- /dev/null
++++ b/test_ssl_final.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++# Test the client module directly without full Django setup
++from django.db.backends.postgresql.client import DatabaseClient
++from unittest import mock
++import subprocess
++
++def test_ssl_parameters():
++    """Test that SSL parameters are properly passed as environment variables."""
++    dbinfo = {
++        'database': 'dbname',
++        'user': 'someuser',
++        'password': 'somepassword',
++        'host': 'somehost',
++        'port': '444',
++        'sslmode': 'verify-ca',
++        'sslrootcert': 'ca.crt',
++        'sslcert': 'client_cert_chain.crt',
++        'sslkey': 'client_key.key'
++    }
++    
++    captured_args = None
++    captured_env = None
++    
++    def mock_run(args, check=True, env=None):
++        nonlocal captured_args, captured_env
++        captured_args = args
++        captured_env = env
++        return type('obj', (object,), {'returncode': 0})()
++    
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        with mock.patch('subprocess.run', new=mock_run):
++            DatabaseClient.runshell_db(dbinfo)
++    
++    # Check command line arguments
++    expected_args = ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname']
++    assert captured_args == expected_args, f"Expected {expected_args}, got {captured_args}"
++    
++    # Check SSL environment variables
++    assert captured_env.get('PGPASSWORD') == 'somepassword'
++    assert captured_env.get('PGSSLMODE') == 'verify-ca'
++    assert captured_env.get('PGSSLROOTCERT') == 'ca.crt'
++    assert captured_env.get('PGSSLCERT') == 'client_cert_chain.crt'
++    assert captured_env.get('PGSSLKEY') == 'client_key.key'
++    
++    print("PASS: SSL parameters test")
++
++def test_partial_ssl_parameters():
++    """Test that only provided SSL parameters are set."""
++    dbinfo = {
++        'database': 'dbname',
++        'user': 'someuser',
++        'host': 'somehost',
++        'sslmode': 'require',
++        'sslcert': 'client.crt'
++    }
++    
++    captured_args = None
++    captured_env = None
++    
++    def mock_run(args, check=True, env=None):
++        nonlocal captured_args, captured_env
++        captured_args = args
++        captured_env = env
++        return type('obj', (object,), {'returncode': 0})()
++    
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        with mock.patch('subprocess.run', new=mock_run):
++            DatabaseClient.runshell_db(dbinfo)
++    
++    # Check command line arguments
++    expected_args = ['psql', '-U', 'someuser', '-h', 'somehost', 'dbname']
++    assert captured_args == expected_args, f"Expected {expected_args}, got {captured_args}"
++    
++    # Check that only provided SSL parameters are set
++    assert captured_env.get('PGSSLMODE') == 'require'
++    assert captured_env.get('PGSSLCERT') == 'client.crt'
++    assert captured_env.get('PGSSLROOTCERT') is None
++    assert captured_env.get('PGSSLKEY') is None
++    assert captured_env.get('PGPASSWORD') is None
++    
++    print("PASS: Partial SSL parameters test")
++
++def test_no_ssl_parameters():
++    """Test that no SSL environment variables are set when not provided."""
++    dbinfo = {
++        'database': 'dbname',
++        'user': 'someuser',
++        'host': 'somehost',
++    }
++    
++    captured_args = None
++    captured_env = None
++    
++    def mock_run(args, check=True, env=None):
++        nonlocal captured_args, captured_env
++        captured_args = args
++        captured_env = env
++        return type('obj', (object,), {'returncode': 0})()
++    
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        with mock.patch('subprocess.run', new=mock_run):
++            DatabaseClient.runshell_db(dbinfo)
++    
++    # Check command line arguments
++    expected_args = ['psql', '-U', 'someuser', '-h', 'somehost', 'dbname']
++    assert captured_args == expected_args, f"Expected {expected_args}, got {captured_args}"
++    
++    # Check that no SSL environment variables are set
++    ssl_vars = ['PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY']
++    for var in ssl_vars:
++        assert captured_env.get(var) is None, f"Expected {var} to be None, got {captured_env.get(var)}"
++    
++    print("PASS: No SSL parameters test")
++
++if __name__ == '__main__':
++    test_ssl_parameters()
++    test_partial_ssl_parameters()
++    test_no_ssl_parameters()
++    print("All SSL tests passed!")
+diff --git a/test_ssl_fix.py b/test_ssl_fix.py
+new file mode 100644
+index 0000000000..40176586fc
+--- /dev/null
++++ b/test_ssl_fix.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++# Test with SSL parameters
++dbinfo = {
++    'database': 'testdb',
++    'user': 'testuser',
++    'password': 'testpass',
++    'host': 'testhost',
++    'port': '5432',
++    'sslmode': 'verify-ca',
++    'sslrootcert': 'ca.crt',
++    'sslcert': 'client_cert_chain.crt',
++    'sslkey': 'client_key.key'
++}
++
++print("Testing updated DatabaseClient.runshell_db with SSL support:")
++print("Input parameters:", dbinfo)
++
++# Mock subprocess to capture what would be executed
++class MockSubprocess:
++    def __init__(self):
++        self.args = None
++        self.env = None
++    
++    def run(self, args, check=True, env=None):
++        self.args = args
++        self.env = env
++        print("Would execute:", args)
++        print("Environment variables:")
++        if env:
++            pg_env_vars = {k: v for k, v in env.items() if k.startswith('PG')}
++            for key, value in sorted(pg_env_vars.items()):
++                print(f"  {key}={value}")
++        return type('obj', (object,), {'returncode': 0})()
++
++# Test the updated implementation
++import subprocess
++original_run = subprocess.run
++mock_subprocess = MockSubprocess()
++subprocess.run = mock_subprocess.run
++
++try:
++    DatabaseClient.runshell_db(dbinfo)
++except Exception as e:
++    print(f"Error: {e}")
++
++subprocess.run = original_run
+diff --git a/test_ssl_params.py b/test_ssl_params.py
+new file mode 100644
+index 0000000000..c6ea2880f6
+--- /dev/null
++++ b/test_ssl_params.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++# Test current behavior with SSL parameters
++dbinfo = {
++    'database': 'testdb',
++    'user': 'testuser',
++    'password': 'testpass',
++    'host': 'testhost',
++    'port': '5432',
++    'sslmode': 'verify-ca',
++    'sslrootcert': 'ca.crt',
++    'sslcert': 'client_cert_chain.crt',
++    'sslkey': 'client_key.key'
++}
++
++print("Testing current DatabaseClient.runshell_db behavior:")
++print("Input parameters:", dbinfo)
++
++# Mock subprocess to capture what would be executed
++class MockSubprocess:
++    def __init__(self):
++        self.args = None
++        self.env = None
++    
++    def run(self, args, check=True, env=None):
++        self.args = args
++        self.env = env
++        print("Would execute:", args)
++        print("Environment variables:")
++        if env:
++            for key, value in env.items():
++                if key.startswith('PG'):
++                    print(f"  {key}={value}")
++        return type('obj', (object,), {'returncode': 0})()
++
++# Test the current implementation
++import subprocess
++original_run = subprocess.run
++mock_subprocess = MockSubprocess()
++subprocess.run = mock_subprocess.run
++
++try:
++    DatabaseClient.runshell_db(dbinfo)
++except Exception as e:
++    print(f"Error: {e}")
++
++subprocess.run = original_run
+diff --git a/test_ssl_simple.py b/test_ssl_simple.py
+new file mode 100644
+index 0000000000..2208a13dcb
+--- /dev/null
++++ b/test_ssl_simple.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++from unittest import mock
++
++def test_ssl_parameters():
++    """Test that SSL parameters are properly passed as environment variables."""
++    dbinfo = {
++        'database': 'testdb',
++        'user': 'testuser',
++        'password': 'testpass',
++        'host': 'testhost',
++        'port': '5432',
++        'sslmode': 'verify-ca',
++        'sslrootcert': 'ca.crt',
++        'sslcert': 'client_cert_chain.crt',
++        'sslkey': 'client_key.key'
++    }
++    
++    captured_args = None
++    captured_env = None
++    
++    def mock_run(args, check=True, env=None):
++        nonlocal captured_args, captured_env
++        captured_args = args
++        captured_env = env
++        return type('obj', (object,), {'returncode': 0})()
++    
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        with mock.patch('subprocess.run', new=mock_run):
++            DatabaseClient.runshell_db(dbinfo)
++    
++    # Check command line arguments
++    expected_args = ['psql', '-U', 'testuser', '-h', 'testhost', '-p', '5432', 'testdb']
++    assert captured_args == expected_args, f"Expected {expected_args}, got {captured_args}"
++    
++    # Check SSL environment variables
++    assert captured_env.get('PGPASSWORD') == 'testpass'
++    assert captured_env.get('PGSSLMODE') == 'verify-ca'
++    assert captured_env.get('PGSSLROOTCERT') == 'ca.crt'
++    assert captured_env.get('PGSSLCERT') == 'client_cert_chain.crt'
++    assert captured_env.get('PGSSLKEY') == 'client_key.key'
++    
++    print("PASS: SSL parameters test passed")
++
++def test_partial_ssl_parameters():
++    """Test that only provided SSL parameters are set."""
++    dbinfo = {
++        'database': 'testdb',
++        'user': 'testuser',
++        'host': 'testhost',
++        'sslmode': 'require',
++        'sslcert': 'client.crt'
++    }
++    
++    captured_args = None
++    captured_env = None
++    
++    def mock_run(args, check=True, env=None):
++        nonlocal captured_args, captured_env
++        captured_args = args
++        captured_env = env
++        return type('obj', (object,), {'returncode': 0})()
++    
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        with mock.patch('subprocess.run', new=mock_run):
++            DatabaseClient.runshell_db(dbinfo)
++    
++    # Check command line arguments
++    expected_args = ['psql', '-U', 'testuser', '-h', 'testhost', 'testdb']
++    assert captured_args == expected_args, f"Expected {expected_args}, got {captured_args}"
++    
++    # Check that only provided SSL parameters are set
++    assert captured_env.get('PGSSLMODE') == 'require'
++    assert captured_env.get('PGSSLCERT') == 'client.crt'
++    assert captured_env.get('PGSSLROOTCERT') is None
++    assert captured_env.get('PGSSLKEY') is None
++    assert captured_env.get('PGPASSWORD') is None
++    
++    print("PASS: Partial SSL parameters test passed")
++
++def test_no_ssl_parameters():
++    """Test that no SSL environment variables are set when not provided."""
++    dbinfo = {
++        'database': 'testdb',
++        'user': 'testuser',
++        'host': 'testhost',
++    }
++    
++    captured_args = None
++    captured_env = None
++    
++    def mock_run(args, check=True, env=None):
++        nonlocal captured_args, captured_env
++        captured_args = args
++        captured_env = env
++        return type('obj', (object,), {'returncode': 0})()
++    
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        with mock.patch('subprocess.run', new=mock_run):
++            DatabaseClient.runshell_db(dbinfo)
++    
++    # Check command line arguments
++    expected_args = ['psql', '-U', 'testuser', '-h', 'testhost', 'testdb']
++    assert captured_args == expected_args, f"Expected {expected_args}, got {captured_args}"
++    
++    # Check that no SSL environment variables are set
++    ssl_vars = ['PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY']
++    for var in ssl_vars:
++        assert captured_env.get(var) is None, f"Expected {var} to be None, got {captured_env.get(var)}"
++    
++    print("PASS: No SSL parameters test passed")
++
++if __name__ == '__main__':
++    test_ssl_parameters()
++    test_partial_ssl_parameters()
++    test_no_ssl_parameters()
++    print("All tests passed!")
+diff --git a/test_ssl_support.py b/test_ssl_support.py
+new file mode 100644
+index 0000000000..17d5f6e9a0
+--- /dev/null
++++ b/test_ssl_support.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++from django.test import SimpleTestCase
++
++class PostgreSqlDbshellSSLTestCase(SimpleTestCase):
++    
++    def _run_it(self, dbinfo):
++        """
++        That function invokes the runshell command, while mocking
++        subprocess.run(). It returns a 2-tuple with:
++        - The command line list
++        - The environment variables dict.
++        """
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.subprocess_env = env.copy()
++            return type('obj', (object,), {'returncode': 0})()
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        return self.subprocess_args, self.subprocess_env
++
++    def test_ssl_parameters(self):
++        """Test that SSL parameters are properly passed as environment variables."""
++        dbinfo = {
++            'database': 'testdb',
++            'user': 'testuser',
++            'password': 'testpass',
++            'host': 'testhost',
++            'port': '5432',
++            'sslmode': 'verify-ca',
++            'sslrootcert': 'ca.crt',
++            'sslcert': 'client_cert_chain.crt',
++            'sslkey': 'client_key.key'
++        }
++        
++        args, env = self._run_it(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            args,
++            ['psql', '-U', 'testuser', '-h', 'testhost', '-p', '5432', 'testdb']
++        )
++        
++        # Check SSL environment variables
++        self.assertEqual(env.get('PGPASSWORD'), 'testpass')
++        self.assertEqual(env.get('PGSSLMODE'), 'verify-ca')
++        self.assertEqual(env.get('PGSSLROOTCERT'), 'ca.crt')
++        self.assertEqual(env.get('PGSSLCERT'), 'client_cert_chain.crt')
++        self.assertEqual(env.get('PGSSLKEY'), 'client_key.key')
++
++    def test_partial_ssl_parameters(self):
++        """Test that only provided SSL parameters are set."""
++        dbinfo = {
++            'database': 'testdb',
++            'user': 'testuser',
++            'host': 'testhost',
++            'sslmode': 'require',
++            'sslcert': 'client.crt'
++        }
++        
++        args, env = self._run_it(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            args,
++            ['psql', '-U', 'testuser', '-h', 'testhost', 'testdb']
++        )
++        
++        # Check that only provided SSL parameters are set
++        self.assertEqual(env.get('PGSSLMODE'), 'require')
++        self.assertEqual(env.get('PGSSLCERT'), 'client.crt')
++        self.assertIsNone(env.get('PGSSLROOTCERT'))
++        self.assertIsNone(env.get('PGSSLKEY'))
++        self.assertIsNone(env.get('PGPASSWORD'))
++
++    def test_no_ssl_parameters(self):
++        """Test that no SSL environment variables are set when not provided."""
++        dbinfo = {
++            'database': 'testdb',
++            'user': 'testuser',
++            'host': 'testhost',
++        }
++        
++        args, env = self._run_it(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            args,
++            ['psql', '-U', 'testuser', '-h', 'testhost', 'testdb']
++        )
++        
++        # Check that no SSL environment variables are set
++        ssl_vars = ['PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY']
++        for var in ssl_vars:
++            self.assertIsNone(env.get(var))
++
++if __name__ == '__main__':
++    import unittest
++    from unittest import mock
++    
++    # Mock the signal module to avoid issues in test environment
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        unittest.main()
+diff --git a/test_ssl_support_fixed.py b/test_ssl_support_fixed.py
+new file mode 100644
+index 0000000000..0c8e790f19
+--- /dev/null
++++ b/test_ssl_support_fixed.py
+@@ -0,0 +1,131 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.postgresql',
++                'NAME': 'test',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.backends.postgresql.client import DatabaseClient
++from django.test import SimpleTestCase
++from unittest import mock
++
++class PostgreSqlDbshellSSLTestCase(SimpleTestCase):
++    
++    def _run_it(self, dbinfo):
++        """
++        That function invokes the runshell command, while mocking
++        subprocess.run(). It returns a 2-tuple with:
++        - The command line list
++        - The environment variables dict.
++        """
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.subprocess_env = env.copy()
++            return type('obj', (object,), {'returncode': 0})()
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        return self.subprocess_args, self.subprocess_env
++
++    def test_ssl_parameters(self):
++        """Test that SSL parameters are properly passed as environment variables."""
++        dbinfo = {
++            'database': 'testdb',
++            'user': 'testuser',
++            'password': 'testpass',
++            'host': 'testhost',
++            'port': '5432',
++            'sslmode': 'verify-ca',
++            'sslrootcert': 'ca.crt',
++            'sslcert': 'client_cert_chain.crt',
++            'sslkey': 'client_key.key'
++        }
++        
++        args, env = self._run_it(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            args,
++            ['psql', '-U', 'testuser', '-h', 'testhost', '-p', '5432', 'testdb']
++        )
++        
++        # Check SSL environment variables
++        self.assertEqual(env.get('PGPASSWORD'), 'testpass')
++        self.assertEqual(env.get('PGSSLMODE'), 'verify-ca')
++        self.assertEqual(env.get('PGSSLROOTCERT'), 'ca.crt')
++        self.assertEqual(env.get('PGSSLCERT'), 'client_cert_chain.crt')
++        self.assertEqual(env.get('PGSSLKEY'), 'client_key.key')
++
++    def test_partial_ssl_parameters(self):
++        """Test that only provided SSL parameters are set."""
++        dbinfo = {
++            'database': 'testdb',
++            'user': 'testuser',
++            'host': 'testhost',
++            'sslmode': 'require',
++            'sslcert': 'client.crt'
++        }
++        
++        args, env = self._run_it(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            args,
++            ['psql', '-U', 'testuser', '-h', 'testhost', 'testdb']
++        )
++        
++        # Check that only provided SSL parameters are set
++        self.assertEqual(env.get('PGSSLMODE'), 'require')
++        self.assertEqual(env.get('PGSSLCERT'), 'client.crt')
++        self.assertIsNone(env.get('PGSSLROOTCERT'))
++        self.assertIsNone(env.get('PGSSLKEY'))
++        self.assertIsNone(env.get('PGPASSWORD'))
++
++    def test_no_ssl_parameters(self):
++        """Test that no SSL environment variables are set when not provided."""
++        dbinfo = {
++            'database': 'testdb',
++            'user': 'testuser',
++            'host': 'testhost',
++        }
++        
++        args, env = self._run_it(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            args,
++            ['psql', '-U', 'testuser', '-h', 'testhost', 'testdb']
++        )
++        
++        # Check that no SSL environment variables are set
++        ssl_vars = ['PGSSLMODE', 'PGSSLROOTCERT', 'PGSSLCERT', 'PGSSLKEY']
++        for var in ssl_vars:
++            self.assertIsNone(env.get(var))
++
++if __name__ == '__main__':
++    import unittest
++    
++    # Mock the signal module to avoid issues in test environment
++    with mock.patch('signal.getsignal'), mock.patch('signal.signal'):
++        unittest.main()
+diff --git a/tests/dbshell/test_postgresql.py b/tests/dbshell/test_postgresql.py
+index a33e7f6482..6ab408c534 100644
+--- a/tests/dbshell/test_postgresql.py
++++ b/tests/dbshell/test_postgresql.py
+@@ -94,3 +94,77 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+             DatabaseClient.runshell_db({})
+         # dbshell restores the original handler.
+         self.assertEqual(sigint_handler, signal.getsignal(signal.SIGINT))
++
++    def test_ssl_parameters(self):
++        """Test that SSL parameters are properly passed as environment variables."""
++        dbinfo = {
++            'database': 'dbname',
++            'user': 'someuser',
++            'password': 'somepassword',
++            'host': 'somehost',
++            'port': '444',
++            'sslmode': 'verify-ca',
++            'sslrootcert': 'ca.crt',
++            'sslcert': 'client_cert_chain.crt',
++            'sslkey': 'client_key.key'
++        }
++        
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.pgpassword = env.get('PGPASSWORD')
++            self.pgsslmode = env.get('PGSSLMODE')
++            self.pgsslrootcert = env.get('PGSSLROOTCERT')
++            self.pgsslcert = env.get('PGSSLCERT')
++            self.pgsslkey = env.get('PGSSLKEY')
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            self.subprocess_args,
++            ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname']
++        )
++        
++        # Check SSL environment variables
++        self.assertEqual(self.pgpassword, 'somepassword')
++        self.assertEqual(self.pgsslmode, 'verify-ca')
++        self.assertEqual(self.pgsslrootcert, 'ca.crt')
++        self.assertEqual(self.pgsslcert, 'client_cert_chain.crt')
++        self.assertEqual(self.pgsslkey, 'client_key.key')
++
++    def test_partial_ssl_parameters(self):
++        """Test that only provided SSL parameters are set."""
++        dbinfo = {
++            'database': 'dbname',
++            'user': 'someuser',
++            'host': 'somehost',
++            'sslmode': 'require',
++            'sslcert': 'client.crt'
++        }
++        
++        def _mock_subprocess_run(*args, env=os.environ, **kwargs):
++            self.subprocess_args = list(*args)
++            self.pgpassword = env.get('PGPASSWORD')
++            self.pgsslmode = env.get('PGSSLMODE')
++            self.pgsslrootcert = env.get('PGSSLROOTCERT')
++            self.pgsslcert = env.get('PGSSLCERT')
++            self.pgsslkey = env.get('PGSSLKEY')
++            return subprocess.CompletedProcess(self.subprocess_args, 0)
++        
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
++            DatabaseClient.runshell_db(dbinfo)
++        
++        # Check command line arguments
++        self.assertEqual(
++            self.subprocess_args,
++            ['psql', '-U', 'someuser', '-h', 'somehost', 'dbname']
++        )
++        
++        # Check that only provided SSL parameters are set
++        self.assertEqual(self.pgsslmode, 'require')
++        self.assertEqual(self.pgsslcert, 'client.crt')
++        self.assertIsNone(self.pgsslrootcert)
++        self.assertIsNone(self.pgsslkey)
++        self.assertIsNone(self.pgpassword)

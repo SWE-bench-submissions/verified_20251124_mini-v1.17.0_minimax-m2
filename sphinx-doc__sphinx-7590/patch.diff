@@ -1,0 +1,479 @@
+diff --git a/setup.py b/setup.py
+index a427d5493..978e3d8e0 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/domains/cpp.py b/sphinx/domains/cpp.py
+index fe52d881d..63a5d4882 100644
+--- a/sphinx/domains/cpp.py
++++ b/sphinx/domains/cpp.py
+@@ -882,6 +882,24 @@ class ASTCharLiteral(ASTLiteral):
+         signode.append(nodes.Text(txt, txt))
+ 
+ 
++
++class ASTUserDefinedLiteral(ASTLiteral):
++    def __init__(self, literal: str, suffix: str) -> None:
++        self.literal = literal
++        self.suffix = suffix
++
++    def _stringify(self, transform: StringifyTransform) -> str:
++        return self.literal + self.suffix
++
++    def get_id(self, version: int) -> str:
++        # UDLs use a different mangling scheme
++        return "L" + self.literal.replace(".", "_") + "_" + self.suffix + "E"
++
++    def describe_signature(self, signode: TextElement, mode: str,
++                           env: "BuildEnvironment", symbol: "Symbol") -> None:
++        txt = str(self)
++        signode.append(nodes.Text(txt, txt))
++
+ class ASTThisLiteral(ASTExpression):
+     def _stringify(self, transform: StringifyTransform) -> str:
+         return "this"
+@@ -4662,13 +4680,33 @@ class DefinitionParser(BaseParser):
+                       integer_literal_re, octal_literal_re]:
+             pos = self.pos
+             if self.match(regex):
+-                while self.current_char in 'uUlLfF':
++                while self.current_char in "uUlLfF":
++                    self.pos += 1
++                literalPart = self.definition[pos:self.pos]
++                
++                # Check for UDL suffix (identifier)
++                self.skip_ws()
++                start = self.pos
++                while (self.pos < len(self.definition) and 
++                       (self.definition[self.pos].isalnum() or self.definition[self.pos] == '_')):
+                     self.pos += 1
+-                return ASTNumberLiteral(self.definition[pos:self.pos])
++                if self.pos > start:
++                    suffix = self.definition[start:self.pos]
++                    return ASTUserDefinedLiteral(literalPart, suffix)
++                return ASTNumberLiteral(literalPart)
+ 
+         string = self._parse_string()
+         if string is not None:
+-            return ASTStringLiteral(string)
++            self.skip_ws()
++            start = self.pos
++            while (self.pos < len(self.definition) and 
++                   (self.definition[self.pos].isalnum() or self.definition[self.pos] == '_')):
++                self.pos += 1
++            if self.pos > start:
++                suffix = self.definition[start:self.pos]
++                return ASTUserDefinedLiteral(string, suffix)
++            else:
++                return ASTStringLiteral(string)
+ 
+         # character-literal
+         if self.match(char_literal_re):
+@@ -4682,7 +4720,7 @@ class DefinitionParser(BaseParser):
+                 self.fail("Can not handle character literal"
+                           " resulting in multiple decoded characters.")
+ 
+-        # TODO: user-defined lit
++        return None
+         return None
+ 
+     def _parse_fold_or_paren_expression(self) -> ASTExpression:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..63c9626b8
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++test_cases = [
++    "6.62607015e-34q_J",           # Float UDL
++    "1q_s",                        # Integer UDL  
++    "0xFFq_hex",                   # Hex UDL
++    "'c'q_char",                   # Character UDL
++    "\"hello\"q_str",              # String UDL
++    "6.62607015e-34q_J * 1q_s",    # Expression with UDLs
++    "42",                          # Regular integer (no UDL)
++    "3.14",                        # Regular float (no UDL)
++]
++
++for code in test_cases:
++    print(f"\nTesting: {code}")
++    try:
++        parser = DefinitionParser(code, location=None, config=TestConfig())
++        expr = parser._parse_expression()
++        print(f"  ✓ Successfully parsed: {expr}")
++        print(f"  Type: {type(expr)}")
++        parser.assert_end()
++        print("  ✓ No error")
++    except Exception as e:
++        print(f"  ✗ Error: {e}")
+diff --git a/test_debug.py b/test_debug.py
+new file mode 100644
+index 000000000..d9e84d29f
+--- /dev/null
++++ b/test_debug.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++
++# Test the UDL parsing
++code = "6.62607015e-34q_J"
++print(f"Testing single UDL parsing with: {code}")
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++try:
++    parser = DefinitionParser(code, location=None, config=TestConfig())
++    # Test literal parsing directly
++    literal = parser._parse_literal()
++    print(f"Successfully parsed literal: {literal}")
++    print(f"Literal type: {type(literal)}")
++    if literal:
++        print(f"Literal string: {str(literal)}")
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_debug2.py b/test_debug2.py
+new file mode 100644
+index 000000000..de860c424
+--- /dev/null
++++ b/test_debug2.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++from sphinx.util.cfamily import identifier_re
++import re
++
++# Test the UDL parsing
++code = "6.62607015e-34q_J"
++print(f"Testing single UDL parsing with: {code}")
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++try:
++    parser = DefinitionParser(code, location=None, config=TestConfig())
++    
++    # Test regex matching
++    print(f"identifier_re pattern: {identifier_re.pattern}")
++    
++    # Test if q_J matches identifier_re
++    test_suffix = "q_J"
++    match = re.match(identifier_re, test_suffix)
++    print(f"Does '{test_suffix}' match identifier_re? {match is not None}")
++    if match:
++        print(f"Match: '{match.group()}'")
++    
++    # Test literal parsing step by step
++    print("\nStep by step parsing:")
++    print(f"Initial position: {parser.pos}")
++    print(f"Current char: '{parser.current_char}'")
++    
++    # Try to match float literal
++    from sphinx.util.cfamily import float_literal_re
++    match = parser.match(float_literal_re)
++    print(f"Float literal match: {match}")
++    if match:
++        print(f"Matched text: '{parser.matched_text}'")
++        print(f"Position after match: {parser.pos}")
++        
++        # Check for suffix
++        parser.skip_ws()
++        print(f"After skip_ws, position: {parser.pos}")
++        print(f"Current char: '{parser.current_char}'")
++        
++        # Try to match identifier
++        match_id = parser.match(identifier_re)
++        print(f"Identifier match: {match_id}")
++        if match_id:
++            print(f"Identifier matched text: '{parser.matched_text}'")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_debug3.py b/test_debug3.py
+new file mode 100644
+index 000000000..3043184e8
+--- /dev/null
++++ b/test_debug3.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++from sphinx.util.cfamily import identifier_re
++import re
++
++# Test the UDL parsing
++code = "6.62607015e-34q_J"
++print(f"Testing single UDL parsing with: {code}")
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++try:
++    parser = DefinitionParser(code, location=None, config=TestConfig())
++    
++    # Test regex matching
++    print(f"identifier_re pattern: {identifier_re.pattern}")
++    
++    # Test if q_J matches identifier_re
++    test_suffix = "q_J"
++    match = re.match(identifier_re, test_suffix)
++    print(f"Does '{test_suffix}' match identifier_re? {match is not None}")
++    if match:
++        print(f"Match: '{match.group()}'")
++    
++    # Test literal parsing step by step
++    print("\nStep by step parsing:")
++    print(f"Initial position: {parser.pos}")
++    print(f"Current char: '{parser.current_char}'")
++    
++    # Try to match float literal
++    from sphinx.util.cfamily import float_literal_re
++    match = parser.match(float_literal_re)
++    print(f"Float literal match: {match}")
++    if match:
++        print(f"Matched text: '{parser.matched_text}'")
++        print(f"Position after match: {parser.pos}")
++        print(f"Character at position {parser.pos}: '{parser.definition[parser.pos] if parser.pos < len(parser.definition) else 'EOF'}'")
++        
++        # Check for suffix
++        parser.skip_ws()
++        print(f"After skip_ws, position: {parser.pos}")
++        print(f"Current char: '{parser.current_char}'")
++        
++        # Try to match identifier
++        match_id = parser.match(identifier_re)
++        print(f"Identifier match: {match_id}")
++        if match_id:
++            print(f"Identifier matched text: '{parser.matched_text}'")
++        else:
++            # Let's test manually
++            remaining = parser.definition[parser.pos:]
++            print(f"Remaining text: '{remaining}'")
++            manual_match = re.match(identifier_re, remaining)
++            print(f"Manual identifier match: {manual_match}")
++            if manual_match:
++                print(f"Manual match: '{manual_match.group()}'")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_debug4.py b/test_debug4.py
+new file mode 100644
+index 000000000..9f7130d0c
+--- /dev/null
++++ b/test_debug4.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++from sphinx.util.cfamily import identifier_re
++import re
++
++# Test the UDL parsing
++code = "6.62607015e-34q_J"
++print(f"Testing single UDL parsing with: {code}")
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++try:
++    parser = DefinitionParser(code, location=None, config=TestConfig())
++    
++    # Test regex matching at specific position
++    print(f"identifier_re pattern: {identifier_re.pattern}")
++    
++    # Test if q_J matches identifier_re when starting at position 14
++    remaining = code[14:]
++    print(f"Remaining text from position 14: '{remaining}'")
++    
++    # Test match from position 14
++    match = identifier_re.match(code, 14)
++    print(f"Match from position 14: {match}")
++    if match:
++        print(f"Matched text: '{match.group()}'")
++        print(f"Match span: {match.span()}")
++    
++    # Test full match
++    full_match = identifier_re.match(remaining)
++    print(f"Full match on remaining: {full_match}")
++    if full_match:
++        print(f"Full matched text: '{full_match.group()}'")
++        
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_original_problem.py b/test_original_problem.py
+new file mode 100644
+index 000000000..14ab97e71
+--- /dev/null
++++ b/test_original_problem.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++
++# Test the exact case from the PR description
++code = "6.62607015e-34q_J * 1q_s"
++print(f"Testing original problem case: {code}")
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++try:
++    parser = DefinitionParser(code, location=None, config=TestConfig())
++    expr = parser._parse_expression()
++    print(f"Successfully parsed expression: {expr}")
++    parser.assert_end()
++    print("SUCCESS: UDL is now supported!")
++except Exception as e:
++    print(f"FAILED: Error: {e}")
+diff --git a/test_udl.cpp b/test_udl.cpp
+new file mode 100644
+index 000000000..a46d39f55
+--- /dev/null
++++ b/test_udl.cpp
+@@ -0,0 +1,3 @@
++namespace units::si {
++    inline constexpr auto planck_constant = 6.62607015e-34q_J * 1q_s;
++}
+diff --git a/test_udl.py b/test_udl.py
+new file mode 100644
+index 000000000..0e979c7c2
+--- /dev/null
++++ b/test_udl.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++
++# Test the UDL parsing
++code = "6.62607015e-34q_J * 1q_s"
++print(f"Testing UDL parsing with: {code}")
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++try:
++    parser = DefinitionParser(code, location=None, config=TestConfig())
++    expr = parser._parse_expression()
++    print(f"Successfully parsed expression: {expr}")
++    parser.assert_end()
++    print("No error - UDL is supported!")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_udl_single.py b/test_udl_single.py
+new file mode 100644
+index 000000000..9fba4cfa0
+--- /dev/null
++++ b/test_udl_single.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.cpp import DefinitionParser
++from sphinx.util.cfamily import Config
++
++# Test the UDL parsing
++code = "6.62607015e-34q_J"
++print(f"Testing single UDL parsing with: {code}")
++
++class TestConfig(Config):
++    cpp_id_attributes = []
++    cpp_paren_attributes = []
++
++try:
++    parser = DefinitionParser(code, location=None, config=TestConfig())
++    expr = parser._parse_expression()
++    print(f"Successfully parsed expression: {expr}")
++    print(f"Expression type: {type(expr)}")
++    parser.assert_end()
++    print("No error - UDL is supported!")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/tox.ini b/tox.ini
+index d9f040544..bf39854b6 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

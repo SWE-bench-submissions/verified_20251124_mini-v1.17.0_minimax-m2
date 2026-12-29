@@ -1,0 +1,277 @@
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 8642e1f151..ec3ffc5c6a 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -390,7 +390,7 @@ class BaseExpression:
+         return sql, params
+ 
+ 
+-@deconstructible
++@deconstructible(path="django.db.models.Expression")
+ class Expression(BaseExpression, Combinable):
+     """An expression that can be combined with other expressions."""
+ 
+@@ -638,6 +638,7 @@ class ResolvedOuterRef(F):
+     def get_group_by_cols(self, alias=None):
+         return []
+ 
++@deconstructible(path="django.db.models.OuterRef")
+ 
+ class OuterRef(F):
+     contains_aggregate = False
+@@ -650,6 +651,7 @@ class OuterRef(F):
+     def relabeled_clone(self, relabels):
+         return self
+ 
++@deconstructible(path="django.db.models.Func")
+ 
+ class Func(SQLiteNumericMixin, Expression):
+     """An SQL function call."""
+@@ -730,6 +732,7 @@ class Func(SQLiteNumericMixin, Expression):
+         copy.extra = self.extra.copy()
+         return copy
+ 
++@deconstructible(path="django.db.models.Value")
+ 
+ class Value(SQLiteNumericMixin, Expression):
+     """Represent a wrapped value as a node within an expression."""
+@@ -911,6 +914,7 @@ class Ref(Expression):
+     def get_group_by_cols(self, alias=None):
+         return [self]
+ 
++@deconstructible(path="django.db.models.ExpressionList")
+ 
+ class ExpressionList(Func):
+     """
+@@ -952,6 +956,7 @@ class OrderByList(Func):
+             return '', ()
+         return super().as_sql(*args, **kwargs)
+ 
++@deconstructible(path="django.db.models.ExpressionWrapper")
+ 
+ class ExpressionWrapper(SQLiteNumericMixin, Expression):
+     """
+@@ -984,6 +989,7 @@ class ExpressionWrapper(SQLiteNumericMixin, Expression):
+     def __repr__(self):
+         return "{}({})".format(self.__class__.__name__, self.expression)
+ 
++@deconstructible(path="django.db.models.When")
+ 
+ class When(Expression):
+     template = 'WHEN %(condition)s THEN %(result)s'
+@@ -1051,6 +1057,7 @@ class When(Expression):
+             cols.extend(source.get_group_by_cols())
+         return cols
+ 
++@deconstructible(path="django.db.models.Case")
+ 
+ class Case(SQLiteNumericMixin, Expression):
+     """
+@@ -1132,6 +1139,7 @@ class Case(SQLiteNumericMixin, Expression):
+             return self.default.get_group_by_cols(alias)
+         return super().get_group_by_cols(alias)
+ 
++@deconstructible(path="django.db.models.Subquery")
+ 
+ class Subquery(BaseExpression, Combinable):
+     """
+@@ -1189,6 +1197,7 @@ class Subquery(BaseExpression, Combinable):
+             return [Ref(alias, self)]
+         return self.query.get_group_by_cols()
+ 
++@deconstructible(path="django.db.models.Exists")
+ 
+ class Exists(Subquery):
+     template = 'EXISTS(%(subquery)s)'
+@@ -1224,6 +1233,7 @@ class Exists(Subquery):
+             sql = 'CASE WHEN {} THEN 1 ELSE 0 END'.format(sql)
+         return sql, params
+ 
++@deconstructible(path="django.db.models.OrderBy")
+ 
+ class OrderBy(Expression):
+     template = '%(expression)s %(ordering)s'
+@@ -1306,6 +1316,7 @@ class OrderBy(Expression):
+     def desc(self):
+         self.descending = True
+ 
++@deconstructible(path="django.db.models.Window")
+ 
+ class Window(SQLiteNumericMixin, Expression):
+     template = '%(expression)s OVER (%(window)s)'
+@@ -1411,6 +1422,7 @@ class Window(SQLiteNumericMixin, Expression):
+     def get_group_by_cols(self, alias=None):
+         return []
+ 
++@deconstructible(path="django.db.models.WindowFrame")
+ 
+ class WindowFrame(Expression):
+     """
+@@ -1470,6 +1482,7 @@ class WindowFrame(Expression):
+     def window_frame_start_end(self, connection, start, end):
+         raise NotImplementedError('Subclasses must implement window_frame_start_end().')
+ 
++@deconstructible(path="django.db.models.RowRange")
+ 
+ class RowRange(WindowFrame):
+     frame_type = 'ROWS'
+@@ -1477,6 +1490,7 @@ class RowRange(WindowFrame):
+     def window_frame_start_end(self, connection, start, end):
+         return connection.ops.window_frame_rows_start_end(start, end)
+ 
++@deconstructible(path="django.db.models.ValueRange")
+ 
+ class ValueRange(WindowFrame):
+     frame_type = 'RANGE'
+diff --git a/test_all_expressions_deconstruct.py b/test_all_expressions_deconstruct.py
+new file mode 100644
+index 0000000000..50ead27d63
+--- /dev/null
++++ b/test_all_expressions_deconstruct.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import (
++    F, Expression, Func, Value, Case, When, Window, Subquery, Exists, 
++    OuterRef, OrderBy, ExpressionList, ExpressionWrapper, RowRange, 
++    ValueRange, WindowFrame
++)
++
++def test_all_deconstruct_paths():
++    """Test the deconstruct paths of all expression classes."""
++    
++    test_cases = [
++        ('F', lambda: F('name')),
++        ('Expression', lambda: Expression()),
++        ('Func', lambda: Func('ABS', 'test')),
++        ('Value', lambda: Value('test')),
++        ('Case', lambda: Case(When(ExpressionList(F('name')), then=Value('a')))),
++        ('When', lambda: When(ExpressionList(F('name')), then=Value('a'))),
++        ('Window', lambda: Window(Value('test'), frame=RowRange())),
++        ('Subquery', lambda: Subquery(None)),
++        ('Exists', lambda: Exists(None)),
++        ('OuterRef', lambda: OuterRef('name')),
++        ('OrderBy', lambda: OrderBy(F('name'))),
++        ('ExpressionList', lambda: ExpressionList(F('name'))),
++        ('ExpressionWrapper', lambda: ExpressionWrapper(F('name'))),
++        ('RowRange', lambda: RowRange()),
++        ('ValueRange', lambda: ValueRange()),
++        ('WindowFrame', lambda: WindowFrame()),
++    ]
++    
++    for name, factory in test_cases:
++        try:
++            instance = factory()
++            if hasattr(instance, 'deconstruct'):
++                path_info = instance.deconstruct()
++                path = path_info[0]
++                print(f"{name}: {path}")
++            else:
++                print(f"{name}: No deconstruct method")
++        except Exception as e:
++            print(f"{name}: Error - {e}")
++
++if __name__ == '__main__':
++    test_all_deconstruct_paths()
+diff --git a/test_expressions_deconstruct.py b/test_expressions_deconstruct.py
+new file mode 100644
+index 0000000000..03e5fcaffa
+--- /dev/null
++++ b/test_expressions_deconstruct.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import F, Expression, Func, Value
++
++def test_deconstruct_paths():
++    """Test the deconstruct paths of expression classes."""
++    
++    # Test F
++    f_instance = F('name')
++    print(f"F instance type: {type(f_instance)}")
++    print(f"F instance __class__: {f_instance.__class__}")
++    print(f"F instance __module__: {f_instance.__module__}")
++    if hasattr(f_instance, 'deconstruct'):
++        path_info = f_instance.deconstruct()
++        print(f"F deconstruct result: {path_info}")
++        print()
++    
++    # Test Expression
++    expr_instance = Expression()
++    print(f"Expression instance type: {type(expr_instance)}")
++    print(f"Expression instance __class__: {expr_instance.__class__}")
++    print(f"Expression instance __module__: {expr_instance.__module__}")
++    if hasattr(expr_instance, 'deconstruct'):
++        path_info = expr_instance.deconstruct()
++        print(f"Expression deconstruct result: {path_info}")
++        print()
++    
++    # Test Func
++    func_instance = Func('ABS', 'test')
++    print(f"Func instance type: {type(func_instance)}")
++    print(f"Func instance __class__: {func_instance.__class__}")
++    print(f"Func instance __module__: {func_instance.__module__}")
++    if hasattr(func_instance, 'deconstruct'):
++        path_info = func_instance.deconstruct()
++        print(f"Func deconstruct result: {path_info}")
++        print()
++    
++    # Test Value
++    value_instance = Value('test')
++    print(f"Value instance type: {type(value_instance)}")
++    print(f"Value instance __class__: {value_instance.__class__}")
++    print(f"Value instance __module__: {value_instance.__module__}")
++    if hasattr(value_instance, 'deconstruct'):
++        path_info = value_instance.deconstruct()
++        print(f"Value deconstruct result: {path_info}")
++
++if __name__ == '__main__':
++    test_deconstruct_paths()

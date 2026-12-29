@@ -1,0 +1,722 @@
+diff --git a/django/views/generic/base.py b/django/views/generic/base.py
+index db1842e3e5..dff819fc62 100644
+--- a/django/views/generic/base.py
++++ b/django/views/generic/base.py
+@@ -148,7 +148,15 @@ class View:
+             request.path,
+             extra={"status_code": 405, "request": request},
+         )
+-        return HttpResponseNotAllowed(self._allowed_methods())
++        response = HttpResponseNotAllowed(self._allowed_methods())
++        
++        if self.view_is_async:
++            async def func():
++                return response
++
++            return func()
++        else:
++            return response
+ 
+     def options(self, request, *args, **kwargs):
+         """Handle responding to requests for the OPTIONS HTTP verb."""
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..207c163206
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,121 @@
++import os
++import sys
++import asyncio
++import django
++from django.conf import settings
++from django.test import RequestFactory, AsyncRequestFactory
++from django.views import View
++from django.http import HttpResponse
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        ROOT_URLCONF=__name__,
++    )
++
++django.setup()
++
++class OriginalPRDemo(View):
++    """Exact view from PR description"""
++    async def post(self, request):
++        return HttpResponse("ok")
++
++class SyncDemo(View):
++    """Sync version for comparison"""
++    def post(self, request):
++        return HttpResponse("sync ok")
++
++class ComplexAsyncView(View):
++    """Complex async view with multiple methods"""
++    async def post(self, request):
++        return HttpResponse("post ok")
++    
++    async def put(self, request):
++        return HttpResponse("put ok")
++    
++    async def delete(self, request):
++        return HttpResponse("delete ok")
++
++# URL patterns
++from django.urls import path
++urlpatterns = [
++    path("demo", OriginalPRDemo.as_view()),
++    path("sync-demo", SyncDemo.as_view()),
++    path("complex", ComplexAsyncView.as_view()),
++]
++
++async def comprehensive_test():
++    print("=== COMPREHENSIVE TEST ===")
++    
++    # Test the exact PR scenario
++    print("\n1. Original PR scenario (async view, GET request)...")
++    factory = AsyncRequestFactory()
++    request = factory.get('/demo')
++    view = OriginalPRDemo.as_view()
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Should return awaitable"
++    result = await response
++    assert result.status_code == 405, f"Expected 405, got {result.status_code}"
++    assert 'POST' in result['Allow'], "Should allow POST method"
++    print("✅ Original PR scenario works correctly")
++    
++    # Test sync view behavior is unchanged
++    print("\n2. Sync view behavior (should be unchanged)...")
++    factory = RequestFactory()
++    request = factory.get('/sync-demo')
++    view = SyncDemo.as_view()
++    response = view(request)
++    
++    assert not hasattr(response, '__await__'), "Should return non-awaitable"
++    assert response.status_code == 405, f"Expected 405, got {result.status_code}"
++    print("✅ Sync view behavior unchanged")
++    
++    # Test complex async view
++    print("\n3. Complex async view with multiple methods...")
++    request = factory.get('/complex')  # GET not supported
++    view = ComplexAsyncView.as_view()
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Should return awaitable"
++    result = await response
++    assert result.status_code == 405, f"Expected 405, got {result.status_code}"
++    allowed = result['Allow']
++    assert all(method in allowed for method in ['POST', 'PUT', 'DELETE', 'OPTIONS'])
++    print("✅ Complex async view works correctly")
++    
++    # Test supported method on async view
++    print("\n4. Supported method on async view...")
++    request = factory.post('/complex')
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Should return awaitable"
++    result = await response
++    assert result.status_code == 200, f"Expected 200, got {result.status_code}"
++    assert result.content.decode() == "post ok"
++    print("✅ Supported method works correctly")
++    
++    # Test OPTIONS method
++    print("\n5. OPTIONS method...")
++    request = factory.options('/complex')
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Should return awaitable"
++    result = await response
++    assert result.status_code == 200, f"Expected 200, got {result.status_code}"
++    allowed = result['Allow']
++    assert all(method in allowed for method in ['POST', 'PUT', 'DELETE', 'OPTIONS'])
++    print("✅ OPTIONS method works correctly")
++    
++    print("\n🎉 ALL TESTS PASSED!")
++    print("✅ The fix successfully resolves the 'object HttpResponseNotAllowed can't be used in await expression' error")
++    print("✅ All existing functionality remains intact")
++
++if __name__ == "__main__":
++    asyncio.run(comprehensive_test())
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b94524e42b
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,57 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.views import View
++from django.http import HttpResponse
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        ROOT_URLCONF=__name__,
++    )
++
++django.setup()
++
++class Demo(View):
++    """This basic view supports only POST requests"""
++    async def post(self, request):
++        return HttpResponse("ok")
++
++# URL pattern
++from django.urls import path
++urlpatterns = [
++    path("demo", Demo.as_view()),
++]
++
++# Test the issue
++if __name__ == "__main__":
++    factory = RequestFactory()
++    request = factory.get('/demo')
++    
++    view = Demo.as_view()
++    
++    print("Testing GET request to async view...")
++    try:
++        # This should trigger the issue
++        response = view(request)
++        print(f"Response type: {type(response)}")
++        print(f"Response: {response}")
++        
++        # If it's an awaitable, we need to await it
++        import asyncio
++        if hasattr(response, '__await__'):
++            result = asyncio.run(response)
++            print(f"Awaited result type: {type(result)}")
++            print(f"Awaited result: {result}")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
+diff --git a/test_asgi_handler.py b/test_asgi_handler.py
+new file mode 100644
+index 0000000000..ac6f0c19e6
+--- /dev/null
++++ b/test_asgi_handler.py
+@@ -0,0 +1,63 @@
++import os
++import sys
++import asyncio
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.views import View
++from django.http import HttpResponse
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        ROOT_URLCONF=__name__,
++    )
++
++django.setup()
++
++class Demo(View):
++    """This basic view supports only POST requests"""
++    async def post(self, request):
++        return HttpResponse("ok")
++
++# URL pattern
++from django.urls import path
++urlpatterns = [
++    path("demo", Demo.as_view()),
++]
++
++async def test_asgi_style():
++    """Test how ASGI handler would call the view"""
++    from django.core.handlers.asgi import ASGIHandler
++    from django.test import AsyncRequestFactory
++    
++    # Create async request
++    factory = AsyncRequestFactory()
++    request = factory.get('/demo')
++    
++    print(f"Request method: {request.method}")
++    print(f"View is async: {Demo.view_is_async}")
++    
++    view = Demo.as_view()
++    
++    print("Getting response...")
++    response = view(request)
++    print(f"Response type: {type(response)}")
++    
++    # Try to await the response if it's awaitable
++    if hasattr(response, '__await__'):
++        print("Response is awaitable, awaiting...")
++        result = await response
++        print(f"Awaited result type: {type(result)}")
++        print(f"Status code: {result.status_code}")
++    else:
++        print("Response is not awaitable")
++
++if __name__ == "__main__":
++    asyncio.run(test_asgi_style())
+diff --git a/test_async_issue.py b/test_async_issue.py
+new file mode 100644
+index 0000000000..76665b137f
+--- /dev/null
++++ b/test_async_issue.py
+@@ -0,0 +1,61 @@
++import os
++import sys
++import asyncio
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.views import View
++from django.http import HttpResponse
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        ROOT_URLCONF=__name__,
++    )
++
++django.setup()
++
++class Demo(View):
++    """This basic view supports only POST requests"""
++    async def post(self, request):
++        return HttpResponse("ok")
++
++# URL pattern
++from django.urls import path
++urlpatterns = [
++    path("demo", Demo.as_view()),
++]
++
++async def test_async_view():
++    factory = RequestFactory()
++    request = factory.get('/demo')
++    
++    view = Demo.as_view()
++    
++    print("Testing GET request to async view...")
++    try:
++        # This should trigger the issue
++        response = view(request)
++        print(f"Response type: {type(response)}")
++        
++        # If it's an awaitable, we need to await it
++        if hasattr(response, '__await__'):
++            print("Response is awaitable, awaiting...")
++            result = await response
++            print(f"Awaited result type: {type(result)}")
++            print(f"Status code: {result.status_code}")
++        else:
++            print("Response is not awaitable")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == "__main__":
++    asyncio.run(test_async_view())
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..4c3360f761
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,167 @@
++import os
++import sys
++import asyncio
++import django
++from django.conf import settings
++from django.test import RequestFactory
++from django.views import View
++from django.http import HttpResponse
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        ROOT_URLCONF=__name__,
++    )
++
++django.setup()
++
++class AsyncDemo(View):
++    """This basic view supports only POST requests - ASYNC"""
++    async def post(self, request):
++        return HttpResponse("async ok")
++
++class SyncDemo(View):
++    """This basic view supports only POST requests - SYNC"""
++    def post(self, request):
++        return HttpResponse("sync ok")
++
++class MixedDemo(View):
++    """This view has mixed sync/async methods - should raise error"""
++    def post(self, request):
++        return HttpResponse("sync post")
++    async def put(self, request):
++        return HttpResponse("async put")
++
++# URL patterns
++from django.urls import path
++urlpatterns = [
++    path("async-demo", AsyncDemo.as_view()),
++    path("sync-demo", SyncDemo.as_view()),
++]
++
++async def test_async_view_get():
++    """Test async view with GET request (should return 405)"""
++    print("=== Testing ASYNC view with GET request ===")
++    factory = RequestFactory()
++    request = factory.get('/async-demo')
++    
++    view = AsyncDemo.as_view()
++    response = view(request)
++    
++    print(f"Response type: {type(response)}")
++    assert hasattr(response, '__await__'), "Async view should return awaitable for 405 response"
++    
++    result = await response
++    print(f"Awaited result type: {type(result)}")
++    print(f"Status code: {result.status_code}")
++    assert result.status_code == 405, f"Expected 405, got {result.status_code}"
++    print("✓ ASYNC view GET test passed")
++
++async def test_sync_view_get():
++    """Test sync view with GET request (should return 405)"""
++    print("=== Testing SYNC view with GET request ===")
++    factory = RequestFactory()
++    request = factory.get('/sync-demo')
++    
++    view = SyncDemo.as_view()
++    response = view(request)
++    
++    print(f"Response type: {type(response)}")
++    assert not hasattr(response, '__await__'), "Sync view should return non-awaitable for 405 response"
++    assert response.status_code == 405, f"Expected 405, got {response.status_code}"
++    print("✓ SYNC view GET test passed")
++
++async def test_async_view_post():
++    """Test async view with POST request (should work)"""
++    print("=== Testing ASYNC view with POST request ===")
++    factory = RequestFactory()
++    request = factory.post('/async-demo')
++    
++    view = AsyncDemo.as_view()
++    response = view(request)
++    
++    print(f"Response type: {type(response)}")
++    assert hasattr(response, '__await__'), "Async view should return awaitable for POST response"
++    
++    result = await response
++    print(f"Awaited result type: {type(result)}")
++    print(f"Status code: {result.status_code}")
++    print(f"Content: {result.content.decode()}")
++    assert result.status_code == 200, f"Expected 200, got {result.status_code}"
++    assert result.content.decode() == "async ok"
++    print("✓ ASYNC view POST test passed")
++
++async def test_sync_view_post():
++    """Test sync view with POST request (should work)"""
++    print("=== Testing SYNC view with POST request ===")
++    factory = RequestFactory()
++    request = factory.post('/sync-demo')
++    
++    view = SyncDemo.as_view()
++    response = view(request)
++    
++    print(f"Response type: {type(response)}")
++    assert not hasattr(response, '__await__'), "Sync view should return non-awaitable for POST response"
++    assert response.status_code == 200, f"Expected 200, got {response.status_code}"
++    print(f"Content: {response.content.decode()}")
++    assert response.content.decode() == "sync ok"
++    print("✓ SYNC view POST test passed")
++
++def test_async_view_class_detection():
++    """Test that view async detection works correctly"""
++    print("=== Testing view async detection ===")
++    assert AsyncDemo.view_is_async == True, "AsyncDemo should be detected as async"
++    assert SyncDemo.view_is_async == False, "SyncDemo should be detected as sync"
++    
++    try:
++        MixedDemo.view_is_async
++        assert False, "MixedDemo should raise ImproperlyConfigured"
++    except django.core.exceptions.ImproperlyConfigured:
++        print("✓ Mixed view correctly raises ImproperlyConfigured")
++    print("✓ View async detection test passed")
++
++async def test_options_method():
++    """Test that options method still works correctly"""
++    print("=== Testing OPTIONS method ===")
++    from django.test import AsyncRequestFactory
++    factory = AsyncRequestFactory()
++    
++    # Test async view options
++    request = factory.options('/async-demo')
++    view = AsyncDemo.as_view()
++    response = view(request)
++    
++    print(f"Async OPTIONS response type: {type(response)}")
++    assert hasattr(response, '__await__'), "Async view OPTIONS should return awaitable"
++    
++    result = await response
++    print(f"Async OPTIONS status code: {result.status_code}")
++    assert result.status_code == 200, f"Expected 200, got {result.status_code}"
++    
++    # Test sync view options  
++    request = factory.options('/sync-demo')
++    view = SyncDemo.as_view()
++    response = view(request)
++    
++    print(f"Sync OPTIONS response type: {type(response)}")
++    assert not hasattr(response, '__await__'), "Sync view OPTIONS should return non-awaitable"
++    assert response.status_code == 200, f"Expected 200, got {result.status_code}"
++    print("✓ OPTIONS method test passed")
++
++async def run_all_tests():
++    test_async_view_class_detection()
++    await test_async_view_get()
++    await test_sync_view_get()
++    await test_async_view_post()
++    await test_sync_view_post()
++    await test_options_method()
++    print("\n🎉 All tests passed!")
++
++if __name__ == "__main__":
++    asyncio.run(run_all_tests())
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..6e575b5fcc
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,116 @@
++import os
++import sys
++import asyncio
++import django
++from django.conf import settings
++from django.test import RequestFactory, AsyncRequestFactory
++from django.views import View
++from django.http import HttpResponse
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        ROOT_URLCONF=__name__,
++    )
++
++django.setup()
++
++class SyncOnlyView(View):
++    """Sync view for testing"""
++    def post(self, request):
++        return HttpResponse("sync ok")
++
++class AsyncOnlyView(View):
++    """Async view for testing"""
++    async def post(self, request):
++        return HttpResponse("async ok")
++
++class MultipleAsyncMethods(View):
++    """Async view with multiple methods"""
++    async def post(self, request):
++        return HttpResponse("post ok")
++    
++    async def put(self, request):
++        return HttpResponse("put ok")
++
++# URL patterns
++from django.urls import path
++urlpatterns = [
++    path("sync-only", SyncOnlyView.as_view()),
++    path("async-only", AsyncOnlyView.as_view()),
++    path("multiple-async", MultipleAsyncMethods.as_view()),
++]
++
++async def test_edge_cases():
++    print("=== Testing Edge Cases ===")
++    
++    # Test 1: Sync view with unsupported method
++    print("\n1. Testing sync view with unsupported GET method...")
++    factory = RequestFactory()
++    request = factory.get('/sync-only')
++    view = SyncOnlyView.as_view()
++    response = view(request)
++    
++    assert not hasattr(response, '__await__'), "Sync view should return non-awaitable response"
++    assert response.status_code == 405, f"Expected 405, got {response.status_code}"
++    print("✓ Sync view correctly returns non-awaitable 405 response")
++    
++    # Test 2: Async view with supported method
++    print("\n2. Testing async view with supported POST method...")
++    factory = AsyncRequestFactory()
++    request = factory.post('/async-only')
++    view = AsyncOnlyView.as_view()
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Async view should return awaitable response"
++    result = await response
++    assert result.status_code == 200, f"Expected 200, got {result.status_code}"
++    print("✓ Async view correctly returns awaitable 200 response")
++    
++    # Test 3: Async view with unsupported method
++    print("\n3. Testing async view with unsupported GET method...")
++    request = factory.get('/async-only')
++    view = AsyncOnlyView.as_view()
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Async view should return awaitable response"
++    result = await response
++    assert result.status_code == 405, f"Expected 405, got {result.status_code}"
++    print("✓ Async view correctly returns awaitable 405 response")
++    
++    # Test 4: Multiple async methods - test unsupported DELETE
++    print("\n4. Testing async view with multiple methods, DELETE request...")
++    request = factory.delete('/multiple-async')
++    view = MultipleAsyncMethods.as_view()
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Async view should return awaitable response"
++    result = await response
++    assert result.status_code == 405, f"Expected 405, got {result.status_code}"
++    allowed_methods = result.get('Allow', '')
++    assert 'POST' in allowed_methods and 'PUT' in allowed_methods
++    print("✓ Async view with multiple methods correctly returns 405 with allowed methods")
++    
++    # Test 5: OPTIONS method
++    print("\n5. Testing OPTIONS method on async view...")
++    request = factory.options('/async-only')
++    view = AsyncOnlyView.as_view()
++    response = view(request)
++    
++    assert hasattr(response, '__await__'), "Async view OPTIONS should return awaitable response"
++    result = await response
++    assert result.status_code == 200, f"Expected 200, got {result.status_code}"
++    allowed_methods = result.get('Allow', '')
++    assert 'POST' in allowed_methods and 'OPTIONS' in allowed_methods
++    print("✓ OPTIONS method on async view works correctly")
++
++    print("\n🎉 All edge case tests passed!")
++
++if __name__ == "__main__":
++    asyncio.run(test_edge_cases())
+diff --git a/test_original_pr_scenario.py b/test_original_pr_scenario.py
+new file mode 100644
+index 0000000000..1f530f7462
+--- /dev/null
++++ b/test_original_pr_scenario.py
+@@ -0,0 +1,74 @@
++import os
++import sys
++import asyncio
++import django
++from django.conf import settings
++from django.test import RequestFactory, AsyncRequestFactory
++from django.views import View
++from django.http import HttpResponse
++
++# Configure Django settings exactly as in the PR description
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        ROOT_URLCONF=__name__,
++    )
++
++django.setup()
++
++class Demo(View):
++    """This basic view supports only POST requests"""
++    async def post(self, request):
++        return HttpResponse("ok")
++
++# URL pattern exactly as in PR description
++from django.urls import path
++urlpatterns = [
++    path("demo", Demo.as_view()),
++]
++
++async def test_original_issue():
++    """Test the exact scenario from the PR description"""
++    print("=== Testing Original PR Scenario ===")
++    
++    # Create a GET request (which should fail)
++    factory = AsyncRequestFactory()
++    request = factory.get('/demo')
++    
++    view = Demo.as_view()
++    
++    print(f"View is async: {Demo.view_is_async}")
++    print(f"Request method: {request.method}")
++    
++    try:
++        # This should now work without the "can't be used in 'await' expression" error
++        response = view(request)
++        print(f"Response type: {type(response)}")
++        
++        if hasattr(response, '__await__'):
++            print("Response is awaitable, awaiting...")
++            result = await response
++            print(f"Success! Awaited result type: {type(result)}")
++            print(f"Status code: {result.status_code}")
++            print(f"Allowed methods: {result.get('Allow', 'N/A')}")
++            
++            if result.status_code == 405:
++                print("✅ SUCCESS: Got expected 405 Method Not Allowed response")
++                print("✅ SUCCESS: No 'can't be used in await expression' error")
++            else:
++                print(f"❌ UNEXPECTED: Expected 405, got {result.status_code}")
++        else:
++            print("❌ ERROR: Response should be awaitable for async view")
++            
++    except Exception as e:
++        print(f"❌ ERROR: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == "__main__":
++    asyncio.run(test_original_issue())

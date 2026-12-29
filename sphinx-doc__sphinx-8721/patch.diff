@@ -1,0 +1,1171 @@
+diff --git a/setup.py b/setup.py
+index 8d40de1a8..03f325278 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/viewcode.py b/sphinx/ext/viewcode.py
+index a7d52a91c..4d27676b7 100644
+--- a/sphinx/ext/viewcode.py
++++ b/sphinx/ext/viewcode.py
+@@ -182,6 +182,9 @@ def collect_pages(app: Sphinx) -> Generator[Tuple[str, Dict[str, Any], str], Non
+     env = app.builder.env
+     if not hasattr(env, '_viewcode_modules'):
+         return
++    if app.builder.name.startswith("epub") and not env.config.viewcode_enable_epub:
++        return
++        return
+     highlighter = app.builder.highlighter  # type: ignore
+     urito = app.builder.get_relative_uri
+ 
+diff --git a/test_bug_reproduction.py b/test_bug_reproduction.py
+new file mode 100644
+index 000000000..dd82b0d53
+--- /dev/null
++++ b/test_bug_reproduction.py
+@@ -0,0 +1,137 @@
++#!/usr/bin/env python3
++"""Script to reproduce the viewcode epub issue with collect_pages."""
++
++import os
++import shutil
++import tempfile
++from pathlib import Path
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_viewcode_epub_collect_pages():
++    """Test that viewcode collect_pages creates pages for epub even when viewcode_enable_epub=False."""
++    
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py
++        conf_py = srcdir / "conf.py"
++        conf_py.write_text(f"""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode', 'sphinx.ext.autodoc']
++viewcode_enable_epub = False
++html_theme = 'alabaster'
++
++# Add the source directory to sys.path for autodoc
++import sys
++sys.path.insert(0, r'{srcdir}')
++""")
++        
++        # Create a simple module in the source directory
++        module_dir = srcdir / "testmodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module for viewcode testing.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++
++def goodbye():
++    '''Return a farewell.'''
++    return "Goodbye!"
++
++class TestClass:
++    '''A test class.'''
++    
++    def method(self):
++        '''A test method.'''
++        return "method result"
++""")
++        
++        # Create index.rst that uses autodoc to document the module
++        index_rst = srcdir / "index.rst"
++        index_rst.write_text("""
++Test Project
++============
++
++This is a test project to check viewcode behavior with EPUB.
++
++.. automodule:: testmodule
++   :members:
++   :show-inheritance:
++
++Module Functions
++================
++
++.. autofunction:: testmodule.hello
++
++.. autofunction:: testmodule.goodbye
++
++Classes
++=======
++
++.. autoclass:: testmodule.TestClass
++   :members:
++""")
++        
++        # Build HTML first to populate the environment
++        print("Building HTML...")
++        with docutils_namespace():
++            app_html = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir / "html"),
++                doctreedir=str(doctreedir / "html"),
++                buildername="html",
++                verbosity=0
++            )
++            app_html.build()
++        
++        # Check if _modules directory exists in HTML output
++        html_modules_dir = outdir / "html" / "_modules"
++        print(f"HTML _modules directory exists: {html_modules_dir.exists()}")
++        if html_modules_dir.exists():
++            print(f"HTML _modules contents: {list(html_modules_dir.iterdir())}")
++        
++        # Now build EPUB - this should reuse the environment from HTML
++        print("\nBuilding EPUB...")
++        with docutils_namespace():
++            app_epub = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir / "epub"),
++                doctreedir=str(doctreedir / "epub"),
++                buildername="epub",
++                verbosity=0
++            )
++            
++            # Check if _viewcode_modules exists in environment before build
++            env = app_epub.builder.env
++            print(f"Environment has _viewcode_modules: {hasattr(env, '_viewcode_modules')}")
++            if hasattr(env, '_viewcode_modules'):
++                print(f"_viewcode_modules contents: {env._viewcode_modules}")
++            
++            app_epub.build()
++        
++        # Check if _modules directory exists in EPUB output
++        epub_modules_dir = outdir / "epub" / "_modules"
++        print(f"EPUB _modules directory exists: {epub_modules_dir.exists()}")
++        if epub_modules_dir.exists():
++            print(f"EPUB _modules contents: {list(epub_modules_dir.iterdir())}")
++            print("\n❌ BUG REPRODUCED: EPUB build created _modules directory even with viewcode_enable_epub=False")
++            return True
++        else:
++            print("\n✅ No bug: EPUB build correctly avoided creating _modules directory")
++            return False
++
++if __name__ == "__main__":
++    test_viewcode_epub_collect_pages()
+diff --git a/test_bug_reproduction2.py b/test_bug_reproduction2.py
+new file mode 100644
+index 000000000..dbcf7dbc5
+--- /dev/null
++++ b/test_bug_reproduction2.py
+@@ -0,0 +1,137 @@
++#!/usr/bin/env python3
++"""Script to reproduce the viewcode epub issue with collect_pages."""
++
++import os
++import shutil
++import tempfile
++from pathlib import Path
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_viewcode_epub_collect_pages():
++    """Test that viewcode collect_pages creates pages for epub even when viewcode_enable_epub=False."""
++    
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py
++        conf_py = srcdir / "conf.py"
++        conf_py.write_text(f"""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode', 'sphinx.ext.autodoc']
++viewcode_enable_epub = False
++html_theme = 'alabaster'
++
++# Add the source directory to sys.path for autodoc
++import sys
++sys.path.insert(0, r'{srcdir}')
++""")
++        
++        # Create a simple module in the source directory
++        module_dir = srcdir / "testmodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module for viewcode testing.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++
++def goodbye():
++    '''Return a farewell.'''
++    return "Goodbye!"
++
++class TestClass:
++    '''A test class.'''
++    
++    def method(self):
++        '''A test method.'''
++        return "method result"
++""")
++        
++        # Create index.rst that uses autodoc to document the module
++        index_rst = srcdir / "index.rst"
++        index_rst.write_text("""
++Test Project
++============
++
++This is a test project to check viewcode behavior with EPUB.
++
++.. automodule:: testmodule
++   :members:
++   :show-inheritance:
++
++Module Functions
++================
++
++.. autofunction:: testmodule.hello
++
++.. autofunction:: testmodule.goodbye
++
++Classes
++=======
++
++.. autoclass:: testmodule.TestClass
++   :members:
++""")
++        
++        # Build both HTML and EPUB in the same Sphinx application
++        print("Building HTML and EPUB in sequence...")
++        with docutils_namespace():
++            app = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir),
++                doctreedir=str(doctreedir),
++                buildername="html",  # Start with HTML
++                verbosity=0
++            )
++            
++            # Check if _viewcode_modules exists in environment before HTML build
++            env = app.builder.env
++            print(f"Environment has _viewcode_modules before HTML build: {hasattr(env, '_viewcode_modules')}")
++            
++            # Build HTML first
++            app.build()
++            
++            print(f"Environment has _viewcode_modules after HTML build: {hasattr(env, '_viewcode_modules')}")
++            if hasattr(env, '_viewcode_modules'):
++                print(f"_viewcode_modules contents after HTML: {env._viewcode_modules}")
++            
++            # Now switch to EPUB builder and build EPUB
++            app.builder.name = "epub"
++            app.builder.outdir = str(outdir / "epub")
++            
++            print(f"Builder name after switch: {app.builder.name}")
++            print(f"viewcode_enable_epub config: {env.config.viewcode_enable_epub}")
++            
++            # Build EPUB
++            app.build()
++        
++        # Check if _modules directory exists in HTML output
++        html_modules_dir = outdir / "_modules"
++        print(f"HTML _modules directory exists: {html_modules_dir.exists()}")
++        if html_modules_dir.exists():
++            print(f"HTML _modules contents: {list(html_modules_dir.iterdir())}")
++        
++        # Check if _modules directory exists in EPUB output
++        epub_modules_dir = outdir / "epub" / "_modules"
++        print(f"EPUB _modules directory exists: {epub_modules_dir.exists()}")
++        if epub_modules_dir.exists():
++            print(f"EPUB _modules contents: {list(epub_modules_dir.iterdir())}")
++            print("\n❌ BUG REPRODUCED: EPUB build created _modules directory even with viewcode_enable_epub=False")
++            return True
++        else:
++            print("\n✅ No bug: EPUB build correctly avoided creating _modules directory")
++            return False
++
++if __name__ == "__main__":
++    test_viewcode_epub_collect_pages()
+diff --git a/test_direct_epub.py b/test_direct_epub.py
+new file mode 100644
+index 000000000..54d15717e
+--- /dev/null
++++ b/test_direct_epub.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++"""Script to test direct EPUB build (not after HTML)."""
++
++import os
++import shutil
++import tempfile
++from pathlib import Path
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_direct_epub_build():
++    """Test building EPUB directly (not after HTML)."""
++    
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py with viewcode_enable_epub=False
++        conf_py = srcdir / "conf.py"
++        conf_py.write_text(f"""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode', 'sphinx.ext.autodoc']
++viewcode_enable_epub = False  # Disable viewcode for EPUB
++html_theme = 'alabaster'
++
++# Add the source directory to sys.path for autodoc
++import sys
++sys.path.insert(0, r'{srcdir}')
++""")
++        
++        # Create a simple module in the source directory
++        module_dir = srcdir / "testmodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module for viewcode testing.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++
++def goodbye():
++    '''Return a farewell.'''
++    return "Goodbye!"
++
++class TestClass:
++    '''A test class.'''
++    
++    def method(self):
++        '''A test method.'''
++        return "method result"
++""")
++        
++        # Create index.rst that uses autodoc to document the module
++        index_rst = srcdir / "index.rst"
++        index_rst.write_text("""
++Test Project
++============
++
++This is a test project to check viewcode behavior with EPUB.
++
++.. automodule:: testmodule
++   :members:
++   :show-inheritance:
++
++Module Functions
++================
++
++.. autofunction:: testmodule.hello
++
++.. autofunction:: testmodule.goodbye
++
++Classes
++=======
++
++.. autoclass:: testmodule.TestClass
++   :members:
++""")
++        
++        # Build EPUB directly (not after HTML)
++        print("Building EPUB directly with viewcode_enable_epub=False...")
++        with docutils_namespace():
++            app = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir),
++                doctreedir=str(doctreedir),
++                buildername="epub",  # Build EPUB directly
++                verbosity=0
++            )
++            
++            # Check if _viewcode_modules exists in environment before build
++            env = app.builder.env
++            print(f"Environment has _viewcode_modules before EPUB build: {hasattr(env, '_viewcode_modules')}")
++            print(f"viewcode_enable_epub config: {env.config.viewcode_enable_epub}")
++            
++            # Build EPUB
++            app.build()
++        
++        # Check if _modules directory exists in EPUB output
++        epub_modules_dir = outdir / "_modules"
++        print(f"EPUB _modules directory exists: {epub_modules_dir.exists()}")
++        if epub_modules_dir.exists():
++            print(f"EPUB _modules contents: {list(epub_modules_dir.iterdir())}")
++            print("\n❌ ERROR: Direct EPUB build should NOT create _modules directory when viewcode_enable_epub=False")
++            return False
++        else:
++            print("\n✅ CORRECT: Direct EPUB build correctly avoided creating _modules directory when viewcode_enable_epub=False")
++            return True
++
++if __name__ == "__main__":
++    test_direct_epub_build()
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..1036a8d35
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,259 @@
++#!/usr/bin/env python3
++"""Script to verify the fix works correctly for both cases."""
++
++import os
++import shutil
++import tempfile
++from pathlib import Path
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_viewcode_epub_enabled():
++    """Test that viewcode creates pages for epub when viewcode_enable_epub=True."""
++    
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py with viewcode_enable_epub=True
++        conf_py = srcdir / "conf.py"
++        conf_py.write_text(f"""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode', 'sphinx.ext.autodoc']
++viewcode_enable_epub = True  # Enable viewcode for EPUB
++html_theme = 'alabaster'
++
++# Add the source directory to sys.path for autodoc
++import sys
++sys.path.insert(0, r'{srcdir}')
++""")
++        
++        # Create a simple module in the source directory
++        module_dir = srcdir / "testmodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module for viewcode testing.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++
++def goodbye():
++    '''Return a farewell.'''
++    return "Goodbye!"
++
++class TestClass:
++    '''A test class.'''
++    
++    def method(self):
++        '''A test method.'''
++        return "method result"
++""")
++        
++        # Create index.rst that uses autodoc to document the module
++        index_rst = srcdir / "index.rst"
++        index_rst.write_text("""
++Test Project
++============
++
++This is a test project to check viewcode behavior with EPUB.
++
++.. automodule:: testmodule
++   :members:
++   :show-inheritance:
++
++Module Functions
++================
++
++.. autofunction:: testmodule.hello
++
++.. autofunction:: testmodule.goodbye
++
++Classes
++=======
++
++.. autoclass:: testmodule.TestClass
++   :members:
++""")
++        
++        # Build both HTML and EPUB in the same Sphinx application
++        print("Building HTML and EPUB with viewcode_enable_epub=True...")
++        with docutils_namespace():
++            app = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir),
++                doctreedir=str(doctreedir),
++                buildername="html",  # Start with HTML
++                verbosity=0
++            )
++            
++            # Build HTML first
++            app.build()
++            
++            # Now switch to EPUB builder and build EPUB
++            app.builder.name = "epub"
++            app.builder.outdir = str(outdir / "epub")
++            
++            print(f"Builder name after switch: {app.builder.name}")
++            print(f"viewcode_enable_epub config: {app.builder.env.config.viewcode_enable_epub}")
++            
++            # Build EPUB
++            app.build()
++        
++        # Check if _modules directory exists in HTML output
++        html_modules_dir = outdir / "_modules"
++        print(f"HTML _modules directory exists: {html_modules_dir.exists()}")
++        if html_modules_dir.exists():
++            print(f"HTML _modules contents: {list(html_modules_dir.iterdir())}")
++        
++        # Check if _modules directory exists in EPUB output
++        epub_modules_dir = outdir / "epub" / "_modules"
++        print(f"EPUB _modules directory exists: {epub_modules_dir.exists()}")
++        if epub_modules_dir.exists():
++            print(f"EPUB _modules contents: {list(epub_modules_dir.iterdir())}")
++            print("\n✅ CORRECT: EPUB build created _modules directory when viewcode_enable_epub=True")
++            return True
++        else:
++            print("\n❌ ERROR: EPUB build should have created _modules directory when viewcode_enable_epub=True")
++            return False
++
++def test_viewcode_epub_disabled():
++    """Test that viewcode doesn't create pages for epub when viewcode_enable_epub=False."""
++    
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py with viewcode_enable_epub=False
++        conf_py = srcdir / "conf.py"
++        conf_py.write_text(f"""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode', 'sphinx.ext.autodoc']
++viewcode_enable_epub = False  # Disable viewcode for EPUB
++html_theme = 'alabaster'
++
++# Add the source directory to sys.path for autodoc
++import sys
++sys.path.insert(0, r'{srcdir}')
++""")
++        
++        # Create a simple module in the source directory
++        module_dir = srcdir / "testmodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module for viewcode testing.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++
++def goodbye():
++    '''Return a farewell.'''
++    return "Goodbye!"
++
++class TestClass:
++    '''A test class.'''
++    
++    def method(self):
++        '''A test method.'''
++        return "method result"
++""")
++        
++        # Create index.rst that uses autodoc to document the module
++        index_rst = srcdir / "index.rst"
++        index_rst.write_text("""
++Test Project
++============
++
++This is a test project to check viewcode behavior with EPUB.
++
++.. automodule:: testmodule
++   :members:
++   :show-inheritance:
++
++Module Functions
++================
++
++.. autofunction:: testmodule.hello
++
++.. autofunction:: testmodule.goodbye
++
++Classes
++=======
++
++.. autoclass:: testmodule.TestClass
++   :members:
++""")
++        
++        # Build both HTML and EPUB in the same Sphinx application
++        print("Building HTML and EPUB with viewcode_enable_epub=False...")
++        with docutils_namespace():
++            app = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir),
++                doctreedir=str(doctreedir),
++                buildername="html",  # Start with HTML
++                verbosity=0
++            )
++            
++            # Build HTML first
++            app.build()
++            
++            # Now switch to EPUB builder and build EPUB
++            app.builder.name = "epub"
++            app.builder.outdir = str(outdir / "epub")
++            
++            print(f"Builder name after switch: {app.builder.name}")
++            print(f"viewcode_enable_epub config: {app.builder.env.config.viewcode_enable_epub}")
++            
++            # Build EPUB
++            app.build()
++        
++        # Check if _modules directory exists in HTML output
++        html_modules_dir = outdir / "_modules"
++        print(f"HTML _modules directory exists: {html_modules_dir.exists()}")
++        if html_modules_dir.exists():
++            print(f"HTML _modules contents: {list(html_modules_dir.iterdir())}")
++        
++        # Check if _modules directory exists in EPUB output
++        epub_modules_dir = outdir / "epub" / "_modules"
++        print(f"EPUB _modules directory exists: {epub_modules_dir.exists()}")
++        if epub_modules_dir.exists():
++            print(f"EPUB _modules contents: {list(epub_modules_dir.iterdir())}")
++            print("\n❌ ERROR: EPUB build should NOT create _modules directory when viewcode_enable_epub=False")
++            return False
++        else:
++            print("\n✅ CORRECT: EPUB build correctly avoided creating _modules directory when viewcode_enable_epub=False")
++            return True
++
++if __name__ == "__main__":
++    print("=== Testing viewcode_enable_epub=True ===")
++    result1 = test_viewcode_epub_enabled()
++    
++    print("\n=== Testing viewcode_enable_epub=False ===")
++    result2 = test_viewcode_epub_disabled()
++    
++    print(f"\n=== SUMMARY ===")
++    print(f"viewcode_enable_epub=True test: {'PASS' if result1 else 'FAIL'}")
++    print(f"viewcode_enable_epub=False test: {'PASS' if result2 else 'FAIL'}")
++    
++    if result1 and result2:
++        print("✅ All tests passed! The fix works correctly.")
++    else:
++        print("❌ Some tests failed!")
+diff --git a/test_project/conf.py b/test_project/conf.py
+new file mode 100644
+index 000000000..23bc5d36e
+--- /dev/null
++++ b/test_project/conf.py
+@@ -0,0 +1,17 @@
++# Configuration file for the Sphinx documentation builder.
++
++# -- Project information -----------------------------------------------------
++project = 'Test Project'
++copyright = '2021, Test'
++author = 'Test'
++
++# -- General configuration ---------------------------------------------------
++extensions = [
++    'sphinx.ext.viewcode',
++]
++
++# -- Options for HTML output -------------------------------------------------
++html_theme = 'alabaster'
++
++# Viewcode configuration
++viewcode_enable_epub = False
+diff --git a/test_project/mymodule/__init__.py b/test_project/mymodule/__init__.py
+new file mode 100644
+index 000000000..f22c9eb50
+--- /dev/null
++++ b/test_project/mymodule/__init__.py
+@@ -0,0 +1,9 @@
++"""A simple test module."""
++
++def hello():
++    """Return a greeting."""
++    return "Hello, World!"
++
++def goodbye():
++    """Return a farewell."""
++    return "Goodbye!"
+diff --git a/test_reproduce.py b/test_reproduce.py
+new file mode 100644
+index 000000000..24258f999
+--- /dev/null
++++ b/test_reproduce.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python3
++"""Script to reproduce the viewcode epub issue."""
++
++import os
++import shutil
++import tempfile
++from pathlib import Path
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_viewcode_epub():
++    """Test that viewcode doesn't create pages for epub when viewcode_enable_epub=False."""
++    
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py
++        conf_py = srcdir / "conf.py"
++        conf_py.write_text("""
++extensions = ['sphinx.ext.viewcode']
++viewcode_enable_epub = False
++""")
++        
++        # Create a simple module
++        module_dir = srcdir / "mymodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++""")
++        
++        # Create index.rst that references the module
++        index_rst = srcdir / "index.rst"
++        index_rst.write_text("""
++Test Project
++============
++
++.. py:function:: mymodule.hello()
++
++   Test function.
++""")
++        
++        # Build HTML (should work fine)
++        print("Building HTML...")
++        with docutils_namespace():
++            app_html = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir / "html"),
++                doctreedir=str(doctreedir / "html"),
++                buildername="html",
++                verbosity=1
++            )
++            app_html.build()
++        
++        # Check if _modules directory exists in HTML output
++        html_modules_dir = outdir / "html" / "_modules"
++        print(f"HTML _modules directory exists: {html_modules_dir.exists()}")
++        if html_modules_dir.exists():
++            print(f"HTML _modules contents: {list(html_modules_dir.iterdir())}")
++        
++        # Build EPUB
++        print("\nBuilding EPUB...")
++        with docutils_namespace():
++            app_epub = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir / "epub"),
++                doctreedir=str(doctreedir / "epub"),
++                buildername="epub",
++                verbosity=1
++            )
++            app_epub.build()
++        
++        # Check if _modules directory exists in EPUB output
++        epub_modules_dir = outdir / "epub" / "_modules"
++        print(f"EPUB _modules directory exists: {epub_modules_dir.exists()}")
++        if epub_modules_dir.exists():
++            print(f"EPUB _modules contents: {list(epub_modules_dir.iterdir())}")
++            
++        # The bug: EPUB should NOT have _modules directory when viewcode_enable_epub=False
++        if epub_modules_dir.exists():
++            print("\n❌ BUG REPRODUCED: EPUB build created _modules directory even with viewcode_enable_epub=False")
++            return True
++        else:
++            print("\n✅ No bug: EPUB build correctly avoided creating _modules directory")
++            return False
++
++if __name__ == "__main__":
++    test_viewcode_epub()
+diff --git a/test_reproduce2.py b/test_reproduce2.py
+new file mode 100644
+index 000000000..880b4c269
+--- /dev/null
++++ b/test_reproduce2.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++"""Script to reproduce the viewcode epub issue."""
++
++import os
++import shutil
++import tempfile
++from pathlib import Path
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_viewcode_epub():
++    """Test that viewcode doesn't create pages for epub when viewcode_enable_epub=False."""
++    
++    # Create a temporary directory for our test
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py
++        conf_py = srcdir / "conf.py"
++        conf_py.write_text("""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode']
++viewcode_enable_epub = False
++
++html_theme = 'alabaster'
++""")
++        
++        # Create a simple module
++        module_dir = srcdir / "mymodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++
++def goodbye():
++    '''Return a farewell.'''
++    return "Goodbye!"
++""")
++        
++        # Create index.rst that references the module with proper Python domain
++        index_rst = srcdir / "index.rst"
++        index_rst.write_text("""
++Test Project
++============
++
++This is a test project to check viewcode behavior.
++
++.. py:function:: mymodule.hello()
++
++   Return a greeting.
++
++.. py:function:: mymodule.goodbye()
++
++   Return a farewell.
++""")
++        
++        # Build HTML (should work fine and create _modules)
++        print("Building HTML...")
++        with docutils_namespace():
++            app_html = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir / "html"),
++                doctreedir=str(doctreedir / "html"),
++                buildername="html",
++                verbosity=0  # Reduce verbosity
++            )
++            app_html.build()
++        
++        # Check if _modules directory exists in HTML output
++        html_modules_dir = outdir / "html" / "_modules"
++        print(f"HTML _modules directory exists: {html_modules_dir.exists()}")
++        if html_modules_dir.exists():
++            print(f"HTML _modules contents: {list(html_modules_dir.iterdir())}")
++        
++        # Build EPUB
++        print("\nBuilding EPUB...")
++        with docutils_namespace():
++            app_epub = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir / "epub"),
++                doctreedir=str(doctreedir / "epub"),
++                buildername="epub",
++                verbosity=0  # Reduce verbosity
++            )
++            app_epub.build()
++        
++        # Check if _modules directory exists in EPUB output
++        epub_modules_dir = outdir / "epub" / "_modules"
++        print(f"EPUB _modules directory exists: {epub_modules_dir.exists()}")
++        if epub_modules_dir.exists():
++            print(f"EPUB _modules contents: {list(epub_modules_dir.iterdir())}")
++            
++        # The bug: EPUB should NOT have _modules directory when viewcode_enable_epub=False
++        if epub_modules_dir.exists():
++            print("\n❌ BUG REPRODUCED: EPUB build created _modules directory even with viewcode_enable_epub=False")
++            return True
++        else:
++            print("\n✅ No bug: EPUB build correctly avoided creating _modules directory")
++            return False
++
++if __name__ == "__main__":
++    test_viewcode_epub()
+diff --git a/test_viewcode_epub_fix.py b/test_viewcode_epub_fix.py
+new file mode 100644
+index 000000000..aad359c16
+--- /dev/null
++++ b/test_viewcode_epub_fix.py
+@@ -0,0 +1,166 @@
++#!/usr/bin/env python3
++"""Test case for the viewcode EPUB fix."""
++
++import tempfile
++from pathlib import Path
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++def test_viewcode_epub_fix():
++    """Test that viewcode doesn't create pages for epub when viewcode_enable_epub=False."""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py with viewcode_enable_epub=False
++        (srcdir / "conf.py").write_text(f"""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode', 'sphinx.ext.autodoc']
++viewcode_enable_epub = False
++html_theme = 'alabaster'
++
++import sys
++sys.path.insert(0, r'{srcdir}')
++""")
++        
++        # Create a simple module
++        module_dir = srcdir / "testmodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++""")
++        
++        # Create index.rst with explicit function reference
++        (srcdir / "index.rst").write_text("""
++Test Project
++============
++
++.. py:function:: testmodule.hello()
++
++   Test function.
++""")
++        
++        # Build HTML and EPUB in sequence
++        with docutils_namespace():
++            app = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir),
++                doctreedir=str(doctreedir),
++                buildername="html",
++                verbosity=0
++            )
++            
++            # Build HTML first
++            app.build()
++            
++            # Switch to EPUB builder
++            app.builder.name = "epub"
++            app.builder.outdir = str(outdir / "epub")
++            
++            # Build EPUB
++            app.build()
++        
++        # Check results
++        html_modules_dir = outdir / "_modules"
++        epub_modules_dir = outdir / "epub" / "_modules"
++        
++        # HTML should have _modules directory
++        assert html_modules_dir.exists(), "HTML build should create _modules directory"
++        
++        # EPUB should NOT have _modules directory when viewcode_enable_epub=False
++        assert not epub_modules_dir.exists(), "EPUB build should NOT create _modules directory when viewcode_enable_epub=False"
++        
++        print("✅ Test passed: EPUB correctly avoids creating _modules when viewcode_enable_epub=False")
++
++def test_viewcode_epub_enabled():
++    """Test that viewcode creates pages for epub when viewcode_enable_epub=True."""
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        srcdir = Path(tmpdir) / "source"
++        outdir = Path(tmpdir) / "build"
++        doctreedir = Path(tmpdir) / "doctrees"
++        
++        srcdir.mkdir()
++        outdir.mkdir()
++        doctreedir.mkdir()
++        
++        # Create conf.py with viewcode_enable_epub=True
++        (srcdir / "conf.py").write_text(f"""
++project = 'Test Project'
++author = 'Test'
++extensions = ['sphinx.ext.viewcode', 'sphinx.ext.autodoc']
++viewcode_enable_epub = True
++html_theme = 'alabaster'
++
++import sys
++sys.path.insert(0, r'{srcdir}')
++""")
++        
++        # Create a simple module
++        module_dir = srcdir / "testmodule"
++        module_dir.mkdir()
++        (module_dir / "__init__.py").write_text("""
++'''A test module.'''
++
++def hello():
++    '''Return a greeting.'''
++    return "Hello, World!"
++""")
++        
++        # Create index.rst with explicit function reference
++        (srcdir / "index.rst").write_text("""
++Test Project
++============
++
++.. py:function:: testmodule.hello()
++
++   Test function.
++""")
++        
++        # Build HTML and EPUB in sequence
++        with docutils_namespace():
++            app = Sphinx(
++                srcdir=str(srcdir),
++                confdir=str(srcdir),
++                outdir=str(outdir),
++                doctreedir=str(doctreedir),
++                buildername="html",
++                verbosity=0
++            )
++            
++            # Build HTML first
++            app.build()
++            
++            # Switch to EPUB builder
++            app.builder.name = "epub"
++            app.builder.outdir = str(outdir / "epub")
++            
++            # Build EPUB
++            app.build()
++        
++        # Check results
++        html_modules_dir = outdir / "_modules"
++        epub_modules_dir = outdir / "epub" / "_modules"
++        
++        # Both HTML and EPUB should have _modules directory when viewcode_enable_epub=True
++        assert html_modules_dir.exists(), "HTML build should create _modules directory"
++        assert epub_modules_dir.exists(), "EPUB build should create _modules directory when viewcode_enable_epub=True"
++        
++        print("✅ Test passed: EPUB correctly creates _modules when viewcode_enable_epub=True")
++
++if __name__ == "__main__":
++    test_viewcode_epub_fix()
++    test_viewcode_epub_enabled()
++    print("✅ All tests passed!")
+diff --git a/tox.ini b/tox.ini
+index 21a0faec3..be1a9127e 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

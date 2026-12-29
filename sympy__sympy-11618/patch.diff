@@ -1,0 +1,312 @@
+diff --git a/fix_distance.py b/fix_distance.py
+new file mode 100644
+index 0000000000..7e6385ebd2
+--- /dev/null
++++ b/fix_distance.py
+@@ -0,0 +1,49 @@
++# Let's create the fixed version of the distance method
++from sympy.geometry import Point
++from sympy import S
++
++# Current implementation (buggy)
++def distance_current(self, p):
++    return sqrt(sum([(a - b)**2 for a, b in zip(
++        self.args, p.args if isinstance(p, Point) else p)]))
++
++# Fixed implementation
++def distance_fixed(self, p):
++    from sympy.core.numbers import Zero
++    # Get coordinates for both points
++    coords1 = self.args
++    coords2 = p.args if isinstance(p, Point) else p
++    
++    # Determine the maximum dimension
++    max_dim = max(len(coords1), len(coords2))
++    
++    # Pad coordinates with zeros to match dimensions
++    coords1_padded = list(coords1) + [S.Zero] * (max_dim - len(coords1))
++    coords2_padded = list(coords2) + [S.Zero] * (max_dim - len(coords2))
++    
++    # Calculate distance
++    from sympy.functions.elementary.miscellaneous import sqrt
++    return sqrt(sum([(a - b)**2 for a, b in zip(coords1_padded, coords2_padded)]))
++
++# Test the fix
++p1 = Point(2, 0)  # 2D point
++p2 = Point(1, 0, 2)  # 3D point
++
++print("Testing the fix:")
++print(f"p1 = {p1}")
++print(f"p2 = {p2}")
++
++# Calculate what the distance should be
++# p1 is (2, 0, 0) in 3D space (padded with 0)
++# p2 is (1, 0, 2) in 3D space
++# distance = sqrt((2-1)^2 + (0-0)^2 + (0-2)^2) = sqrt(1 + 0 + 4) = sqrt(5)
++
++# Test with our fixed implementation
++result = distance_fixed(p1, p2)
++print(f"Fixed distance: {result}")
++print(f"Numeric value: {float(result):.6f}")
++
++# Also test the reverse
++result2 = distance_fixed(p2, p1)
++print(f"Fixed distance (reversed): {result2}")
++print(f"Numeric value: {float(result2):.6f}")
+diff --git a/fix_other_methods.py b/fix_other_methods.py
+new file mode 100644
+index 0000000000..df56b84257
+--- /dev/null
++++ b/fix_other_methods.py
+@@ -0,0 +1,32 @@
++import re
++
++# Read the file
++with open('/testbed/sympy/geometry/point.py', 'r') as f:
++    content = f.read()
++
++# Fix taxicab_distance method
++taxicab_pattern = r'(\s+p = Point\(p\)\s+return sum\(abs\(a - b\) for a, b in zip\(self\.args, p\.args\)\))'
++taxicab_replacement = '''        p = Point(p)
++        # Handle points with different dimensions by padding with zeros
++        max_dim = max(len(self.args), len(p.args))
++        coords1 = list(self.args) + [S.Zero] * (max_dim - len(self.args))
++        coords2 = list(p.args) + [S.Zero] * (max_dim - len(p.args))
++        return sum(abs(a - b) for a, b in zip(coords1, coords2))'''
++
++# Fix midpoint method
++midpoint_pattern = r'(\s+return Point\(\[simplify\(\(a \+ b\)\*S\.Half\) for a, b in zip\(self\.args, p\.args\)\]\))'
++midpoint_replacement = '''        # Handle points with different dimensions by padding with zeros
++        max_dim = max(len(self.args), len(p.args))
++        coords1 = list(self.args) + [S.Zero] * (max_dim - len(self.args))
++        coords2 = list(p.args) + [S.Zero] * (max_dim - len(p.args))
++        return Point([simplify((a + b)*S.Half) for a, b in zip(coords1, coords2)])'''
++
++# Apply the fixes
++content = re.sub(taxicab_pattern, taxicab_replacement, content)
++content = re.sub(midpoint_pattern, midpoint_replacement, content)
++
++# Write back
++with open('/testbed/sympy/geometry/point.py', 'w') as f:
++    f.write(content)
++
++print("Fixed taxicab_distance and midpoint methods")
+diff --git a/fix_point_distance.py b/fix_point_distance.py
+new file mode 100644
+index 0000000000..ea2bfc80a8
+--- /dev/null
++++ b/fix_point_distance.py
+@@ -0,0 +1,62 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/geometry/point.py', 'r') as f:
++    content = f.read()
++
++# Find the distance method and replace it
++old_pattern = r'(    def distance\(self, p\):.*?return sqrt\(sum\(\[(a - b)\*\*2 for a, b in zip\(\s*self\.args, p\.args if isinstance\(p, Point\) else p\)\]\)\))'
++
++new_implementation = '''    def distance(self, p):
++        """The Euclidean distance from self to point p.
++
++        Parameters
++        ==========
++
++        p : Point
++
++        Returns
++        =======
++
++        distance : number or symbolic expression.
++
++        See Also
++        ========
++
++        sympy.geometry.line.Segment.length
++
++        Examples
++        ========
++
++        >>> from sympy.geometry import Point
++        >>> p1, p2 = Point(1, 1), Point(4, 5)
++        >>> p1.distance(p2)
++        5
++
++        >>> from sympy.abc import x, y
++        >>> p3 = Point(x, y)
++        >>> p3.distance(Point(0, 0))
++        sqrt(x**2 + y**2)
++
++        """
++        # Handle points with different dimensions by padding with zeros
++        max_dim = max(len(self.args), len(p.args if isinstance(p, Point) else p))
++        coords1 = list(self.args) + [S.Zero] * (max_dim - len(self.args))
++        coords2 = list(p.args if isinstance(p, Point) else p) + [S.Zero] * (max_dim - len(p.args if isinstance(p, Point) else p))
++        return sqrt(sum([(a - b)**2 for a, b in zip(coords1, coords2)]))'''
++
++# Use a more specific pattern to find the exact location
++pattern = r'(        return sqrt\(sum\(\[(a - b)\*\*2 for a, b in zip\(\s*self\.args, p\.args if isinstance\(p, Point\) else p\)\]\)\))'
++replacement = '''        # Handle points with different dimensions by padding with zeros
++        max_dim = max(len(self.args), len(p.args if isinstance(p, Point) else p))
++        coords1 = list(self.args) + [S.Zero] * (max_dim - len(self.args))
++        coords2 = list(p.args if isinstance(p, Point) else p) + [S.Zero] * (max_dim - len(p.args if isinstance(p, Point) else p))
++        return sqrt(sum([(a - b)**2 for a, b in zip(coords1, coords2)]))'''
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the modified content back
++with open('/testbed/sympy/geometry/point.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f86e915392
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++from sympy.geometry import Point
++
++# Test case from the PR description
++p1 = Point(2, 0)
++p2 = Point(1, 0, 2)
++
++print(f"Point 1: {p1} (dimension: {len(p1.args)})")
++print(f"Point 2: {p2} (dimension: {len(p2.args)})")
++
++result = p1.distance(p2)
++print(f"Distance: {result}")
++
++# Expected distance should be sqrt((2-1)^2 + (0-0)^2 + (0-2)^2) = sqrt(1 + 0 + 4) = sqrt(5) ≈ 2.236
++expected = 5**0.5
++print(f"Expected: {expected}")
++
++# Let's also test the reverse
++result2 = p2.distance(p1)
++print(f"Distance (reversed): {result2}")
+diff --git a/sympy/geometry/point.py b/sympy/geometry/point.py
+index 593048464b..45d279e3c6 100644
+--- a/sympy/geometry/point.py
++++ b/sympy/geometry/point.py
+@@ -266,8 +266,11 @@ def distance(self, p):
+         sqrt(x**2 + y**2)
+ 
+         """
+-        return sqrt(sum([(a - b)**2 for a, b in zip(
+-            self.args, p.args if isinstance(p, Point) else p)]))
++        # Handle points with different dimensions by padding with zeros
++        max_dim = max(len(self.args), len(p.args if isinstance(p, Point) else p))
++        coords1 = list(self.args) + [S.Zero] * (max_dim - len(self.args))
++        coords2 = list(p.args if isinstance(p, Point) else p) + [S.Zero] * (max_dim - len(p.args if isinstance(p, Point) else p))
++        return sqrt(sum([(a - b)**2 for a, b in zip(coords1, coords2)]))
+ 
+     def taxicab_distance(self, p):
+         """The Taxicab Distance from self to point p.
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..13285764fc
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,64 @@
++from sympy.geometry import Point
++from sympy import sqrt
++
++def test_distance_cases():
++    print("Testing distance calculation with various point dimensions:")
++    
++    # Test case 1: 2D to 3D (original issue)
++    p1 = Point(2, 0)
++    p2 = Point(1, 0, 2)
++    result1 = p1.distance(p2)
++    expected1 = sqrt(5)
++    print(f"Test 1 - 2D to 3D: {p1} to {p2}")
++    print(f"  Result: {result1}, Expected: {expected1}, Match: {result1 == expected1}")
++    
++    # Test case 2: 3D to 2D (reverse)
++    result2 = p2.distance(p1)
++    expected2 = sqrt(5)
++    print(f"Test 2 - 3D to 2D: {p2} to {p1}")
++    print(f"  Result: {result2}, Expected: {expected2}, Match: {result2 == expected2}")
++    
++    # Test case 3: 2D to 2D (should work as before)
++    p3 = Point(1, 1)
++    p4 = Point(4, 5)
++    result3 = p3.distance(p4)
++    expected3 = 5
++    print(f"Test 3 - 2D to 2D: {p3} to {p4}")
++    print(f"  Result: {result3}, Expected: {expected3}, Match: {result3 == expected3}")
++    
++    # Test case 4: 3D to 3D (should work as before)
++    p5 = Point(0, 0, 0)
++    p6 = Point(1, 2, 2)
++    result4 = p5.distance(p6)
++    expected4 = 3
++    print(f"Test 4 - 3D to 3D: {p5} to {p6}")
++    print(f"  Result: {result4}, Expected: {expected4}, Match: {result4 == expected4}")
++    
++    # Test case 5: 1D to 3D
++    p7 = Point(5)
++    p8 = Point(1, 2, 3)
++    result5 = p7.distance(p8)
++    expected5 = sqrt(16 + 4 + 9)  # (5-1)^2 + (0-2)^2 + (0-3)^2 = 16 + 4 + 9 = 29
++    print(f"Test 5 - 1D to 3D: {p7} to {p8}")
++    print(f"  Result: {result5}, Expected: {expected5}, Match: {result5 == expected5}")
++    
++    # Test case 6: 4D to 2D
++    p9 = Point(1, 2, 3, 4)
++    p10 = Point(0, 0)
++    result6 = p9.distance(p10)
++    expected6 = sqrt(1 + 4 + 9 + 16)  # (1-0)^2 + (2-0)^2 + (3-0)^2 + (4-0)^2 = 1 + 4 + 9 + 16 = 30
++    print(f"Test 6 - 4D to 2D: {p9} to {p10}")
++    print(f"  Result: {result6}, Expected: {expected6}, Match: {result6 == expected6}")
++    
++    # Test case 7: Same point, different dimensions
++    p11 = Point(1, 2)
++    p12 = Point(1, 2, 0)
++    result7 = p11.distance(p12)
++    expected7 = 0
++    print(f"Test 7 - Same point, different dimensions: {p11} to {p12}")
++    print(f"  Result: {result7}, Expected: {expected7}, Match: {result7 == expected7}")
++    
++    print("\nAll tests completed!")
++
++if __name__ == "__main__":
++    test_distance_cases()
+diff --git a/test_other_methods.py b/test_other_methods.py
+new file mode 100644
+index 0000000000..be74fb0e17
+--- /dev/null
++++ b/test_other_methods.py
+@@ -0,0 +1,32 @@
++from sympy.geometry import Point
++from sympy import sqrt
++
++def test_other_methods():
++    print("Testing other methods that might have dimension issues:")
++    
++    # Test taxicab_distance
++    p1 = Point(2, 0)
++    p2 = Point(1, 0, 2)
++    
++    print("1. Testing taxicab_distance:")
++    try:
++        result1 = p1.taxicab_distance(p2)
++        print(f"   Point(2,0).taxicab_distance(Point(1,0,2)) = {result1}")
++        # Should be |2-1| + |0-0| + |0-2| = 1 + 0 + 2 = 3
++        expected1 = 3
++        print(f"   Expected: {expected1}, Match: {result1 == expected1}")
++    except Exception as e:
++        print(f"   Error: {e}")
++    
++    print("2. Testing midpoint:")
++    try:
++        result2 = p1.midpoint(p2)
++        print(f"   Point(2,0).midpoint(Point(1,0,2)) = {result2}")
++        # Should be ((2+1)/2, (0+0)/2, (0+2)/2) = (1.5, 0, 1)
++        print(f"   Result type: {type(result2)}")
++        print(f"   Result args: {result2.args}")
++    except Exception as e:
++        print(f"   Error: {e}")
++
++if __name__ == "__main__":
++    test_other_methods()

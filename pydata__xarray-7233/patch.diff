@@ -1,0 +1,155 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..142260f9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,26 @@
++import numpy as np
++import xarray as xr
++
++# Reproduce the issue from the PR description
++print("Creating test data...")
++da = xr.DataArray(np.arange(24), dims=["time"])
++da = da.assign_coords(day=365 * da)
++ds = da.to_dataset(name="T")
++
++print("Original dataset:")
++print(ds)
++print("\nOriginal coordinates:", list(ds.coords.keys()))
++
++print("\nApplying coarsen.construct...")
++result = ds.coarsen(time=12).construct(time=("year", "month"))
++
++print("\nResult after coarsen.construct:")
++print(result)
++print("\nResult coordinates:", list(result.coords.keys()))
++
++# Check if 'day' coordinate is preserved
++if 'day' in result.coords:
++    print("\n✓ SUCCESS: 'day' coordinate is preserved")
++else:
++    print("\n✗ FAILURE: 'day' coordinate was demoted to variable")
++    print("Variables in result:", list(result.data_vars.keys()))
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..60545170
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,104 @@
++import numpy as np
++import xarray as xr
++
++def test_case(name, test_func):
++    print(f"\n=== {name} ===")
++    try:
++        test_func()
++        print("✓ PASSED")
++    except Exception as e:
++        print(f"✗ FAILED: {e}")
++
++def test_basic_coordinate_preservation():
++    """Test the basic case from the PR description"""
++    da = xr.DataArray(np.arange(24), dims=["time"])
++    da = da.assign_coords(day=365 * da)
++    ds = da.to_dataset(name="T")
++    
++    result = ds.coarsen(time=12).construct(time=("year", "month"))
++    
++    assert 'day' in result.coords, f"Expected 'day' in coords, got {list(result.coords.keys())}"
++    assert 'day' not in result.data_vars, f"Expected 'day' not in data_vars"
++
++def test_multiple_coordinates():
++    """Test with multiple coordinates"""
++    da = xr.DataArray(np.arange(24), dims=["time"])
++    da = da.assign_coords(
++        day=365 * da,
++        month_coord=da % 12,
++        year_coord=da // 12
++    )
++    ds = da.to_dataset(name="T")
++    
++    result = ds.coarsen(time=12).construct(time=("year", "month"))
++    
++    coords_to_check = ['day', 'month_coord', 'year_coord']
++    for coord in coords_to_check:
++        assert coord in result.coords, f"Expected '{coord}' in coords, got {list(result.coords.keys())}"
++        assert coord not in result.data_vars, f"Expected '{coord}' not in data_vars"
++
++def test_non_coarsened_coordinates():
++    """Test coordinates that are not being coarsened"""
++    da = xr.DataArray(np.arange(24).reshape(4, 6), dims=["x", "y"])
++    da = da.assign_coords(
++        x_label=da.x * 10,
++        y_label=da.y * 5,
++        constant_coord=42
++    )
++    ds = da.to_dataset(name="T")
++    
++    # Only coarsen x dimension, y should remain unchanged
++    result = ds.coarsen(x=2).construct(x=("x1", "x2"))
++    
++    # All coordinates should be preserved
++    coords_to_check = ['x_label', 'y_label', 'constant_coord']
++    for coord in coords_to_check:
++        assert coord in result.coords, f"Expected '{coord}' in coords, got {list(result.coords.keys())}"
++        assert coord not in result.data_vars, f"Expected '{coord}' not in data_vars"
++
++def test_dataarray_coarsen():
++    """Test with DataArray instead of Dataset"""
++    da = xr.DataArray(np.arange(24), dims=["time"])
++    da = da.assign_coords(day=365 * da)
++    
++    result = da.coarsen(time=12).construct(time=("year", "month"))
++    
++    assert 'day' in result.coords, f"Expected 'day' in coords, got {list(result.coords.keys())}"
++    # Check that it's not in data_vars (for DataArray, this means checking if it's the name)
++    assert result.name != 'day', f"Expected 'day' not to be the name of the DataArray"
++
++def test_mixed_data_vars_and_coords():
++    """Test with both data variables and coordinates"""
++    da1 = xr.DataArray(np.arange(24), dims=["time"])
++    da2 = xr.DataArray(np.arange(24) * 2, dims=["time"])
++    ds = xr.Dataset({
++        'temp': da1,
++        'pressure': da2
++    })
++    ds = ds.assign_coords(
++        day=365 * da1,
++        time_label=("time", [f"day_{i}" for i in range(24)])
++    )
++    
++    result = ds.coarsen(time=12).construct(time=("year", "month"))
++    
++    # Check coordinates are preserved
++    coords_to_check = ['day', 'time_label']
++    for coord in coords_to_check:
++        assert coord in result.coords, f"Expected '{coord}' in coords, got {list(result.coords.keys())}"
++        assert coord not in result.data_vars, f"Expected '{coord}' not in data_vars"
++    
++    # Check data variables are preserved
++    data_vars_to_check = ['temp', 'pressure']
++    for var in data_vars_to_check:
++        assert var in result.data_vars, f"Expected '{var}' in data_vars, got {list(result.data_vars.keys())}"
++        assert var not in result.coords, f"Expected '{var}' not in coords"
++
++# Run all tests
++test_case("Basic coordinate preservation", test_basic_coordinate_preservation)
++test_case("Multiple coordinates", test_multiple_coordinates)
++test_case("Non-coarsened coordinates", test_non_coarsened_coordinates)
++test_case("DataArray coarsen", test_dataarray_coarsen)
++test_case("Mixed data vars and coords", test_mixed_data_vars_and_coords)
++
++print("\n=== All tests completed ===")
+diff --git a/xarray/core/rolling.py b/xarray/core/rolling.py
+index c194ec08..42d81388 100644
+--- a/xarray/core/rolling.py
++++ b/xarray/core/rolling.py
+@@ -973,7 +973,7 @@ class Coarsen(CoarsenArithmetic, Generic[T_Xarray]):
+             else:
+                 reshaped[key] = var
+ 
+-        should_be_coords = set(window_dim) & set(self.obj.coords)
++        should_be_coords = set(self.obj.coords)
+         result = reshaped.set_coords(should_be_coords)
+         if isinstance(self.obj, DataArray):
+             return self.obj._from_temp_dataset(result)

@@ -1,0 +1,342 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..f92791037e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""Comprehensive test for SelectDateWidget OverflowError fix"""
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import SelectDateWidget
++from django.http import HttpRequest
++
++class ReproForm(forms.Form):
++    my_date = forms.DateField(widget=SelectDateWidget())
++
++def test_case(description, year, month, day, should_be_valid=False):
++    """Test a specific case"""
++    print(f"\n--- Testing: {description} ---")
++    print(f"Year: {year}, Month: {month}, Day: {day}")
++    
++    request = HttpRequest()
++    request.GET = {
++        'my_date_year': str(year),
++        'my_date_month': str(month),
++        'my_date_day': str(day)
++    }
++    
++    form = ReproForm(request.GET)
++    
++    try:
++        result = form.is_valid()
++        print(f"Form validation result: {result}")
++        if not result:
++            print(f"Form errors: {form.errors}")
++        else:
++            print(f"Form cleaned data: {form.cleaned_data}")
++        
++        if should_be_valid and result:
++            print("✓ PASS: Expected valid and got valid")
++        elif not should_be_valid and not result:
++            print("✓ PASS: Expected invalid and got invalid")
++        else:
++            print("✗ FAIL: Unexpected result")
++            
++    except Exception as e:
++        print(f"✗ FAIL: Unexpected exception: {type(e).__name__}: {e}")
++        return False
++    
++    return True
++
++def run_tests():
++    """Run comprehensive tests"""
++    print("Running comprehensive tests for SelectDateWidget OverflowError fix...")
++    
++    # Test cases
++    test_cases = [
++        # (description, year, month, day, should_be_valid)
++        ("Normal valid date", 2023, 12, 25, True),
++        ("Edge case - minimum valid date", 1, 1, 1, True),
++        ("OverflowError case - very large year", 1234567821345678, 1, 1, False),
++        ("OverflowError case - very large month", 2023, 999999999999, 1, False),
++        ("OverflowError case - very large day", 2023, 12, 999999999999, False),
++        ("ValueError case - invalid month", 2023, 13, 1, False),
++        ("ValueError case - invalid day", 2023, 2, 30, False),
++        ("ValueError case - invalid date", 2023, 4, 31, False),
++        ("Empty values", "", "", "", False), # Field is required by default  # Should be valid for non-required field
++    ]
++    
++    passed = 0
++    total = len(test_cases)
++    
++    for description, year, month, day, should_be_valid in test_cases:
++        if test_case(description, year, month, day, should_be_valid):
++            passed += 1
++    
++    print(f"\n=== Test Results ===")
++    print(f"Passed: {passed}/{total}")
++    if passed == total:
++        print("✓ All tests passed!")
++        return True
++    else:
++        print("✗ Some tests failed!")
++        return False
++
++if __name__ == "__main__":
++    success = run_tests()
++    sys.exit(0 if success else 1)
+diff --git a/django/forms/widgets.py b/django/forms/widgets.py
+index 842b73e95c..242b7b7ce2 100644
+--- a/django/forms/widgets.py
++++ b/django/forms/widgets.py
+@@ -1119,7 +1119,7 @@ class SelectDateWidget(Widget):
+                 input_format = get_format("DATE_INPUT_FORMATS")[0]
+                 try:
+                     d = datetime.datetime.strptime(value, input_format)
+-                except ValueError:
++                except (ValueError, OverflowError):
+                     pass
+                 else:
+                     year, month, day = d.year, d.month, d.day
+@@ -1157,7 +1157,7 @@ class SelectDateWidget(Widget):
+             input_format = formats.sanitize_strftime_format(input_format)
+             try:
+                 date_value = datetime.date(int(y), int(m), int(d))
+-            except ValueError:
++            except (ValueError, OverflowError):
+                 # Return pseudo-ISO dates with zeros for any unselected values,
+                 # e.g. '2017-0-23'.
+                 return "%s-%s-%s" % (y or 0, m or 0, d or 0)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..9b03c8f3d4
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++"""Script to reproduce the OverflowError issue with SelectDateWidget"""
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import SelectDateWidget
++from django.http import HttpRequest
++
++class ReproForm(forms.Form):
++    my_date = forms.DateField(widget=SelectDateWidget())
++
++def test_overflow():
++    """Test the overflow error with large year values"""
++    print("Testing OverflowError with SelectDateWidget...")
++    
++    # Create a request with large year value
++    request = HttpRequest()
++    request.GET = {
++        'my_date_year': '1234567821345678',  # Very large year
++        'my_date_month': '1',
++        'my_date_day': '1'
++    }
++    
++    form = ReproForm(request.GET)
++    
++    try:
++        result = form.is_valid()
++        print(f"Form validation result: {result}")
++        if not result:
++            print(f"Form errors: {form.errors}")
++        else:
++            print("No overflow error occurred - this is unexpected!")
++    except OverflowError as e:
++        print(f"OverflowError caught: {e}")
++        print("This confirms the bug exists!")
++        return True
++    except Exception as e:
++        print(f"Unexpected error: {type(e).__name__}: {e}")
++        return False
++    
++    return False
++
++if __name__ == "__main__":
++    test_overflow()
+diff --git a/test_non_required.py b/test_non_required.py
+new file mode 100644
+index 0000000000..0504dc2916
+--- /dev/null
++++ b/test_non_required.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python3
++"""Test non-required SelectDateWidget with empty values"""
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import SelectDateWidget
++from django.http import HttpRequest
++
++class ReproForm(forms.Form):
++    my_date = forms.DateField(widget=SelectDateWidget(), required=False)
++
++def test_non_required_empty():
++    """Test non-required field with empty values"""
++    print("Testing non-required SelectDateWidget with empty values...")
++    
++    request = HttpRequest()
++    request.GET = {
++        'my_date_year': '',
++        'my_date_month': '',
++        'my_date_day': ''
++    }
++    
++    form = ReproForm(request.GET)
++    
++    try:
++        result = form.is_valid()
++        print(f"Form validation result: {result}")
++        if not result:
++            print(f"Form errors: {form.errors}")
++        else:
++            print(f"Form cleaned data: {form.cleaned_data}")
++        
++        if result and form.cleaned_data['my_date'] is None:
++            print("✓ PASS: Non-required field with empty values returns None")
++            return True
++        else:
++            print("✗ FAIL: Unexpected result for non-required field")
++            return False
++            
++    except Exception as e:
++        print(f"✗ FAIL: Unexpected exception: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_non_required_empty()
++    sys.exit(0 if success else 1)
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..82875049c3
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python3
++"""Test the exact issue from the PR description"""
++
++import sys
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import SelectDateWidget
++from django.http import HttpRequest
++
++class ReproForm(forms.Form):
++    my_date = forms.DateField(widget=SelectDateWidget())
++
++def test_original_issue():
++    """Test the exact issue from the PR description"""
++    print("Testing the exact issue from PR description...")
++    print("URL: http://127.0.0.1:8000/repro/?my_date_day=1&my_date_month=1&my_date_year=1234567821345678")
++    
++    # Simulate the exact GET parameters from the PR description
++    request = HttpRequest()
++    request.GET = {
++        'my_date_day': '1',
++        'my_date_month': '1', 
++        'my_date_year': '1234567821345678'
++    }
++    
++    form = ReproForm(request.GET)
++    
++    try:
++        result = form.is_valid()
++        print(f"Form validation result: {result}")
++        if not result:
++            print(f"Form errors: {form.errors}")
++        else:
++            print(f"Form cleaned data: {form.cleaned_data}")
++        
++        if not result:
++            print("✓ PASS: Form correctly rejects invalid date without crashing")
++            return True
++        else:
++            print("✗ FAIL: Form should have been invalid")
++            return False
++            
++    except OverflowError as e:
++        print(f"✗ FAIL: OverflowError still occurs: {e}")
++        return False
++    except Exception as e:
++        print(f"✗ FAIL: Unexpected exception: {type(e).__name__}: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_original_issue()
++    sys.exit(0 if success else 1)

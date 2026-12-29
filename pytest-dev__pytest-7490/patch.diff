@@ -1,0 +1,731 @@
+diff --git a/fix_makereport.py b/fix_makereport.py
+new file mode 100644
+index 000000000..a549a0e9b
+--- /dev/null
++++ b/fix_makereport.py
+@@ -0,0 +1,21 @@
++# Read the file
++with open('/testbed/src/_pytest/skipping.py', 'r') as f:
++    lines = f.readlines()
++
++# Find and replace the line
++new_lines = []
++for i, line in enumerate(lines):
++    if i == 263 and 'xfailed = item._store.get(xfailed_key, None)' in line:
++        new_lines.append('    # Only re-evaluate during call phase to catch dynamically added xfail markers\n')
++        new_lines.append('    if call.when == "call":\n')
++        new_lines.append('        item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)\n')
++        new_lines.append('    else:\n')
++        new_lines.append('        xfailed = item._store.get(xfailed_key, None)\n')
++    else:
++        new_lines.append(line)
++
++# Write back
++with open('/testbed/src/_pytest/skipping.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Fixed pytest_runtest_makereport")
+diff --git a/fix_skipping.py b/fix_skipping.py
+new file mode 100644
+index 000000000..92af8bafa
+--- /dev/null
++++ b/fix_skipping.py
+@@ -0,0 +1,34 @@
++import sys
++
++# Read the original file
++with open('/testbed/src/_pytest/skipping.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the pytest_runtest_call function
++old_func = '''@hookimpl(hookwrapper=True)
++def pytest_runtest_call(item: Item) -> Generator[None, None, None]:
++    xfailed = item._store.get(xfailed_key, None)
++    if xfailed is None:
++        item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)
++
++    if not item.config.option.runxfail:
++        if xfailed and not xfailed.run:
++            xfail("[NOTRUN] " + xfailed.reason)'''
++
++new_func = '''@hookimpl(hookwrapper=True)
++def pytest_runtest_call(item: Item) -> Generator[None, None, None]:
++    # Always re-evaluate to catch dynamically added xfail markers
++    item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)
++
++    if not item.config.option.runxfail:
++        if xfailed and not xfailed.run:
++            xfail("[NOTRUN] " + xfailed.reason)'''
++
++# Replace the function
++new_content = content.replace(old_func, new_func)
++
++# Write back the file
++with open('/testbed/src/_pytest/skipping.py', 'w') as f:
++    f.write(new_content)
++
++print("File updated successfully")
+diff --git a/fix_skipping2.py b/fix_skipping2.py
+new file mode 100644
+index 000000000..c2d0823d3
+--- /dev/null
++++ b/fix_skipping2.py
+@@ -0,0 +1,35 @@
++import re
++
++# Read the original file
++with open('/testbed/src/_pytest/skipping.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the function and replace it
++new_lines = []
++skip_until_yield = False
++for i, line in enumerate(lines):
++    if '@hookimpl(hookwrapper=True)' in line and i + 1 < len(lines) and 'def pytest_runtest_call' in lines[i + 1]:
++        # Found the function, replace it
++        new_lines.append('@hookimpl(hookwrapper=True)\n')
++        new_lines.append('def pytest_runtest_call(item: Item) -> Generator[None, None, None]:\n')
++        new_lines.append('    # Always re-evaluate to catch dynamically added xfail markers\n')
++        new_lines.append('    item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)\n')
++        new_lines.append('\n')
++        new_lines.append('    if not item.config.option.runxfail:\n')
++        new_lines.append('        if xfailed and not xfailed.run:\n')
++        new_lines.append('            xfail("[NOTRUN] " + xfailed.reason)\n')
++        new_lines.append('\n')
++        # Skip until we find yield
++        skip_until_yield = True
++    elif skip_until_yield and line.strip() == 'yield':
++        new_lines.append('    yield\n')
++        new_lines.append('\n')
++        skip_until_yield = False
++    elif not skip_until_yield:
++        new_lines.append(line)
++
++# Write back the file
++with open('/testbed/src/_pytest/skipping.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("File updated successfully")
+diff --git a/src/_pytest/skipping.py b/src/_pytest/skipping.py
+index 335e10996..cde555551 100644
+--- a/src/_pytest/skipping.py
++++ b/src/_pytest/skipping.py
+@@ -261,7 +261,11 @@ def pytest_runtest_call(item: Item) -> Generator[None, None, None]:
+ def pytest_runtest_makereport(item: Item, call: CallInfo[None]):
+     outcome = yield
+     rep = outcome.get_result()
+-    xfailed = item._store.get(xfailed_key, None)
++    # Only re-evaluate during call phase to catch dynamically added xfail markers
++    if call.when == "call":
++        item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)
++    else:
++        xfailed = item._store.get(xfailed_key, None)
+     # unittest special case, see setting of unexpectedsuccess_key
+     if unexpectedsuccess_key in item._store and rep.when == "call":
+         reason = item._store[unexpectedsuccess_key]
+diff --git a/src/_pytest/skipping.py.backup b/src/_pytest/skipping.py.backup
+new file mode 100644
+index 000000000..335e10996
+--- /dev/null
++++ b/src/_pytest/skipping.py.backup
+@@ -0,0 +1,315 @@
++""" support for skip/xfail functions and markers. """
++import os
++import platform
++import sys
++import traceback
++from typing import Generator
++from typing import Optional
++from typing import Tuple
++
++import attr
++
++from _pytest.compat import TYPE_CHECKING
++from _pytest.config import Config
++from _pytest.config import hookimpl
++from _pytest.config.argparsing import Parser
++from _pytest.mark.structures import Mark
++from _pytest.nodes import Item
++from _pytest.outcomes import fail
++from _pytest.outcomes import skip
++from _pytest.outcomes import xfail
++from _pytest.reports import BaseReport
++from _pytest.runner import CallInfo
++from _pytest.store import StoreKey
++
++if TYPE_CHECKING:
++    from typing import Type
++
++
++def pytest_addoption(parser: Parser) -> None:
++    group = parser.getgroup("general")
++    group.addoption(
++        "--runxfail",
++        action="store_true",
++        dest="runxfail",
++        default=False,
++        help="report the results of xfail tests as if they were not marked",
++    )
++
++    parser.addini(
++        "xfail_strict",
++        "default for the strict parameter of xfail "
++        "markers when not given explicitly (default: False)",
++        default=False,
++        type="bool",
++    )
++
++
++def pytest_configure(config: Config) -> None:
++    if config.option.runxfail:
++        # yay a hack
++        import pytest
++
++        old = pytest.xfail
++        config._cleanup.append(lambda: setattr(pytest, "xfail", old))
++
++        def nop(*args, **kwargs):
++            pass
++
++        nop.Exception = xfail.Exception  # type: ignore[attr-defined]
++        setattr(pytest, "xfail", nop)
++
++    config.addinivalue_line(
++        "markers",
++        "skip(reason=None): skip the given test function with an optional reason. "
++        'Example: skip(reason="no way of currently testing this") skips the '
++        "test.",
++    )
++    config.addinivalue_line(
++        "markers",
++        "skipif(condition, ..., *, reason=...): "
++        "skip the given test function if any of the conditions evaluate to True. "
++        "Example: skipif(sys.platform == 'win32') skips the test if we are on the win32 platform. "
++        "See https://docs.pytest.org/en/stable/reference.html#pytest-mark-skipif",
++    )
++    config.addinivalue_line(
++        "markers",
++        "xfail(condition, ..., *, reason=..., run=True, raises=None, strict=xfail_strict): "
++        "mark the test function as an expected failure if any of the conditions "
++        "evaluate to True. Optionally specify a reason for better reporting "
++        "and run=False if you don't even want to execute the test function. "
++        "If only specific exception(s) are expected, you can list them in "
++        "raises, and if the test fails in other ways, it will be reported as "
++        "a true failure. See https://docs.pytest.org/en/stable/reference.html#pytest-mark-xfail",
++    )
++
++
++def evaluate_condition(item: Item, mark: Mark, condition: object) -> Tuple[bool, str]:
++    """Evaluate a single skipif/xfail condition.
++
++    If an old-style string condition is given, it is eval()'d, otherwise the
++    condition is bool()'d. If this fails, an appropriately formatted pytest.fail
++    is raised.
++
++    Returns (result, reason). The reason is only relevant if the result is True.
++    """
++    # String condition.
++    if isinstance(condition, str):
++        globals_ = {
++            "os": os,
++            "sys": sys,
++            "platform": platform,
++            "config": item.config,
++        }
++        if hasattr(item, "obj"):
++            globals_.update(item.obj.__globals__)  # type: ignore[attr-defined]
++        try:
++            filename = "<{} condition>".format(mark.name)
++            condition_code = compile(condition, filename, "eval")
++            result = eval(condition_code, globals_)
++        except SyntaxError as exc:
++            msglines = [
++                "Error evaluating %r condition" % mark.name,
++                "    " + condition,
++                "    " + " " * (exc.offset or 0) + "^",
++                "SyntaxError: invalid syntax",
++            ]
++            fail("\n".join(msglines), pytrace=False)
++        except Exception as exc:
++            msglines = [
++                "Error evaluating %r condition" % mark.name,
++                "    " + condition,
++                *traceback.format_exception_only(type(exc), exc),
++            ]
++            fail("\n".join(msglines), pytrace=False)
++
++    # Boolean condition.
++    else:
++        try:
++            result = bool(condition)
++        except Exception as exc:
++            msglines = [
++                "Error evaluating %r condition as a boolean" % mark.name,
++                *traceback.format_exception_only(type(exc), exc),
++            ]
++            fail("\n".join(msglines), pytrace=False)
++
++    reason = mark.kwargs.get("reason", None)
++    if reason is None:
++        if isinstance(condition, str):
++            reason = "condition: " + condition
++        else:
++            # XXX better be checked at collection time
++            msg = (
++                "Error evaluating %r: " % mark.name
++                + "you need to specify reason=STRING when using booleans as conditions."
++            )
++            fail(msg, pytrace=False)
++
++    return result, reason
++
++
++@attr.s(slots=True, frozen=True)
++class Skip:
++    """The result of evaluate_skip_marks()."""
++
++    reason = attr.ib(type=str)
++
++
++def evaluate_skip_marks(item: Item) -> Optional[Skip]:
++    """Evaluate skip and skipif marks on item, returning Skip if triggered."""
++    for mark in item.iter_markers(name="skipif"):
++        if "condition" not in mark.kwargs:
++            conditions = mark.args
++        else:
++            conditions = (mark.kwargs["condition"],)
++
++        # Unconditional.
++        if not conditions:
++            reason = mark.kwargs.get("reason", "")
++            return Skip(reason)
++
++        # If any of the conditions are true.
++        for condition in conditions:
++            result, reason = evaluate_condition(item, mark, condition)
++            if result:
++                return Skip(reason)
++
++    for mark in item.iter_markers(name="skip"):
++        if "reason" in mark.kwargs:
++            reason = mark.kwargs["reason"]
++        elif mark.args:
++            reason = mark.args[0]
++        else:
++            reason = "unconditional skip"
++        return Skip(reason)
++
++    return None
++
++
++@attr.s(slots=True, frozen=True)
++class Xfail:
++    """The result of evaluate_xfail_marks()."""
++
++    reason = attr.ib(type=str)
++    run = attr.ib(type=bool)
++    strict = attr.ib(type=bool)
++    raises = attr.ib(type=Optional[Tuple["Type[BaseException]", ...]])
++
++
++def evaluate_xfail_marks(item: Item) -> Optional[Xfail]:
++    """Evaluate xfail marks on item, returning Xfail if triggered."""
++    for mark in item.iter_markers(name="xfail"):
++        run = mark.kwargs.get("run", True)
++        strict = mark.kwargs.get("strict", item.config.getini("xfail_strict"))
++        raises = mark.kwargs.get("raises", None)
++        if "condition" not in mark.kwargs:
++            conditions = mark.args
++        else:
++            conditions = (mark.kwargs["condition"],)
++
++        # Unconditional.
++        if not conditions:
++            reason = mark.kwargs.get("reason", "")
++            return Xfail(reason, run, strict, raises)
++
++        # If any of the conditions are true.
++        for condition in conditions:
++            result, reason = evaluate_condition(item, mark, condition)
++            if result:
++                return Xfail(reason, run, strict, raises)
++
++    return None
++
++
++# Whether skipped due to skip or skipif marks.
++skipped_by_mark_key = StoreKey[bool]()
++# Saves the xfail mark evaluation. Can be refreshed during call if None.
++xfailed_key = StoreKey[Optional[Xfail]]()
++unexpectedsuccess_key = StoreKey[str]()
++
++
++@hookimpl(tryfirst=True)
++def pytest_runtest_setup(item: Item) -> None:
++    item._store[skipped_by_mark_key] = False
++
++    skipped = evaluate_skip_marks(item)
++    if skipped:
++        item._store[skipped_by_mark_key] = True
++        skip(skipped.reason)
++
++    if not item.config.option.runxfail:
++        item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)
++        if xfailed and not xfailed.run:
++            xfail("[NOTRUN] " + xfailed.reason)
++
++
++@hookimpl(hookwrapper=True)
++def pytest_runtest_call(item: Item) -> Generator[None, None, None]:
++    xfailed = item._store.get(xfailed_key, None)
++    if xfailed is None:
++        item._store[xfailed_key] = xfailed = evaluate_xfail_marks(item)
++
++    if not item.config.option.runxfail:
++        if xfailed and not xfailed.run:
++            xfail("[NOTRUN] " + xfailed.reason)
++
++    yield
++
++
++@hookimpl(hookwrapper=True)
++def pytest_runtest_makereport(item: Item, call: CallInfo[None]):
++    outcome = yield
++    rep = outcome.get_result()
++    xfailed = item._store.get(xfailed_key, None)
++    # unittest special case, see setting of unexpectedsuccess_key
++    if unexpectedsuccess_key in item._store and rep.when == "call":
++        reason = item._store[unexpectedsuccess_key]
++        if reason:
++            rep.longrepr = "Unexpected success: {}".format(reason)
++        else:
++            rep.longrepr = "Unexpected success"
++        rep.outcome = "failed"
++    elif item.config.option.runxfail:
++        pass  # don't interfere
++    elif call.excinfo and isinstance(call.excinfo.value, xfail.Exception):
++        assert call.excinfo.value.msg is not None
++        rep.wasxfail = "reason: " + call.excinfo.value.msg
++        rep.outcome = "skipped"
++    elif not rep.skipped and xfailed:
++        if call.excinfo:
++            raises = xfailed.raises
++            if raises is not None and not isinstance(call.excinfo.value, raises):
++                rep.outcome = "failed"
++            else:
++                rep.outcome = "skipped"
++                rep.wasxfail = xfailed.reason
++        elif call.when == "call":
++            if xfailed.strict:
++                rep.outcome = "failed"
++                rep.longrepr = "[XPASS(strict)] " + xfailed.reason
++            else:
++                rep.outcome = "passed"
++                rep.wasxfail = xfailed.reason
++
++    if (
++        item._store.get(skipped_by_mark_key, True)
++        and rep.skipped
++        and type(rep.longrepr) is tuple
++    ):
++        # skipped by mark.skipif; change the location of the failure
++        # to point to the item definition, otherwise it will display
++        # the location of where the skip exception was raised within pytest
++        _, _, reason = rep.longrepr
++        filename, line = item.reportinfo()[:2]
++        assert line is not None
++        rep.longrepr = str(filename), line + 1, reason
++
++
++def pytest_report_teststatus(report: BaseReport) -> Optional[Tuple[str, str, str]]:
++    if hasattr(report, "wasxfail"):
++        if report.skipped:
++            return "xfailed", "x", "XFAIL"
++        elif report.passed:
++            return "xpassed", "X", "XPASS"
++    return None
+diff --git a/test_call_when.py b/test_call_when.py
+new file mode 100644
+index 000000000..27a9507b2
+--- /dev/null
++++ b/test_call_when.py
+@@ -0,0 +1,6 @@
++import pytest
++
++def test_debug_call_when(request):
++    """Debug call.when values"""
++    print("call.when during test execution:", request._pyfuncitem._request.call.when)
++    assert 0
+diff --git a/test_clean_verification.py b/test_clean_verification.py
+new file mode 100644
+index 000000000..df418ae7b
+--- /dev/null
++++ b/test_clean_verification.py
+@@ -0,0 +1,31 @@
++"""
++Clean verification test for the dynamic xfail marker fix.
++"""
++import pytest
++
++def test_original_issue_case(request):
++    """The exact case from the PR description - should be XFAIL"""
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    assert 0
++
++def test_conditional_dynamic_xfail(request):
++    """Conditional xfail markers added dynamically"""
++    xfail_mark = pytest.mark.xfail("1 == 1", reason="always true condition")
++    request.node.add_marker(xfail_mark)
++    assert 0
++
++def test_dynamic_xfail_run_false(request):
++    """xfail with run=False added dynamically"""
++    xfail_mark = pytest.mark.xfail(reason="not run", run=False)
++    request.node.add_marker(xfail_mark)
++    assert 0
++
++@pytest.mark.xfail(reason="static decorator xfail")
++def test_static_decorator_xfail():
++    """Static decorator xfail should still work"""
++    assert 0
++
++def test_passing_test():
++    """Normal passing test"""
++    assert True
+diff --git a/test_comprehensive_xfail.py b/test_comprehensive_xfail.py
+new file mode 100644
+index 000000000..4a9c0dff0
+--- /dev/null
++++ b/test_comprehensive_xfail.py
+@@ -0,0 +1,34 @@
++import pytest
++
++# Test 1: Static xfail (should still work)
++@pytest.mark.xfail(reason="static xfail")
++def test_static_xfail():
++    assert 0
++
++# Test 2: Dynamic xfail (the main issue we're fixing)
++def test_dynamic_xfail(request):
++    mark = pytest.mark.xfail(reason="dynamic xfail")
++    request.node.add_marker(mark)
++    assert 0
++
++# Test 3: Dynamic xfail with passing test (should show XPASS)
++def test_dynamic_xpass(request):
++    mark = pytest.mark.xfail(reason="dynamic xpass")
++    request.node.add_marker(mark)
++    assert True
++
++# Test 4: Dynamic xfail with strict=True
++def test_dynamic_xfail_strict(request):
++    mark = pytest.mark.xfail(reason="strict xfail", strict=True)
++    request.node.add_marker(mark)
++    assert True  # This should fail as XPASS(strict)
++
++# Test 5: Dynamic xfail with condition
++def test_dynamic_xfail_condition(request):
++    mark = pytest.mark.xfail(True, reason="conditional xfail")
++    request.node.add_marker(mark)
++    assert 0
++
++# Test 6: Normal test (should still pass)
++def test_normal_test():
++    assert True
+diff --git a/test_debug_fix.py b/test_debug_fix.py
+new file mode 100644
+index 000000000..a84a0f157
+--- /dev/null
++++ b/test_debug_fix.py
+@@ -0,0 +1,20 @@
++import pytest
++from _pytest.skipping import xfailed_key, evaluate_xfail_marks
++
++def test_debug_fix(request):
++    """Debug the fix"""
++    print("Before adding marker:")
++    xfailed = evaluate_xfail_marks(request.node)
++    print("  xfailed:", xfailed)
++    
++    mark = pytest.mark.xfail(reason="dynamic xfail")
++    request.node.add_marker(mark)
++    
++    print("After adding marker:")
++    xfailed = evaluate_xfail_marks(request.node)
++    print("  xfailed:", xfailed)
++    
++    # Check what's in the store
++    print("Store contents:", dict(request.node._store))
++    
++    assert 0
+diff --git a/test_debug_xfail.py b/test_debug_xfail.py
+new file mode 100644
+index 000000000..ac7e4ec29
+--- /dev/null
++++ b/test_debug_xfail.py
+@@ -0,0 +1,23 @@
++import pytest
++from _pytest.skipping import xfailed_key, evaluate_xfail_marks
++
++def test_debug_xfail(request):
++    """Debug xfail marker addition"""
++    print("Before adding marker:")
++    print("  xfailed_key in store:", xfailed_key in request.node._store)
++    if xfailed_key in request.node._store:
++        print("  xfailed value:", request.node._store[xfailed_key])
++    
++    mark = pytest.mark.xfail(reason="dynamic xfail")
++    request.node.add_marker(mark)
++    
++    print("After adding marker:")
++    print("  xfailed_key in store:", xfailed_key in request.node._store)
++    if xfailed_key in request.node._store:
++        print("  xfailed value:", request.node._store[xfailed_key])
++    
++    # Force re-evaluation
++    xfailed = evaluate_xfail_marks(request.node)
++    print("  re-evaluated xfailed:", xfailed)
++    
++    assert 0
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 000000000..22ea47472
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,63 @@
++"""
++Final verification test for the dynamic xfail marker fix.
++This test demonstrates that the issue described in the PR is resolved.
++"""
++import pytest
++
++def test_original_issue_case(request):
++    """
++    This is the exact case from the PR description.
++    In pytest 5.x this would pass (xfail), in pytest 6.0.0rc0 it would fail.
++    With our fix, it should pass (xfail).
++    """
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    assert 0, "This should be marked as xfail, not failed"
++
++def test_multiple_dynamic_markers(request):
++    """
++    Test adding multiple markers - only xfail should matter for xfail behavior
++    """
++    # Add a custom marker
++    custom_mark = pytest.mark.custom("some_value")
++    request.node.add_marker(custom_mark)
++    
++    # Add xfail marker
++    xfail_mark = pytest.mark.xfail(reason="dynamic xfail with custom marker")
++    request.node.add_marker(xfail_mark)
++    
++    assert 0, "This should be marked as xfail"
++
++def test_conditional_dynamic_xfail(request):
++    """
++    Test conditional xfail markers added dynamically
++    """
++    # Add conditional xfail
++    xfail_mark = pytest.mark.xfail("1 == 1", reason="always true condition")
++    request.node.add_marker(xfail_mark)
++    
++    assert 0, "This should be marked as xfail due to true condition"
++
++def test_dynamic_xfail_run_false(request):
++    """
++    Test xfail with run=False added dynamically
++    """
++    xfail_mark = pytest.mark.xfail(reason="not run", run=False)
++    request.node.add_marker(xfail_mark)
++    
++    # This test should not even run due to run=False
++    assert 0, "This should not run due to run=False"
++
++def test_static_xfail_still_works():
++    """
++    Verify that static xfail markers still work correctly
++    """
++    pytest.mark.xfail(reason="static xfail")
++    assert 0
++
++@pytest.mark.xfail(reason="static decorator xfail")
++def test_static_decorator_xfail():
++    """
++    Verify that decorator-style xfail markers still work
++    """
++    assert 0
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..f02fe9723
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,8 @@
++import pytest
++
++def test_xfail_dynamically_added(request):
++    """Test that dynamically added xfail markers are respected"""
++    # Add xfail marker during test execution
++    mark = pytest.mark.xfail(reason="dynamically added xfail")
++    request.node.add_marker(mark)
++    assert 0
+diff --git a/test_simple_xfail.py b/test_simple_xfail.py
+new file mode 100644
+index 000000000..467f556c1
+--- /dev/null
++++ b/test_simple_xfail.py
+@@ -0,0 +1,6 @@
++import pytest
++
++def test_simple_xfail():
++    """Simple static xfail test"""
++    pytest.mark.xfail(reason="static xfail")
++    assert 0
+diff --git a/test_static_xfail.py b/test_static_xfail.py
+new file mode 100644
+index 000000000..98c1a0dc5
+--- /dev/null
++++ b/test_static_xfail.py
+@@ -0,0 +1,6 @@
++import pytest
++
++@pytest.mark.xfail(reason="static xfail")
++def test_static_xfail():
++    """Static xfail test"""
++    assert 0
+diff --git a/test_xfail_issue.py b/test_xfail_issue.py
+new file mode 100644
+index 000000000..71d3ed4e5
+--- /dev/null
++++ b/test_xfail_issue.py
+@@ -0,0 +1,6 @@
++import pytest
++
++def test_xfail_test(request):
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    assert 0
+diff --git a/test_xfail_timing.py b/test_xfail_timing.py
+new file mode 100644
+index 000000000..f7db0d2f8
+--- /dev/null
++++ b/test_xfail_timing.py
+@@ -0,0 +1,16 @@
++import pytest
++
++def test_xfail_before_setup(request):
++    """Test adding xfail marker before setup phase"""
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    print("Markers during test:", list(request.node.iter_markers("xfail")))
++    assert 0
++
++def test_xfail_during_execution(request):
++    """Test adding xfail marker during execution"""
++    print("Markers before adding:", list(request.node.iter_markers("xfail")))
++    mark = pytest.mark.xfail(reason="xfail")
++    request.node.add_marker(mark)
++    print("Markers after adding:", list(request.node.iter_markers("xfail")))
++    assert 0

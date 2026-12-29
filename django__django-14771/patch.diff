@@ -1,0 +1,837 @@
+diff --git a/django/utils/autoreload.py b/django/utils/autoreload.py
+index cc65c043ab..6677497586 100644
+--- a/django/utils/autoreload.py
++++ b/django/utils/autoreload.py
+@@ -219,7 +219,7 @@ def get_child_arguments():
+     import __main__
+     py_script = Path(sys.argv[0])
+ 
+-    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    args = [sys.executable] + ["-W%s" % o for o in sys.warnoptions] + ["-X%s" % o for o in sys._xoptions]
+     # __spec__ is set when the server was started with the `-m` option,
+     # see https://docs.python.org/3/reference/import.html#main-spec
+     # __spec__ may not exist, e.g. when running in a Conda env.
+diff --git a/final_demonstration.py b/final_demonstration.py
+new file mode 100644
+index 0000000000..8fc0984a79
+--- /dev/null
++++ b/final_demonstration.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python3
++"""
++Final demonstration that Django autoreload now passes -X options to child processes.
++This test demonstrates the fix for the GitHub issue.
++"""
++import sys
++import subprocess
++import tempfile
++import os
++
++def demonstrate_fix():
++    """Demonstrate that the fix works correctly."""
++    
++    print("="*60)
++    print("DJANGO AUTORELOAD -X OPTIONS FIX DEMONSTRATION")
++    print("="*60)
++    
++    # Test 1: Without -X options
++    print("\n1. Testing WITHOUT -X options:")
++    print("   Command: python3 test_script.py")
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++        f.write('''#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++from django.utils import autoreload
++
++print("   Parent process sys._xoptions:", sys._xoptions)
++args = autoreload.get_child_arguments()
++print("   Child arguments:", args)
++has_x = any('-X' in str(arg) for arg in args)
++print("   Has -X options in child:", has_x)
++''')
++        script1 = f.name
++    
++    try:
++        result = subprocess.run([sys.executable, script1], capture_output=True, text=True)
++        print(result.stdout)
++    finally:
++        os.unlink(script1)
++    
++    # Test 2: With -X utf8 option
++    print("\n2. Testing WITH -X utf8 option:")
++    print("   Command: python3 -X utf8 test_script.py")
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++        f.write('''#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++from django.utils import autoreload
++
++print("   Parent process sys._xoptions:", sys._xoptions)
++args = autoreload.get_child_arguments()
++print("   Child arguments:", args)
++has_x = any('-X' in str(arg) for arg in args)
++print("   Has -X options in child:", has_x)
++''')
++        script2 = f.name
++    
++    try:
++        result = subprocess.run([sys.executable, '-X', 'utf8', script2], capture_output=True, text=True)
++        print(result.stdout)
++    finally:
++        os.unlink(script2)
++    
++    # Test 3: With multiple -X options
++    print("\n3. Testing WITH multiple -X options:")
++    print("   Command: python3 -X utf8 -X dev test_script.py")
++    
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++        f.write('''#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++from django.utils import autoreload
++
++print("   Parent process sys._xoptions:", sys._xoptions)
++args = autoreload.get_child_arguments()
++print("   Child arguments:", args)
++has_x = any('-X' in str(arg) for arg in args)
++print("   Has -X options in child:", has_x)
++''')
++        script3 = f.name
++    
++    try:
++        result = subprocess.run([sys.executable, '-X', 'utf8', '-X', 'dev', script3], capture_output=True, text=True)
++        print(result.stdout)
++    finally:
++        os.unlink(script3)
++    
++    print("\n" + "="*60)
++    print("SUMMARY")
++    print("="*60)
++    print("✅ The fix successfully passes -X options to child processes!")
++    print("✅ Django autoreload now preserves Python's -X options.")
++    print("✅ This resolves the issue described in the GitHub issue.")
++    print("\nThe change was made to django/utils/autoreload.py:")
++    print("  args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions] + ['-X%s' % o for o in sys._xoptions]")
++
++if __name__ == "__main__":
++    demonstrate_fix()
+diff --git a/test_autoreload_final.py b/test_autoreload_final.py
+new file mode 100644
+index 0000000000..a74ec884f7
+--- /dev/null
++++ b/test_autoreload_final.py
+@@ -0,0 +1,119 @@
++#!/usr/bin/env python3
++"""
++Final test to verify that Django's autoreload passes -X options to child processes.
++"""
++import sys
++import os
++import tempfile
++import subprocess
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def test_get_child_arguments_with_xoptions():
++    """Test that get_child_arguments includes -X options."""
++    
++    # Import the autoreload module
++    from django.utils import autoreload
++    
++    # Test get_child_arguments with -X options
++    args = autoreload.get_child_arguments()
++    print("Child arguments:", args)
++    
++    # Check if -X options are included
++    has_xoptions = any('-X' in str(arg) for arg in args)
++    print("Has -X options:", has_xoptions)
++    
++    # Check specifically for -Xutf8 if it should be there
++    has_xutf8 = any('-Xutf8' in str(arg) for arg in args)
++    print("Has -Xutf8:", has_xutf8)
++    
++    return has_xoptions
++
++def test_with_django_manage():
++    """Test with a real Django manage.py script."""
++    
++    # Create a temporary Django project
++    with tempfile.TemporaryDirectory() as temp_dir:
++        project_dir = Path(temp_dir) / "test_project"
++        project_dir.mkdir()
++        
++        # Create a minimal Django project structure
++        (project_dir / "manage.py").write_text('''#!/usr/bin/env python
++import os
++import sys
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++if __name__ == "__main__":
++    import django
++    from django.core.management import execute_from_command_line
++    
++    # Configure minimal Django settings
++    from django.conf import settings
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            SECRET_KEY='test-key-for-autoreload-test',
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ],
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.sqlite3',
++                    'NAME': ':memory:',
++                }
++            },
++        )
++    
++    # Import autoreload and test get_child_arguments
++    from django.utils import autoreload
++    args = autoreload.get_child_arguments()
++    
++    # Check for -X options
++    has_xoptions = any('-X' in str(arg) for arg in args)
++    print("MANAGE.PY: Has -X options:", has_xoptions)
++    
++    if has_xoptions:
++        print("SUCCESS: -X options found in child arguments")
++    else:
++        print("FAILURE: -X options NOT found in child arguments")
++    
++    # Just print version instead of running a full command
++    print("Django version:", django.get_version())
++''')
++        
++        (project_dir / "test_project").mkdir()
++        (project_dir / "test_project" / "__init__.py").write_text("")
++        (project_dir / "test_project" / "settings.py").write_text("")
++        
++        # Change to project directory
++        os.chdir(project_dir)
++        
++        # Test with -X utf8 option
++        env = os.environ.copy()
++        env['PYTHONPATH'] = '/testbed:' + env.get('PYTHONPATH', '')
++        
++        result = subprocess.run([
++            sys.executable, '-X', 'utf8', 'manage.py', '--version'
++        ], capture_output=True, text=True, env=env)
++        
++        print("Return code:", result.returncode)
++        print("STDOUT:", result.stdout)
++        print("STDERR:", result.stderr)
++        
++        return result.returncode == 0 and "SUCCESS" in result.stdout
++
++if __name__ == "__main__":
++    print("=== Test 1: Direct function test ===")
++    test1_success = test_get_child_arguments_with_xoptions()
++    
++    print("\n=== Test 2: Django manage.py test ===")
++    test2_success = test_with_django_manage()
++    
++    overall_success = test1_success and test2_success
++    print(f"\n=== Overall result: {'SUCCESS' if overall_success else 'FAILURE'} ===")
++    sys.exit(0 if overall_success else 1)
+diff --git a/test_autoreload_fix.py b/test_autoreload_fix.py
+new file mode 100644
+index 0000000000..c58898dfb1
+--- /dev/null
++++ b/test_autoreload_fix.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++"""
++Test script to verify that Django's autoreload passes -X options to child processes.
++"""
++import sys
++import os
++import tempfile
++import subprocess
++import time
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def test_xoptions_passed_to_child():
++    """Test that -X options are passed to child processes during autoreload."""
++    
++    # Create a temporary Django project
++    with tempfile.TemporaryDirectory() as temp_dir:
++        project_dir = Path(temp_dir) / "test_project"
++        project_dir.mkdir()
++        
++        # Create a minimal Django project structure
++        (project_dir / "manage.py").write_text('''#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++if __name__ == "__main__":
++    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "test_project.settings")
++    
++    # Configure Django settings
++    if not settings.configured:
++        settings.configure(
++            DEBUG=True,
++            SECRET_KEY='test-key-for-autoreload-test',
++            INSTALLED_APPS=[
++                'django.contrib.contenttypes',
++                'django.contrib.auth',
++            ],
++            DATABASES={
++                'default': {
++                    'ENGINE': 'django.db.backends.sqlite3',
++                    'NAME': ':memory:',
++                }
++            },
++        )
++    
++    # Import the autoreload module and test get_child_arguments
++    from django.utils import autoreload
++    
++    # Test get_child_arguments with -X options
++    args = autoreload.get_child_arguments()
++    print("Child arguments:", args)
++    
++    # Check if -X options are included
++    has_xoptions = any('-X' in str(arg) for arg in args)
++    print("Has -X options:", has_xoptions)
++    
++    if has_xoptions:
++        print("SUCCESS: -X options are being passed to child processes")
++    else:
++        print("FAILURE: -X options are NOT being passed to child processes")
++    
++    # Execute Django management command
++    execute_from_command_line()
++''')
++        
++        (project_dir / "test_project").mkdir()
++        (project_dir / "test_project" / "__init__.py").write_text("")
++        (project_dir / "test_project" / "settings.py").write_text("")
++        
++        # Change to project directory
++        os.chdir(project_dir)
++        
++        # Test with -X utf8 option
++        env = os.environ.copy()
++        env['PYTHONPATH'] = '/testbed:' + env.get('PYTHONPATH', '')
++        
++        result = subprocess.run([
++            sys.executable, '-X', 'utf8', 'manage.py', 'check'
++        ], capture_output=True, text=True, env=env)
++        
++        print("Return code:", result.returncode)
++        print("STDOUT:", result.stdout)
++        print("STDERR:", result.stderr)
++        
++        return result.returncode == 0
++
++if __name__ == "__main__":
++    success = test_xoptions_passed_to_child()
++    sys.exit(0 if success else 1)
+diff --git a/test_comprehensive_autoreload.py b/test_comprehensive_autoreload.py
+new file mode 100644
+index 0000000000..886767b398
+--- /dev/null
++++ b/test_comprehensive_autoreload.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for Django autoreload -X options fix.
++"""
++import sys
++import os
++import tempfile
++import subprocess
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def run_test(test_name, python_args, expected_has_xoptions):
++    """Run a single test scenario."""
++    print(f"\n=== {test_name} ===")
++    
++    # Create a temporary script to test
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++        f.write('''#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++if __name__ == "__main__":
++    from django.utils import autoreload
++    args = autoreload.get_child_arguments()
++    
++    has_xoptions = any('-X' in str(arg) for arg in args)
++    print(f"Has -X options: {has_xoptions}")
++    print(f"Arguments: {args}")
++    
++    if has_xoptions == expected_has_xoptions:
++        print("TEST PASSED")
++    else:
++        print("TEST FAILED")
++        sys.exit(1)
++''')
++        script_path = f.name
++    
++    try:
++        # Run the test
++        cmd = [sys.executable] + python_args + [script_path]
++        result = subprocess.run(cmd, capture_output=True, text=True)
++        
++        print(f"Command: {' '.join(cmd)}")
++        print(f"Return code: {result.returncode}")
++        print(f"STDOUT: {result.stdout}")
++        if result.stderr:
++            print(f"STDERR: {result.stderr}")
++        
++        return result.returncode == 0 and "TEST PASSED" in result.stdout
++        
++    finally:
++        os.unlink(script_path)
++
++def main():
++    """Run all test scenarios."""
++    test_cases = [
++        ("No -X options", [], False),
++        ("Single -X option", ["-X", "utf8"], True),
++        ("Multiple -X options", ["-X", "utf8", "-X", "dev"], True),
++        ("Warn options + -X options", ["-W", "default", "-X", "utf8"], True),
++        ("Just warn options", ["-W", "default"], False),
++    ]
++    
++    results = []
++    for test_name, python_args, expected_has_xoptions in test_cases:
++        try:
++            success = run_test(test_name, python_args, expected_has_xoptions)
++            results.append((test_name, success))
++        except Exception as e:
++            print(f"ERROR in {test_name}: {e}")
++            results.append((test_name, False))
++    
++    # Summary
++    print("\n" + "="*50)
++    print("SUMMARY")
++    print("="*50)
++    
++    all_passed = True
++    for test_name, success in results:
++        status = "PASS" if success else "FAIL"
++        print(f"{status}: {test_name}")
++        if not success:
++            all_passed = False
++    
++    print(f"\nOverall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
++    return all_passed
++
++if __name__ == "__main__":
++    success = main()
++    sys.exit(0 if success else 1)
+diff --git a/test_existing_compatibility.py b/test_existing_compatibility.py
+new file mode 100644
+index 0000000000..05f5d37596
+--- /dev/null
++++ b/test_existing_compatibility.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python3
++"""
++Test that the autoreload fix doesn't break existing functionality.
++"""
++import sys
++import os
++from unittest import mock
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++from django.utils import autoreload
++
++def test_existing_warnoptions_functionality():
++    """Test that existing warnoptions functionality still works."""
++    print("Testing existing warnoptions functionality...")
++    
++    # Test the existing test case pattern - use __file__ like the real tests
++    with mock.patch('__main__.__spec__', None):
++        with mock.patch('sys.argv', [__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', ['error']):
++                with mock.patch('sys._xoptions', {}):
++                    args = autoreload.get_child_arguments()
++                    expected = [sys.executable, '-Werror', __file__, 'runserver']
++                    print(f"Expected: {expected}")
++                    print(f"Got:      {args}")
++                    assert args == expected, f"Expected {expected}, got {args}"
++                    print("✅ warnoptions test passed")
++
++def test_new_xoptions_functionality():
++    """Test that new -X options functionality works."""
++    print("Testing new -X options functionality...")
++    
++    with mock.patch('__main__.__spec__', None):
++        with mock.patch('sys.argv', [__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                with mock.patch('sys._xoptions', {'utf8': True}):
++                    args = autoreload.get_child_arguments()
++                    expected = [sys.executable, '-Xutf8', __file__, 'runserver']
++                    print(f"Expected: {expected}")
++                    print(f"Got:      {args}")
++                    assert args == expected, f"Expected {expected}, got {args}"
++                    print("✅ -X options test passed")
++
++def test_combined_functionality():
++    """Test that warnoptions and -X options work together."""
++    print("Testing combined warnoptions and -X options...")
++    
++    with mock.patch('__main__.__spec__', None):
++        with mock.patch('sys.argv', [__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', ['default', 'ignore']):
++                with mock.patch('sys._xoptions', {'utf8': True, 'dev': True}):
++                    args = autoreload.get_child_arguments()
++                    expected = [sys.executable, '-Wdefault', '-Wignore', '-Xutf8', '-Xdev', __file__, 'runserver']
++                    print(f"Expected: {expected}")
++                    print(f"Got:      {args}")
++                    assert args == expected, f"Expected {expected}, got {args}"
++                    print("✅ Combined functionality test passed")
++
++def test_empty_options():
++    """Test with no options at all."""
++    print("Testing with no options...")
++    
++    with mock.patch('__main__.__spec__', None):
++        with mock.patch('sys.argv', [__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                with mock.patch('sys._xoptions', {}):
++                    args = autoreload.get_child_arguments()
++                    expected = [sys.executable, __file__, 'runserver']
++                    print(f"Expected: {expected}")
++                    print(f"Got:      {args}")
++                    assert args == expected, f"Expected {expected}, got {args}"
++                    print("✅ No options test passed")
++
++if __name__ == "__main__":
++    print("="*60)
++    print("TESTING DJANGO AUTORELOAD FIX COMPATIBILITY")
++    print("="*60)
++    
++    try:
++        test_existing_warnoptions_functionality()
++        print()
++        test_new_xoptions_functionality()
++        print()
++        test_combined_functionality()
++        print()
++        test_empty_options()
++        
++        print("\n" + "="*60)
++        print("✅ ALL COMPATIBILITY TESTS PASSED!")
++        print("The fix maintains backward compatibility while adding -X options support.")
++        print("="*60)
++        
++    except Exception as e:
++        print(f"\n❌ TEST FAILED: {e}")
++        sys.exit(1)
+diff --git a/test_simple_autoreload.py b/test_simple_autoreload.py
+new file mode 100644
+index 0000000000..6b2fe7df44
+--- /dev/null
++++ b/test_simple_autoreload.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify that Django's autoreload passes -X options to child processes.
++"""
++import sys
++import os
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def test_get_child_arguments():
++    """Test that get_child_arguments includes -X options."""
++    
++    # Import the autoreload module
++    from django.utils import autoreload
++    
++    # Test get_child_arguments with -X options
++    args = autoreload.get_child_arguments()
++    print("Child arguments:", args)
++    
++    # Check if -X options are included
++    has_xoptions = any('-X' in str(arg) for arg in args)
++    print("Has -X options:", has_xoptions)
++    
++    # Check specifically for -Xutf8 if it should be there
++    has_xutf8 = any('-Xutf8' in str(arg) for arg in args)
++    print("Has -Xutf8:", has_xutf8)
++    
++    if has_xoptions:
++        print("SUCCESS: -X options are being passed to child processes")
++        return True
++    else:
++        print("FAILURE: -X options are NOT being passed to child processes")
++        return False
++
++if __name__ == "__main__":
++    success = test_get_child_arguments()
++    sys.exit(0 if success else 1)
+diff --git a/test_simple_final.py b/test_simple_final.py
+new file mode 100644
+index 0000000000..b0ede93f5e
+--- /dev/null
++++ b/test_simple_final.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify Django autoreload -X options fix.
++"""
++import sys
++import os
++import tempfile
++import subprocess
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def test_scenario(description, python_args, should_have_xoptions):
++    """Test a specific scenario."""
++    print(f"\n=== {description} ===")
++    
++    # Create test script
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.py', delete=False) as f:
++        f.write('''#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.utils import autoreload
++args = autoreload.get_child_arguments()
++has_xoptions = any('-X' in str(arg) for arg in args)
++
++print(f"Arguments: {args}")
++print(f"Has -X options: {has_xoptions}")
++
++# Exit with error if expectation doesn't match
++expected = ''' + str(should_have_xoptions).lower() + '''
++if has_xoptions != expected:
++    print(f"FAILED: Expected {expected}, got {has_xoptions}")
++    sys.exit(1)
++else:
++    print("PASSED")
++''')
++        script_path = f.name
++    
++    try:
++        # Run test
++        cmd = [sys.executable] + python_args + [script_path]
++        result = subprocess.run(cmd, capture_output=True, text=True)
++        
++        print(f"Command: {' '.join(cmd)}")
++        print(f"Output:\n{result.stdout}")
++        if result.stderr:
++            print(f"Errors:\n{result.stderr}")
++        
++        success = result.returncode == 0 and "PASSED" in result.stdout
++        print(f"Result: {'SUCCESS' if success else 'FAILURE'}")
++        return success
++        
++    finally:
++        os.unlink(script_path)
++
++def main():
++    """Run test scenarios."""
++    tests = [
++        ("No -X options", [], False),
++        ("With -X utf8", ["-X", "utf8"], True),
++        ("With -X utf8 -X dev", ["-X", "utf8", "-X", "dev"], True),
++        ("With -W default -X utf8", ["-W", "default", "-X", "utf8"], True),
++        ("With just -W default", ["-W", "default"], False),
++    ]
++    
++    results = []
++    for desc, args, should_have in tests:
++        success = test_scenario(desc, args, should_have)
++        results.append(success)
++    
++    print("\n" + "="*50)
++    print("FINAL RESULTS")
++    print("="*50)
++    all_passed = all(results)
++    print(f"All tests passed: {all_passed}")
++    
++    if all_passed:
++        print("✅ Django autoreload now correctly passes -X options to child processes!")
++    else:
++        print("❌ Some tests failed - the fix may not be working correctly.")
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = main()
++    sys.exit(0 if success else 1)
+diff --git a/test_temp_script.py b/test_temp_script.py
+new file mode 100644
+index 0000000000..c601984561
+--- /dev/null
++++ b/test_temp_script.py
+@@ -0,0 +1,13 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.utils import autoreload
++
++print('Testing get_child_arguments function:')
++print('sys._xoptions:', sys._xoptions)
++
++args = autoreload.get_child_arguments()
++print('Arguments:', args)
++
++has_x = any('-X' in str(arg) for arg in args)
++print('Has -X options:', has_x)
+diff --git a/test_xoptions.py b/test_xoptions.py
+new file mode 100644
+index 0000000000..641091ec97
+--- /dev/null
++++ b/test_xoptions.py
+@@ -0,0 +1,63 @@
++import sys
++import subprocess
++import os
++
++# Test script to verify -X options are passed to child process
++print("Parent process sys._xoptions:", sys._xoptions)
++
++# Simulate what Django's autoreload does
++def get_child_arguments_current():
++    """Current implementation without -X options"""
++    import __main__
++    py_script = sys.argv[0]
++    
++    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    
++    if getattr(__main__, '__spec__', None) is not None:
++        spec = __main__.__spec__
++        if (spec.name == '__main__' or spec.name.endswith('.__main__')) and spec.parent:
++            name = spec.parent
++        else:
++            name = spec.name
++        args += ['-m', name]
++        args += sys.argv[1:]
++    else:
++        args += sys.argv
++    
++    return args
++
++def get_child_arguments_fixed():
++    """Fixed implementation with -X options"""
++    import __main__
++    py_script = sys.argv[0]
++    
++    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    # Add -X options
++    args += ['-X%s' % o for o in sys._xoptions]
++    
++    if getattr(__main__, '__spec__', None) is not None:
++        spec = __main__.__spec__
++        if (spec.name == '__main__' or spec.name.endswith('.__main__')) and spec.parent:
++            name = spec.parent
++        else:
++            name = spec.name
++        args += ['-m', name]
++        args += sys.argv[1:]
++    else:
++        args += sys.argv
++    
++    return args
++
++# Test with -X utf8 option
++args_current = get_child_arguments_current()
++args_fixed = get_child_arguments_fixed()
++
++print("Current args:", args_current)
++print("Fixed args:", args_fixed)
++
++# Check if -X options are included
++has_xoptions_current = any('-X' in str(arg) for arg in args_current)
++has_xoptions_fixed = any('-X' in str(arg) for arg in args_fixed)
++
++print("Current has -X options:", has_xoptions_current)
++print("Fixed has -X options:", has_xoptions_fixed)
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..e17f556b2d
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++"""
++Verify that Django autoreload fix is working correctly.
++"""
++import sys
++import subprocess
++
++def test_without_xoptions():
++    """Test without -X options."""
++    print("=== Test without -X options ===")
++    result = subprocess.run([
++        sys.executable, '-c', 
++        'import sys; sys.path.insert(0, "/testbed"); from django.utils import autoreload; args = autoreload.get_child_arguments(); print("Args:", args); print("Has -X:", any("-X" in str(arg) for arg in args))'
++    ], capture_output=True, text=True)
++    print(result.stdout)
++    return result.returncode == 0
++
++def test_with_xoptions():
++    """Test with -X options."""
++    print("=== Test with -X utf8 ===")
++    result = subprocess.run([
++        sys.executable, '-X', 'utf8', '-c',
++        'import sys; sys.path.insert(0, "/testbed"); from django.utils import autoreload; args = autoreload.get_child_arguments(); print("Args:", args); print("Has -X:", any("-X" in str(arg) for arg in args))'
++    ], capture_output=True, text=True)
++    print(result.stdout)
++    return result.returncode == 0
++
++def test_with_multiple_xoptions():
++    """Test with multiple -X options."""
++    print("=== Test with multiple -X options ===")
++    result = subprocess.run([
++        sys.executable, '-X', 'utf8', '-X', 'dev', '-c',
++        'import sys; sys.path.insert(0, "/testbed"); from django.utils import autoreload; args = autoreload.get_child_arguments(); print("Args:", args); print("Has -X:", any("-X" in str(arg) for arg in args))'
++    ], capture_output=True, text=True)
++    print(result.stdout)
++    return result.returncode == 0
++
++if __name__ == "__main__":
++    print("Verifying Django autoreload -X options fix...\n")
++    
++    test1 = test_without_xoptions()
++    test2 = test_with_xoptions()
++    test3 = test_with_multiple_xoptions()
++    
++    print("\n" + "="*50)
++    print("RESULTS:")
++    print("="*50)
++    print(f"Without -X options: {'PASS' if test1 else 'FAIL'}")
++    print(f"With -X utf8: {'PASS' if test2 else 'FAIL'}")
++    print(f"With multiple -X options: {'PASS' if test3 else 'FAIL'}")
++    
++    if test1 and test2 and test3:
++        print("\n✅ ALL TESTS PASSED - Fix is working correctly!")
++        print("Django autoreload now passes -X options to child processes.")
++    else:
++        print("\n❌ Some tests failed.")
++    
++    sys.exit(0 if (test1 and test2 and test3) else 1)

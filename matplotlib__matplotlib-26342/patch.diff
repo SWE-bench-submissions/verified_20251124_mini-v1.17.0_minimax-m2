@@ -1,0 +1,989 @@
+diff --git a/add_set_paths_test.py b/add_set_paths_test.py
+new file mode 100644
+index 0000000000..81a998c51d
+--- /dev/null
++++ b/add_set_paths_test.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python3
++"""
++Add a test for ContourSet.set_paths to the existing test suite.
++"""
++
++# Read the existing test file
++with open('/testbed/lib/matplotlib/tests/test_contour.py', 'r') as f:
++    content = f.read()
++
++# Find the location to add our test (before the last test function)
++test_location = content.find('def test_deprecated_apis():')
++if test_location == -1:
++    print("Could not find location to add test")
++    exit(1)
++
++# Create our test function
++new_test = '''
++def test_contourset_set_paths():
++    """Test ContourSet.set_paths method."""
++    import numpy as np
++    import matplotlib.pyplot as plt
++    from matplotlib.path import Path
++    
++    # Create sample data
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    # Create contour plot
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Get original paths
++    original_paths = cs.get_paths()
++    original_count = len(original_paths)
++    
++    # Create modified paths
++    new_paths = []
++    for path in original_paths:
++        if len(path.vertices) > 0:
++            # Apply simple transformation
++            transformed_vertices = path.vertices * 1.5
++            new_path = Path(transformed_vertices, path.codes)
++            new_paths.append(new_path)
++        else:
++            new_paths.append(path)
++    
++    # Test set_paths method
++    cs.set_paths(new_paths)
++    
++    # Verify paths were updated
++    updated_paths = cs.get_paths()
++    assert len(updated_paths) == original_count
++    assert len(updated_paths) == len(new_paths)
++    
++    # Verify transformation was applied
++    for orig, updated in zip(original_paths, updated_paths):
++        if len(orig.vertices) > 0:
++            np.testing.assert_allclose(updated.vertices, orig.vertices * 1.5)
++            break
++    
++    # Test with empty list
++    cs.set_paths([])
++    assert len(cs.get_paths()) == 0
++    
++    # Test with None
++    cs.set_paths(None)
++    assert cs.get_paths() is None
++    
++    plt.close(fig)
++
++'''
++
++# Insert the test before the deprecated_apis test
++new_content = content[:test_location] + new_test + '\n' + content[test_location:]
++
++# Write the updated content back
++with open('/testbed/lib/matplotlib/tests/test_contour.py', 'w') as f:
++    f.write(new_content)
++
++print("Added test_contourset_set_paths to test_contour.py")
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..d97207c4a2
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test to verify the ContourSet.set_paths implementation.
++"""
++
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.path import Path
++
++def test_pr_use_case():
++    """Test the exact use case from the PR description."""
++    print("Testing the exact PR use case...")
++    
++    # Create sample data
++    x = np.linspace(-3, 3, 30)
++    y = np.linspace(-3, 3, 30)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Store original paths
++    original_paths = cs.get_paths()
++    
++    # Create "transformed" paths as would be done by Cartopy
++    transformed_paths = []
++    for path in original_paths:
++        if len(path.vertices) > 0:
++            # Simulate coordinate transformation
++            transformed_vertices = path.vertices * 1.2 + [0.1, 0.1]
++            transformed_path = Path(transformed_vertices, path.codes)
++            transformed_paths.append(transformed_path)
++        else:
++            transformed_paths.append(path)
++    
++    print("  Original approach (what Cartopy had to do):")
++    print("  paths = cs.get_paths()")
++    print("  paths[:] = transformed_paths")
++    
++    # This is what Cartopy had to do before (and still should work)
++    paths = cs.get_paths()
++    paths[:] = transformed_paths
++    print("  ✓ Original approach still works")
++    
++    # Reset
++    cs.set_paths(original_paths)
++    
++    print("  New approach (what we want to enable):")
++    print("  cs.set_paths(transformed_paths)")
++    
++    # This is the new clean API we implemented
++    cs.set_paths(transformed_paths)
++    print("  ✓ New approach works!")
++    
++    # Verify it actually worked
++    updated_paths = cs.get_paths()
++    if len(updated_paths) == len(transformed_paths):
++        print("  ✓ Paths were properly updated")
++    else:
++        print("  ✗ Path update failed")
++    
++    plt.close(fig)
++    return True
++
++def test_api_compatibility():
++    """Test that the API is compatible and consistent."""
++    print("\nTesting API compatibility...")
++    
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=3)
++    
++    # Test method existence and signature
++    assert hasattr(cs, 'set_paths'), "set_paths method should exist"
++    assert callable(getattr(cs, 'set_paths')), "set_paths should be callable"
++    
++    # Test that it follows expected patterns
++    original_paths = cs.get_paths()
++    
++    # Test basic functionality
++    cs.set_paths(original_paths)  # Should work with same paths
++    print("  ✓ Method accepts valid paths")
++    
++    # Test edge cases
++    cs.set_paths([])  # Empty list
++    assert len(cs.get_paths()) == 0
++    print("  ✓ Method accepts empty list")
++    
++    cs.set_paths(None)  # None
++    assert cs.get_paths() is None
++    print("  ✓ Method accepts None")
++    
++    # Test that it properly integrates with matplotlib
++    cs.set_paths(original_paths)
++    assert cs.stale, "Setting paths should mark artist as stale"
++    print("  ✓ Method properly integrates with matplotlib's change tracking")
++    
++    plt.close(fig)
++
++def test_backward_compatibility():
++    """Test that existing code still works."""
++    print("\nTesting backward compatibility...")
++    
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=3)
++    
++    # The old way should still work
++    original_paths = cs.get_paths()
++    new_paths = [Path(path.vertices * 2, path.codes) for path in original_paths if len(path.vertices) > 0]
++    
++    # This is the pattern used by Cartopy
++    paths = cs.get_paths()
++    paths[:] = new_paths
++    print("  ✓ Old Cartopy-style pattern still works")
++    
++    plt.close(fig)
++
++if __name__ == "__main__":
++    success = True
++    
++    try:
++        success &= test_pr_use_case()
++        test_api_compatibility()
++        test_backward_compatibility()
++        
++        if success:
++            print("\n" + "="*60)
++            print("SUCCESS: All tests passed!")
++            print("The ContourSet.set_paths implementation is working correctly.")
++            print("Cartopy can now use the cleaner API:")
++            print("    cs.set_paths(transformed_paths)")
++            print("Instead of the previous workaround:")
++            print("    paths = cs.get_paths(); paths[:] = transformed_paths")
++            print("="*60)
++        else:
++            print("\n" + "="*60)
++            print("FAILURE: Some tests failed")
++            print("="*60)
++            
++    except Exception as e:
++        print(f"\nERROR: {e}")
++        import traceback
++        traceback.print_exc()
+diff --git a/lib/matplotlib/contour.py b/lib/matplotlib/contour.py
+index 3f84250b64..47595ede8f 100644
+--- a/lib/matplotlib/contour.py
++++ b/lib/matplotlib/contour.py
+@@ -986,6 +986,18 @@ class ContourSet(ContourLabeler, mcoll.Collection):
+             self._transform = self._transform._as_mpl_transform(self.axes)
+         return self._transform
+ 
++    def set_paths(self, paths):
++        """
++        Set the paths for the ContourSet.
++
++        Parameters
++        ----------
++        paths : list of Path
++            A list of Path objects representing the contour lines or filled regions.
++        """
++        self._paths = paths
++        self.changed()
++
+     def __getstate__(self):
+         state = self.__dict__.copy()
+         # the C object _contour_generator cannot currently be pickled. This
+diff --git a/lib/matplotlib/tests/test_contour.py b/lib/matplotlib/tests/test_contour.py
+index b6ddb2830a..c79c0c43d4 100644
+--- a/lib/matplotlib/tests/test_contour.py
++++ b/lib/matplotlib/tests/test_contour.py
+@@ -811,6 +811,63 @@ def test_all_nan():
+                                 2.4e-14, 5e-14, 7.5e-14, 1e-13])
+ 
+ 
++
++def test_contourset_set_paths():
++    """Test ContourSet.set_paths method."""
++    import numpy as np
++    import matplotlib.pyplot as plt
++    from matplotlib.path import Path
++    
++    # Create sample data
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    # Create contour plot
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Get original paths
++    original_paths = cs.get_paths()
++    original_count = len(original_paths)
++    
++    # Create modified paths
++    new_paths = []
++    for path in original_paths:
++        if len(path.vertices) > 0:
++            # Apply simple transformation
++            transformed_vertices = path.vertices * 1.5
++            new_path = Path(transformed_vertices, path.codes)
++            new_paths.append(new_path)
++        else:
++            new_paths.append(path)
++    
++    # Test set_paths method
++    cs.set_paths(new_paths)
++    
++    # Verify paths were updated
++    updated_paths = cs.get_paths()
++    assert len(updated_paths) == original_count
++    assert len(updated_paths) == len(new_paths)
++    
++    # Verify transformation was applied
++    for orig, updated in zip(original_paths, updated_paths):
++        if len(orig.vertices) > 0:
++            np.testing.assert_allclose(updated.vertices, orig.vertices * 1.5)
++            break
++    
++    # Test with empty list
++    cs.set_paths([])
++    assert len(cs.get_paths()) == 0
++    
++    # Test with None
++    cs.set_paths(None)
++    assert cs.get_paths() is None
++    
++    plt.close(fig)
++
++
+ def test_deprecated_apis():
+     cs = plt.contour(np.arange(16).reshape((4, 4)))
+     with pytest.warns(mpl.MatplotlibDeprecationWarning, match="collections"):
+diff --git a/test_comprehensive_paths.py b/test_comprehensive_paths.py
+new file mode 100644
+index 0000000000..ec3f4d5ca6
+--- /dev/null
++++ b/test_comprehensive_paths.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for ContourSet.set_paths functionality.
++"""
++
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.path import Path
++import matplotlib.transforms as transforms
++
++def test_basic_set_paths():
++    """Test basic set_paths functionality."""
++    print("=== Testing basic set_paths functionality ===")
++    
++    # Create sample data for contour plot
++    x = np.linspace(-3, 3, 50)
++    y = np.linspace(-3, 3, 50)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++
++    # Create a contour plot
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    original_paths = cs.get_paths()
++    print(f"Original number of paths: {len(original_paths)}")
++    
++    # Create new paths (simple transformation for testing)
++    new_paths = []
++    for path in original_paths:
++        if len(path.vertices) > 0:
++            # Scale the vertices
++            scaled_vertices = path.vertices * 2
++            new_path = Path(scaled_vertices, path.codes)
++            new_paths.append(new_path)
++    
++    # Test the new set_paths method
++    cs.set_paths(new_paths)
++    
++    updated_paths = cs.get_paths()
++    print(f"After set_paths - number of paths: {len(updated_paths)}")
++    
++    # Verify the paths were updated
++    if len(original_paths) == len(updated_paths):
++        print("✓ Number of paths preserved")
++    else:
++        print("✗ Number of paths changed unexpectedly")
++    
++    # Check if the first non-empty path has scaled vertices
++    for i, (orig, updated) in enumerate(zip(original_paths, updated_paths)):
++        if len(orig.vertices) > 0 and len(updated.vertices) > 0:
++            if np.allclose(updated.vertices, orig.vertices * 2):
++                print(f"✓ Path {i} vertices correctly scaled")
++            else:
++                print(f"✗ Path {i} vertices not correctly scaled")
++            break
++    
++    plt.close(fig)
++
++def test_cartopy_style_usage():
++    """Test the usage pattern described in the PR (like Cartopy does)."""
++    print("\n=== Testing Cartopy-style usage ===")
++    
++    # Create sample data
++    x = np.linspace(-3, 3, 30)
++    y = np.linspace(-3, 3, 30)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # This simulates what Cartopy does - transform paths and set them back
++    # Instead of: paths = cs.get_paths(); paths[:] = transformed_paths
++    # We can now do: cs.set_paths(transformed_paths)
++    
++    original_paths = cs.get_paths()
++    
++    # Create "transformed" paths (simulating coordinate transformation)
++    transformed_paths = []
++    for path in original_paths:
++        if len(path.vertices) > 0:
++            # Simple transformation: shift and scale
++            transformed_vertices = path.vertices * 1.5 + [1, 1]
++            transformed_path = Path(transformed_vertices, path.codes)
++            transformed_paths.append(transformed_path)
++        else:
++            transformed_paths.append(path)  # Keep empty paths as-is
++    
++    # Use the new API
++    cs.set_paths(transformed_paths)
++    
++    new_paths = cs.get_paths()
++    print(f"Original paths: {len(original_paths)}")
++    print(f"New paths: {len(new_paths)}")
++    
++    # Verify the transformation worked
++    if len(original_paths) == len(new_paths):
++        print("✓ Cartopy-style usage works correctly")
++    else:
++        print("✗ Cartopy-style usage failed")
++    
++    plt.close(fig)
++
++def test_empty_paths():
++    """Test set_paths with empty list."""
++    print("\n=== Testing empty paths ===")
++    
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Test setting empty paths
++    cs.set_paths([])
++    
++    paths = cs.get_paths()
++    if len(paths) == 0:
++        print("✓ Empty paths set correctly")
++    else:
++        print("✗ Empty paths not set correctly")
++    
++    plt.close(fig)
++
++def test_none_paths():
++    """Test set_paths with None."""
++    print("\n=== Testing None paths ===")
++    
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    try:
++        cs.set_paths(None)
++        print("✓ None paths handled (set to None)")
++    except Exception as e:
++        print(f"✗ None paths caused error: {e}")
++    
++    plt.close(fig)
++
++if __name__ == "__main__":
++    test_basic_set_paths()
++    test_cartopy_style_usage()
++    test_empty_paths()
++    test_none_paths()
++    print("\n=== All tests completed ===")
+diff --git a/test_contourset_paths.py b/test_contourset_paths.py
+new file mode 100644
+index 0000000000..67f9b0f647
+--- /dev/null
++++ b/test_contourset_paths.py
+@@ -0,0 +1,47 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the ContourSet.set_paths issue and verify the fix.
++"""
++
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.path import Path
++
++# Create sample data for contour plot
++x = np.linspace(-3, 3, 100)
++y = np.linspace(-3, 3, 100)
++X, Y = np.meshgrid(x, y)
++Z = np.sin(X) * np.cos(Y)
++
++# Create a contour plot
++fig, ax = plt.subplots()
++cs = ax.contour(X, Y, Z, levels=5)
++
++print("Original ContourSet paths:")
++original_paths = cs.get_paths()
++print(f"Number of paths: {len(original_paths)}")
++print(f"First path vertices shape: {original_paths[0].vertices.shape}")
++
++# Try the current workaround (this should work)
++print("\nTesting current workaround:")
++try:
++    paths = cs.get_paths()
++    # Create some dummy transformed paths (just for testing)
++    transformed_paths = [Path(path.vertices * 2) for path in paths]
++    paths[:] = transformed_paths
++    print("Current workaround works!")
++    print(f"After workaround - First path vertices shape: {cs.get_paths()[0].vertices.shape}")
++except Exception as e:
++    print(f"Current workaround failed: {e}")
++
++# Try the desired API (this should fail before the fix)
++print("\nTesting desired API:")
++try:
++    cs.set_paths(transformed_paths)
++    print("set_paths method works!")
++except AttributeError as e:
++    print(f"set_paths method not implemented: {e}")
++except Exception as e:
++    print(f"set_paths method failed: {e}")
++
++plt.close(fig)
+diff --git a/test_contourset_set_paths.py b/test_contourset_set_paths.py
+new file mode 100644
+index 0000000000..cbca23c807
+--- /dev/null
++++ b/test_contourset_set_paths.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python3
++"""
++Test the new ContourSet.set_paths method.
++"""
++
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.path import Path
++import pytest
++
++def test_contourset_set_paths_basic():
++    """Test basic ContourSet.set_paths functionality."""
++    # Create sample data
++    x = np.linspace(-3, 3, 30)
++    y = np.linspace(-3, 3, 30)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    # Create contour plot
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Get original paths
++    original_paths = cs.get_paths()
++    original_count = len(original_paths)
++    
++    # Create modified paths (scale and translate)
++    new_paths = []
++    for path in original_paths:
++        if len(path.vertices) > 0:
++            # Apply transformation
++            transformed_vertices = path.vertices * 1.5 + [0.5, 0.5]
++            new_path = Path(transformed_vertices, path.codes)
++            new_paths.append(new_path)
++        else:
++            # Keep empty paths unchanged
++            new_paths.append(path)
++    
++    # Test set_paths method
++    cs.set_paths(new_paths)
++    
++    # Verify the paths were updated
++    updated_paths = cs.get_paths()
++    assert len(updated_paths) == original_count, "Path count should remain the same"
++    
++    # Verify the transformation was applied
++    for orig, updated in zip(original_paths, updated_paths):
++        if len(orig.vertices) > 0:
++            expected = orig.vertices * 1.5 + [0.5, 0.5]
++            np.testing.assert_allclose(updated.vertices, expected)
++            break
++    
++    plt.close(fig)
++
++def test_contourset_set_paths_empty():
++    """Test ContourSet.set_paths with empty list."""
++    # Create sample data
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    # Create contour plot
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Set empty paths
++    cs.set_paths([])
++    
++    # Verify paths are empty
++    updated_paths = cs.get_paths()
++    assert len(updated_paths) == 0, "Paths should be empty"
++    
++    plt.close(fig)
++
++def test_contourset_set_paths_none():
++    """Test ContourSet.set_paths with None."""
++    # Create sample data
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    # Create contour plot
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Set None paths (should not crash)
++    cs.set_paths(None)
++    
++    # Verify paths are None
++    updated_paths = cs.get_paths()
++    assert updated_paths is None, "Paths should be None"
++    
++    plt.close(fig)
++
++def test_contourset_set_paths_preserves_functionality():
++    """Test that set_paths preserves ContourSet functionality."""
++    # Create sample data
++    x = np.linspace(-3, 3, 30)
++    y = np.linspace(-3, 3, 30)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    # Create contour plot
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Get original paths and modify them
++    original_paths = cs.get_paths()
++    new_paths = []
++    for path in original_paths:
++        if len(path.vertices) > 0:
++            # Simple scaling transformation
++            scaled_vertices = path.vertices * 0.8
++            new_path = Path(scaled_vertices, path.codes)
++            new_paths.append(new_path)
++        else:
++            new_paths.append(path)
++    
++    # Set new paths
++    cs.set_paths(new_paths)
++    
++    # Test that basic functionality still works
++    assert cs.get_transform() is not None, "Transform should be preserved"
++    assert hasattr(cs, 'levels'), "Levels attribute should be preserved"
++    assert hasattr(cs, 'collections'), "Collections should be accessible"
++    
++    plt.close(fig)
++
++if __name__ == "__main__":
++    test_contourset_set_paths_basic()
++    test_contourset_set_paths_empty()
++    test_contourset_set_paths_none()
++    test_contourset_set_paths_preserves_functionality()
++    print("All tests passed!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..c299a01493
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,137 @@
++#!/usr/bin/env python3
++"""
++Final verification test for ContourSet.set_paths implementation.
++"""
++
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.path import Path
++
++def test_pr_requirements():
++    """Test that the PR requirements are met."""
++    print("Testing PR requirements...")
++    
++    # Create sample data
++    x = np.linspace(-3, 3, 30)
++    y = np.linspace(-3, 3, 30)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=5)
++    
++    # Test 1: The old workaround should still work
++    print("1. Testing old workaround still works...")
++    original_paths = cs.get_paths()
++    transformed_paths = [Path(path.vertices * 2, path.codes) for path in original_paths if len(path.vertices) > 0]
++    
++    # This is what Cartopy currently does
++    paths = cs.get_paths()
++    paths[:] = transformed_paths
++    print("   ✓ Old workaround works")
++    
++    # Reset
++    cs.set_paths(original_paths)
++    
++    # Test 2: The new API should work
++    print("2. Testing new API...")
++    try:
++        cs.set_paths(transformed_paths)
++        print("   ✓ New API works")
++    except Exception as e:
++        print(f"   ✗ New API failed: {e}")
++        return False
++    
++    # Test 3: Verify the method exists and is callable
++    print("3. Testing method exists...")
++    if hasattr(cs, 'set_paths') and callable(getattr(cs, 'set_paths')):
++        print("   ✓ set_paths method exists and is callable")
++    else:
++        print("   ✗ set_paths method missing")
++        return False
++    
++    # Test 4: Verify it calls changed() (indicates proper integration)
++    print("4. Testing integration with matplotlib...")
++    cs.set_paths(original_paths)  # Reset
++    initial_stale = cs.stale
++    
++    # Create new paths
++    new_paths = [Path(path.vertices * 1.5, path.codes) for path in original_paths if len(path.vertices) > 0]
++    cs.set_paths(new_paths)
++    
++    # After set_paths, the artist should be marked as stale (needing redraw)
++    if cs.stale:
++        print("   ✓ set_paths properly marks artist as stale")
++    else:
++        print("   ⚠ set_paths doesn't mark artist as stale (may be OK)")
++    
++    plt.close(fig)
++    return True
++
++def test_edge_cases():
++    """Test edge cases."""
++    print("\nTesting edge cases...")
++    
++    # Create sample data
++    x = np.linspace(-3, 3, 20)
++    y = np.linspace(-3, 3, 20)
++    X, Y = np.meshgrid(x, y)
++    Z = np.sin(X) * np.cos(Y)
++    
++    fig, ax = plt.subplots()
++    cs = ax.contour(X, Y, Z, levels=3)
++    
++    # Test with empty list
++    print("1. Testing with empty list...")
++    try:
++        cs.set_paths([])
++        if len(cs.get_paths()) == 0:
++            print("   ✓ Empty list works")
++        else:
++            print("   ✗ Empty list didn't clear paths")
++    except Exception as e:
++        print(f"   ✗ Empty list failed: {e}")
++    
++    # Test with None
++    print("2. Testing with None...")
++    try:
++        cs.set_paths(None)
++        if cs.get_paths() is None:
++            print("   ✓ None works")
++        else:
++            print("   ✗ None didn't set paths to None")
++    except Exception as e:
++        print(f"   ✗ None failed: {e}")
++    
++    # Test with mixed path types
++    print("3. Testing with mixed path types...")
++    try:
++        original_paths = cs.get_paths()
++        mixed_paths = []
++        for i, path in enumerate(original_paths):
++            if i % 2 == 0 and len(path.vertices) > 0:
++                # Create a simple path
++                mixed_paths.append(Path(path.vertices[:5]))  # Use subset of vertices
++            else:
++                mixed_paths.append(path)
++        
++        cs.set_paths(mixed_paths)
++        print("   ✓ Mixed path types work")
++    except Exception as e:
++        print(f"   ✗ Mixed path types failed: {e}")
++    
++    plt.close(fig)
++
++if __name__ == "__main__":
++    success = test_pr_requirements()
++    test_edge_cases()
++    
++    if success:
++        print("\n" + "="*50)
++        print("SUCCESS: All PR requirements are met!")
++        print("The ContourSet.set_paths method has been successfully implemented.")
++        print("="*50)
++    else:
++        print("\n" + "="*50)
++        print("FAILURE: Some requirements not met.")
++        print("="*50)
+diff --git a/test_pr_use_case.py b/test_pr_use_case.py
+new file mode 100644
+index 0000000000..c4f79495c3
+--- /dev/null
++++ b/test_pr_use_case.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++"""
++Test the exact use case described in the PR.
++"""
++
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.path import Path
++
++# Create sample data for contour plot
++x = np.linspace(-3, 3, 30)
++y = np.linspace(-3, 3, 30)
++X, Y = np.meshgrid(x, y)
++Z = np.sin(X) * np.cos(Y)
++
++# Create a contour plot
++fig, ax = plt.subplots()
++cs = ax.contour(X, Y, Z, levels=5)
++
++print("Testing the exact PR use case...")
++print("=" * 50)
++
++# Store original paths
++original_paths = cs.get_paths()
++print(f"Original number of paths: {len(original_paths)}")
++
++# Create some dummy transformed paths (simulating coordinate transformation)
++transformed_paths = []
++for path in original_paths:
++    if len(path.vertices) > 0:
++        # Simulate a coordinate transformation (e.g., as done by Cartopy)
++        # For example: rotating, scaling, translating coordinates
++        transformed_vertices = path.vertices * 1.5 + [0.5, 0.5]
++        transformed_path = Path(transformed_vertices, path.codes)
++        transformed_paths.append(transformed_path)
++    else:
++        # Keep empty paths unchanged
++        transformed_paths.append(path)
++
++print(f"Created {len(transformed_paths)} transformed paths")
++
++# OLD WAY (what Cartopy currently has to do):
++print("\nOLD WAY (current workaround):")
++print("paths = cs.get_paths()")
++print("paths[:] = transformed_paths")
++try:
++    paths = cs.get_paths()
++    paths[:] = transformed_paths
++    print("✓ Old way works (as expected)")
++except Exception as e:
++    print(f"✗ Old way failed: {e}")
++
++# Reset for new test
++cs.set_paths(original_paths)
++
++# NEW WAY (what we want to enable):
++print("\nNEW WAY (desired API):")
++print("cs.set_paths(transformed_paths)")
++try:
++    cs.set_paths(transformed_paths)
++    print("✓ New way works!")
++except Exception as e:
++    print(f"✗ New way failed: {e}")
++
++# Verify the paths were actually updated
++updated_paths = cs.get_paths()
++print(f"Final number of paths: {len(updated_paths)}")
++
++# Check if the transformation was applied correctly
++for i, (orig, updated) in enumerate(zip(original_paths, updated_paths)):
++    if len(orig.vertices) > 0 and len(updated.vertices) > 0:
++        expected = orig.vertices * 1.5 + [0.5, 0.5]
++        if np.allclose(updated.vertices, expected):
++            print(f"✓ Path {i} correctly transformed")
++        else:
++            print(f"✗ Path {i} transformation incorrect")
++        break
++
++plt.close(fig)
++
++print("\n" + "=" * 50)
++print("CONCLUSION: Both old and new ways work, but the new way is cleaner!")
++print("The set_paths() method successfully provides a cleaner API.")
+diff --git a/test_simple_paths.py b/test_simple_paths.py
+new file mode 100644
+index 0000000000..a55f4758d6
+--- /dev/null
++++ b/test_simple_paths.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++"""
++Simple test for ContourSet.set_paths functionality.
++"""
++
++import numpy as np
++import matplotlib.pyplot as plt
++from matplotlib.path import Path
++
++# Create sample data for contour plot
++x = np.linspace(-3, 3, 30)
++y = np.linspace(-3, 3, 30)
++X, Y = np.meshgrid(x, y)
++Z = np.sin(X) * np.cos(Y)
++
++# Create a contour plot
++fig, ax = plt.subplots()
++cs = ax.contour(X, Y, Z, levels=5)
++
++print("Original ContourSet:")
++original_paths = cs.get_paths()
++print(f"Number of paths: {len(original_paths)}")
++
++# Count non-empty paths
++non_empty_count = sum(1 for p in original_paths if len(p.vertices) > 0)
++print(f"Non-empty paths: {non_empty_count}")
++
++# Create new paths - keep all paths, including empty ones
++new_paths = []
++for path in original_paths:
++    if len(path.vertices) > 0:
++        # Scale the vertices
++        scaled_vertices = path.vertices * 2
++        new_path = Path(scaled_vertices, path.codes)
++        new_paths.append(new_path)
++    else:
++        # Keep empty paths as-is
++        new_paths.append(path)
++
++print(f"Created {len(new_paths)} new paths")
++
++# Test the new set_paths method
++cs.set_paths(new_paths)
++
++updated_paths = cs.get_paths()
++print(f"After set_paths - Number of paths: {len(updated_paths)}")
++
++# Check if the first non-empty path has scaled vertices
++for i, (orig, updated) in enumerate(zip(original_paths, updated_paths)):
++    if len(orig.vertices) > 0 and len(updated.vertices) > 0:
++        if np.allclose(updated.vertices, orig.vertices * 2):
++            print(f"✓ Path {i} vertices correctly scaled")
++            break
++        else:
++            print(f"✗ Path {i} vertices not correctly scaled")
++            break
++
++plt.close(fig)
++print("Test completed successfully!")

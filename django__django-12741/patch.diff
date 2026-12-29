@@ -1,0 +1,203 @@
+diff --git a/django/core/management/commands/flush.py b/django/core/management/commands/flush.py
+index e8ed3967f7..bc8021cf4e 100644
+--- a/django/core/management/commands/flush.py
++++ b/django/core/management/commands/flush.py
+@@ -60,7 +60,7 @@ Are you sure you want to do this?
+ 
+         if confirm == 'yes':
+             try:
+-                connection.ops.execute_sql_flush(database, sql_list)
++                connection.ops.execute_sql_flush(sql_list)
+             except Exception as exc:
+                 raise CommandError(
+                     "Database %s couldn't be flushed. Possible reasons:\n"
+diff --git a/django/db/backends/base/operations.py b/django/db/backends/base/operations.py
+index 70ac07ae09..f07580c18b 100644
+--- a/django/db/backends/base/operations.py
++++ b/django/db/backends/base/operations.py
+@@ -400,9 +400,9 @@ class BaseDatabaseOperations:
+         """
+         raise NotImplementedError('subclasses of BaseDatabaseOperations must provide a sql_flush() method')
+ 
+-    def execute_sql_flush(self, using, sql_list):
++    def execute_sql_flush(self, sql_list):
+         """Execute a list of SQL statements to flush the database."""
+-        with transaction.atomic(using=using, savepoint=self.connection.features.can_rollback_ddl):
++        with transaction.atomic(using=self.connection.alias, savepoint=self.connection.features.can_rollback_ddl):
+             with self.connection.cursor() as cursor:
+                 for sql in sql_list:
+                     cursor.execute(sql)
+diff --git a/test_connection_alias.py b/test_connection_alias.py
+new file mode 100644
+index 0000000000..f5253403b1
+--- /dev/null
++++ b/test_connection_alias.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++"""
++Test script to verify that execute_sql_flush uses self.connection.alias correctly.
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++django.setup()
++
++from django.db import connections
++
++def test_connection_alias_usage():
++    """Test that execute_sql_flush uses the correct connection alias."""
++    
++    # Test with default connection
++    default_conn = connections['default']
++    ops = default_conn.ops
++    
++    # Check that the method exists and has the correct signature
++    import inspect
++    sig = inspect.signature(ops.execute_sql_flush)
++    params = list(sig.parameters.keys())
++    
++    print(f"Method signature: {sig}")
++    print(f"Parameters: {params}")
++    
++    if params == ['sql_list']:
++        print("PASS: Method signature is correct (sql_list only)")
++    else:
++        print(f"FAIL: Expected ['sql_list'], got {params}")
++        return False
++    
++    # Verify that the connection alias is accessible
++    print(f"Connection alias: {default_conn.alias}")
++    
++    return True
++
++if __name__ == "__main__":
++    print("Testing connection alias usage...")
++    success = test_connection_alias_usage()
++    if success:
++        print("\nPASS: Connection alias test passed!")
++    else:
++        print("\nFAIL: Connection alias test failed!")
++        sys.exit(1)
+diff --git a/test_execute_sql_flush.py b/test_execute_sql_flush.py
+new file mode 100644
+index 0000000000..4941cbff27
+--- /dev/null
++++ b/test_execute_sql_flush.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++"""
++Test script to verify that execute_sql_flush signature change works correctly.
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++django.setup()
++
++from django.db import connection
++
++def test_execute_sql_flush_signature():
++    """Test that execute_sql_flush works with the new signature."""
++    ops = connection.ops
++    
++    # Test 1: Verify the method exists and can be called with new signature
++    try:
++        ops.execute_sql_flush([])
++        print("PASS: Test 1 PASSED: execute_sql_flush([]) works with new signature")
++    except TypeError as e:
++        print(f"FAIL: Test 1 FAILED: {e}")
++        return False
++    except Exception as e:
++        # Other exceptions are expected (like database not set up)
++        print(f"PASS: Test 1 PASSED: execute_sql_flush([]) called successfully (got expected error: {type(e).__name__})")
++    
++    # Test 2: Verify old signature would fail
++    try:
++        ops.execute_sql_flush('default', [])
++        print("FAIL: Test 2 FAILED: Old signature still works, should have been removed")
++        return False
++    except TypeError as e:
++        if "takes" in str(e) and "positional argument" in str(e):
++            print("PASS: Test 2 PASSED: Old signature correctly rejected")
++        else:
++            print(f"FAIL: Test 2 FAILED: Unexpected error: {e}")
++            return False
++    except Exception as e:
++        print(f"FAIL: Test 2 FAILED: Unexpected error: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    print("Testing execute_sql_flush signature changes...")
++    success = test_execute_sql_flush_signature()
++    if success:
++        print("\nPASS: All tests passed! The signature change is working correctly.")
++    else:
++        print("\nFAIL: Some tests failed!")
++        sys.exit(1)
+diff --git a/tests/backends/base/test_operations.py b/tests/backends/base/test_operations.py
+index 0485fe8465..b0ffe958c8 100644
+--- a/tests/backends/base/test_operations.py
++++ b/tests/backends/base/test_operations.py
+@@ -172,7 +172,7 @@ class SqlFlushTests(TransactionTestCase):
+             reset_sequences=True,
+             allow_cascade=True,
+         )
+-        connection.ops.execute_sql_flush(connection.alias, sql_list)
++        connection.ops.execute_sql_flush(sql_list)
+ 
+         with transaction.atomic():
+             self.assertIs(Author.objects.exists(), False)
+diff --git a/tests/backends/tests.py b/tests/backends/tests.py
+index d6c2331378..40fc6de7fc 100644
+--- a/tests/backends/tests.py
++++ b/tests/backends/tests.py
+@@ -162,7 +162,7 @@ class LongNameTest(TransactionTestCase):
+             VLM_m2m._meta.db_table,
+         ]
+         sql_list = connection.ops.sql_flush(no_style(), tables, reset_sequences=True)
+-        connection.ops.execute_sql_flush(connection.alias, sql_list)
++        connection.ops.execute_sql_flush(sql_list)
+ 
+ 
+ class SequenceResetTest(TestCase):

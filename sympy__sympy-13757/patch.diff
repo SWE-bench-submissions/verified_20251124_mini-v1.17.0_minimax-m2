@@ -1,0 +1,512 @@
+diff --git a/debug_mul.py b/debug_mul.py
+new file mode 100644
+index 0000000000..8c9ce7ac47
+--- /dev/null
++++ b/debug_mul.py
+@@ -0,0 +1,28 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++# Debug the __rmul__ behavior step by step
++poly_f = Poly(x)
++print(f"poly_f = {poly_f}")
++
++# Check if x.is_Poly
++g = x
++print(f"g = {g}")
++print(f"g.is_Poly = {g.is_Poly}")
++
++# Try to create Poly(x, x)
++try:
++    g_poly = poly_f.__class__(g, *poly_f.gens)
++    print(f"g_poly = {g_poly}")
++    print(f"g_poly type = {type(g_poly)}")
++    print(f"g_poly.gens = {g_poly.gens}")
++    print(f"poly_f.gens = {poly_f.gens}")
++    
++    # Try the multiplication
++    result = g_poly.mul(poly_f)
++    print(f"g_poly.mul(poly_f) = {result}")
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/debug_rmul.py b/debug_rmul.py
+new file mode 100644
+index 0000000000..226c28a7cd
+--- /dev/null
++++ b/debug_rmul.py
+@@ -0,0 +1,38 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++# Monkey patch to trace execution
++original_rmul = Poly.__rmul__
++
++def debug_rmul(self, g):
++    print(f"__rmul__ called with self={self}, g={g}")
++    print(f"  g.is_Poly = {g.is_Poly}")
++    
++    if not g.is_Poly:
++        print(f"  Trying to convert g to Poly...")
++        try:
++            g_poly = self.__class__(g, *self.gens)
++            print(f"  Conversion successful: g_poly = {g_poly}")
++            print(f"  g_poly.gens = {g_poly.gens}, self.gens = {self.gens}")
++            result = g_poly.mul(self)
++            print(f"  Multiplication result: {result}")
++            return result
++        except Exception as e:
++            print(f"  Conversion failed: {e}")
++            return g*self.as_expr()
++
++    print(f"  g is already a Poly, calling g.mul(self)")
++    return g.mul(self)
++
++Poly.__rmul__ = debug_rmul
++
++# Test the problematic cases
++print("=== Testing x * Poly(x) ===")
++result = x * Poly(x)
++print(f"Final result: {result}")
++print()
++
++print("=== Testing S(-2) * Poly(x) ===") 
++result = S(-2) * Poly(x)
++print(f"Final result: {result}")
+diff --git a/debug_sympifyit.py b/debug_sympifyit.py
+new file mode 100644
+index 0000000000..43fbf9d580
+--- /dev/null
++++ b/debug_sympifyit.py
+@@ -0,0 +1,31 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++# Let's trace what happens step by step
++print("=== Testing x * Poly(x) ===")
++poly_x = Poly(x)
++print(f"poly_x = {poly_x}")
++
++# Check what x * poly_x actually calls
++print(f"type(x) = {type(x)}")
++print(f"type(poly_x) = {type(poly_x)}")
++
++# Check if x has __rmul__
++print(f"hasattr(x, '__rmul__') = {hasattr(x, '__rmul__')}")
++
++# Let's see what happens when we try to multiply
++result = x * poly_x
++print(f"x * poly_x = {result}")
++print(f"type(result) = {type(result)}")
++
++# Let's also check what happens with S(-2)
++print("\n=== Testing S(-2) * Poly(x) ===")
++s_neg2 = S(-2)
++print(f"s_neg2 = {s_neg2}")
++print(f"type(s_neg2) = {type(s_neg2)}")
++print(f"hasattr(s_neg2, '__rmul__') = {hasattr(s_neg2, '__rmul__')}")
++
++result2 = s_neg2 * poly_x
++print(f"s_neg2 * poly_x = {result2}")
++print(f"type(result2) = {type(result2)}")
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..7254a97253
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,97 @@
++"""
++Final comprehensive test for Poly multiplication fix
++"""
++from sympy import Poly, symbols, S, I, sin, cos, exp, log, sqrt
++
++def test_comprehensive():
++    x, y, z = symbols('x y z')
++    
++    # Test cases from PR description - these should all work now
++    test_cases = [
++        (Poly(x)*x, x*Poly(x), "Basic variable multiplication"),
++        (-2*Poly(x), Poly(x)*(-2), "Integer multiplication"),
++        (S(-2)*Poly(x), Poly(x)*S(-2), "S(-2) multiplication"),
++        (Poly(x)*S(-2), S(-2)*Poly(x), "S(-2) reversed multiplication"),
++    ]
++    
++    print("=== Testing PR Cases ===")
++    for left, right, description in test_cases:
++        result = left == right
++        print(f"{description}: {result}")
++        if not result:
++            print(f"  Left:  {left}")
++            print(f"  Right: {right}")
++            return False
++    
++    # Test more complex cases
++    print("\n=== Testing Complex Cases ===")
++    
++    # Multivariate polynomials
++    poly_xy = Poly(x*y, x, y)
++    test_cases_complex = [
++        (x * poly_xy, Poly(x**2*y, x, y), "Multivariate x"),
++        (y * poly_xy, Poly(x*y**2, x, y), "Multivariate y"),
++        (z * poly_xy, Poly(x*y*z, x, y), "Multivariate z"),
++    ]
++    
++    for left, right, description in test_cases_complex:
++        result = left == right
++        print(f"{description}: {result}")
++        if not result:
++            print(f"  Left:  {left}")
++            print(f"  Right: {right}")
++            return False
++    
++    # Test constants
++    print("\n=== Testing Constants ===")
++    constant_cases = [
++        (0 * Poly(x), Poly(0, x), "Zero multiplication"),
++        (1 * Poly(x), Poly(x, x), "One multiplication"),
++        (I * Poly(x), Poly(I*x, x, domain='EX'), "Imaginary unit multiplication"),
++    ]
++    
++    for left, right, description in constant_cases:
++        result = left == right
++        print(f"{description}: {result}")
++        if not result:
++            print(f"  Left:  {left}")
++            print(f"  Right: {right}")
++            return False
++    
++    # Test that non-Poly expressions still work normally
++    print("\n=== Testing Regular Expressions ===")
++    regular_cases = [
++        (x * y, y * x, "Variable commutativity"),
++        (2 * 3, 6, "Integer multiplication"),
++        (x * 2, 2 * x, "Variable-integer commutativity"),
++        (sin(x) * cos(x), cos(x) * sin(x), "Function commutativity"),
++    ]
++    
++    for left, right, description in regular_cases:
++        result = left == right
++        print(f"{description}: {result}")
++        if not result:
++            print(f"  Left:  {left}")
++            print(f"  Right: {right}")
++            return False
++    
++    # Test nested operations
++    print("\n=== Testing Nested Operations ===")
++    nested_cases = [
++        (2 * (x * Poly(x)), Poly(2*x**2, x), "Nested multiplication"),
++        ((x * Poly(x)) * 2, Poly(2*x**2, x), "Nested reversed multiplication"),
++    ]
++    
++    for left, right, description in nested_cases:
++        result = left == right
++        print(f"{description}: {result}")
++        if not result:
++            print(f"  Left:  {left}")
++            print(f"  Right: {right}")
++            return False
++    
++    print("\n=== All tests passed! ===")
++    return True
++
++if __name__ == "__main__":
++    test_comprehensive()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..a96d4a5a31
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++print("Testing Poly multiplication issues:")
++print()
++
++# This works correctly
++print("Poly(x)*x =", Poly(x)*x)
++print()
++
++# This doesn't evaluate (the issue)
++print("x*Poly(x) =", x*Poly(x))
++print()
++
++# This works correctly
++print("-2*Poly(x) =", -2*Poly(x))
++print()
++
++# This doesn't evaluate (the issue)
++print("S(-2)*Poly(x) =", S(-2)*Poly(x))
++print()
++
++# This works correctly
++print("Poly(x)*S(-2) =", Poly(x)*S(-2))
++print()
+diff --git a/sympy/core/expr.py b/sympy/core/expr.py
+index 72728c44ef..db29df7219 100644
+--- a/sympy/core/expr.py
++++ b/sympy/core/expr.py
+@@ -137,8 +137,9 @@ def __rsub__(self, other):
+     @_sympifyit('other', NotImplemented)
+     @call_highest_priority('__rmul__')
+     def __mul__(self, other):
++        if hasattr(other, "is_Poly") and other.is_Poly:
++            return other.__rmul__(self)
+         return Mul(self, other)
+-
+     @_sympifyit('other', NotImplemented)
+     @call_highest_priority('__mul__')
+     def __rmul__(self, other):
+diff --git a/test_conversion.py b/test_conversion.py
+new file mode 100644
+index 0000000000..a40f375a3e
+--- /dev/null
++++ b/test_conversion.py
+@@ -0,0 +1,22 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++try:
++    result = Poly(x, x)
++    print(f"Poly(x, x) = {result}")
++    print(f"Type: {type(result)}")
++except Exception as e:
++    print(f"Error converting x to Poly: {e}")
++
++try:
++    result = Poly(S(-2), x)
++    print(f"Poly(S(-2), x) = {result}")
++    print(f"Type: {type(result)}")
++except Exception as e:
++    print(f"Error converting S(-2) to Poly: {e}")
++
++# Check what S(-2) is
++print(f"S(-2) = {S(-2)}")
++print(f"Type of S(-2): {type(S(-2))}")
++print(f"S(-2).is_Poly: {hasattr(S(-2), 'is_Poly')}")
+diff --git a/test_direct_rmul.py b/test_direct_rmul.py
+new file mode 100644
+index 0000000000..a617ba42a6
+--- /dev/null
++++ b/test_direct_rmul.py
+@@ -0,0 +1,17 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++# Test direct __rmul__ call
++poly_x = Poly(x)
++print(f"poly_x = {poly_x}")
++
++# Direct call to __rmul__
++print("=== Direct call to poly_x.__rmul__(x) ===")
++result1 = poly_x.__rmul__(x)
++print(f"poly_x.__rmul__(x) = {result1}")
++print()
++
++print("=== Direct call to poly_x.__rmul__(S(-2)) ===")
++result2 = poly_x.__rmul__(S(-2))
++print(f"poly_x.__rmul__(S(-2)) = {result2}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..b8720f8248
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,31 @@
++from sympy import Poly, symbols, S, sin, cos, I
++
++x, y = symbols('x y')
++
++print("=== Testing edge cases ===")
++
++# Test with different types of expressions
++print("sin(x) * Poly(x) =", sin(x) * Poly(x))
++print("cos(x) * Poly(x) =", cos(x) * Poly(x))
++print("I * Poly(x) =", I * Poly(x))
++
++# Test with multivariate polynomials
++poly_xy = Poly(x*y, x, y)
++print("x * Poly(x*y, x, y) =", x * poly_xy)
++print("y * Poly(x*y, x, y) =", y * poly_xy)
++
++# Test with constants
++print("0 * Poly(x) =", 0 * Poly(x))
++print("1 * Poly(x) =", 1 * Poly(x))
++
++# Test nested operations
++print("2 * (x * Poly(x)) =", 2 * (x * Poly(x)))
++
++# Test with different polynomial domains
++from sympy import QQ
++poly_rational = Poly(x/2, x, domain=QQ)
++print("x * Poly(x/2, x, domain='QQ') =", x * poly_rational)
++
++# Test that regular multiplication still works
++print("x * y =", x * y)
++print("2 * 3 =", 2 * 3)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..a665a43f98
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,23 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++# Test the fix by modifying Expr.__mul__
++from sympy.core import expr
++
++original_mul = expr.Expr.__mul__
++
++def new_mul(self, other):
++    # If other is a Poly, delegate to its __rmul__ method
++    if hasattr(other, 'is_Poly') and other.is_Poly:
++        return other.__rmul__(self)
++    return original_mul(self, other)
++
++expr.Expr.__mul__ = new_mul
++
++# Test the fix
++print("=== Testing fix ===")
++print("x * Poly(x) =", x * Poly(x))
++print("S(-2) * Poly(x) =", S(-2) * Poly(x))
++print("Poly(x) * x =", Poly(x) * x)
++print("Poly(x) * S(-2) =", Poly(x) * S(-2))
+diff --git a/test_is_poly.py b/test_is_poly.py
+new file mode 100644
+index 0000000000..0dfe15651f
+--- /dev/null
++++ b/test_is_poly.py
+@@ -0,0 +1,17 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++
++# Test is_Poly for different types
++print(f"x.is_Poly = {x.is_Poly}")
++print(f"S(-2).is_Poly = {S(-2).is_Poly}")
++print(f"(-2).is_Poly = {(-2).is_Poly}")
++
++# Let's check the actual value and what is_Poly checks
++print(f"hasattr(x, 'is_Poly') = {hasattr(x, 'is_Poly')}")
++print(f"hasattr(S(-2), 'is_Poly') = {hasattr(S(-2), 'is_Poly')}")
++print(f"hasattr((-2), 'is_Poly') = {hasattr(-2, 'is_Poly')}")
++
++# Check what is_Poly actually is
++poly_obj = Poly(x, x)
++print(f"Poly(x, x).is_Poly = {poly_obj.is_Poly}")
+diff --git a/test_mul_order.py b/test_mul_order.py
+new file mode 100644
+index 0000000000..4ba3fcdc78
+--- /dev/null
++++ b/test_mul_order.py
+@@ -0,0 +1,17 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++poly_x = Poly(x)
++
++print("=== Testing x.__mul__(poly_x) ===")
++result1 = x.__mul__(poly_x)
++print(f"x.__mul__(poly_x) = {result1}")
++print(f"type(result1) = {type(result1)}")
++print(f"result1 is NotImplemented = {result1 is NotImplemented}")
++print()
++
++print("=== Testing S(-2).__mul__(poly_x) ===")
++result2 = S(-2).__mul__(poly_x)
++print(f"S(-2).__mul__(poly_x) = {result2}")
++print(f"type(result2) = {type(result2)}")
++print(f"result2 is NotImplemented = {result2 is NotImplemented}")
+diff --git a/test_poly_fix.py b/test_poly_fix.py
+new file mode 100644
+index 0000000000..934ac36e92
+--- /dev/null
++++ b/test_poly_fix.py
+@@ -0,0 +1,62 @@
++"""
++Test the fix for Poly multiplication issue
++"""
++from sympy import Poly, symbols, S, I, sin, cos
++
++def test_poly_multiplication_commutativity():
++    """Test that multiplication is commutative for Poly objects"""
++    x = symbols('x')
++    
++    # Basic cases from the PR description
++    assert Poly(x)*x == x*Poly(x)
++    assert -2*Poly(x) == Poly(x)*(-2)
++    assert S(-2)*Poly(x) == Poly(x)*S(-2)
++    assert Poly(x)*S(-2) == S(-2)*Poly(x)
++    
++    # More complex cases
++    assert 2*x*Poly(x) == x*Poly(2*x)
++    assert I*Poly(x) == Poly(x)*I
++    
++    print("All commutativity tests passed!")
++
++def test_poly_multiplication_edge_cases():
++    """Test edge cases to ensure fix doesn't break anything"""
++    x, y = symbols('x y')
++    
++    # Constants
++    assert 0 * Poly(x) == Poly(0, x)
++    assert 1 * Poly(x) == Poly(x)
++    assert 2 * Poly(x) == Poly(2*x)
++    
++    # Variables
++    assert x * Poly(y, y) == Poly(x*y, y)
++    assert y * Poly(x, x) == Poly(x*y, x)
++    
++    # Multivariate polynomials
++    poly_xy = Poly(x*y, x, y)
++    assert x * poly_xy == Poly(x**2*y, x, y)
++    assert y * poly_xy == Poly(x*y**2, x, y)
++    
++    # Expressions that should fall back to normal behavior
++    result1 = sin(x) * Poly(x)
++    result2 = x * sin(x)
++    assert result1 == result2
++    
++    print("All edge case tests passed!")
++
++def test_regular_expressions_unaffected():
++    """Test that regular expressions still work normally"""
++    x, y = symbols('x y')
++    
++    # Regular multiplication should not be affected
++    assert x * y == y * x
++    assert 2 * 3 == 6
++    assert x * 2 == 2 * x
++    
++    print("All regular expression tests passed!")
++
++if __name__ == "__main__":
++    test_poly_multiplication_commutativity()
++    test_poly_multiplication_edge_cases()
++    test_regular_expressions_unaffected()
++    print("All tests passed!")
+diff --git a/test_priority.py b/test_priority.py
+new file mode 100644
+index 0000000000..d65d7fbab6
+--- /dev/null
++++ b/test_priority.py
+@@ -0,0 +1,9 @@
++from sympy import Poly, symbols, S
++
++x = symbols('x')
++poly_x = Poly(x)
++
++print("=== Testing _op_priority ===")
++print(f"x._op_priority = {x._op_priority}")
++print(f"S(-2)._op_priority = {S(-2)._op_priority}")
++print(f"poly_x._op_priority = {poly_x._op_priority}")

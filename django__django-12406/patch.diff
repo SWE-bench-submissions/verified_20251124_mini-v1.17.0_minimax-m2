@@ -1,0 +1,478 @@
+diff --git a/django/forms/widgets.py b/django/forms/widgets.py
+index 40ac1d3162..e32eb75bdf 100644
+--- a/django/forms/widgets.py
++++ b/django/forms/widgets.py
+@@ -602,7 +602,8 @@ class ChoiceWidget(Widget):
+             for subvalue, sublabel in choices:
+                 selected = (
+                     str(subvalue) in value and
+-                    (not has_selected or self.allow_multiple_selected)
++                    (not has_selected or self.allow_multiple_selected) and
++                    not (self.input_type == 'radio' and self.is_required and subvalue == '')
+                 )
+                 has_selected |= selected
+                 subgroup.append(self.create_option(
+diff --git a/test_comprehensive_radioselect.py b/test_comprehensive_radioselect.py
+new file mode 100644
+index 0000000000..fb793cae06
+--- /dev/null
++++ b/test_comprehensive_radioselect.py
+@@ -0,0 +1,143 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect, Select
++from django.core.management import execute_from_command_line
++
++# Create test models
++class BatchData(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRun(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=False)
++    optional_data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BatchData)
++    schema_editor.create_model(TestRun)
++
++# Add some test data
++batch1 = BatchData.objects.create(name="First Data File")
++batch2 = BatchData.objects.create(name="Second Data File")
++
++# Test Case 1: RadioSelect with blank=False (required field)
++class TestRunFormRequired(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++# Test Case 2: RadioSelect with blank=True (optional field)
++class TestRunFormOptional(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['optional_data_file']
++        widgets = {'optional_data_file': RadioSelect()}
++
++# Test Case 3: Select widget with blank=False (should still work as before)
++class TestRunFormSelect(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': Select()}
++
++# Test Case 4: RadioSelect with initial value
++class TestRunFormWithInitial(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++print("Comprehensive RadioSelect Widget Tests")
++print("=" * 50)
++
++# Test 1: RadioSelect with blank=False (required field)
++print("\n1. RadioSelect with blank=False (required field):")
++form1 = TestRunFormRequired()
++html1 = str(form1['data_file'])
++print(html1)
++empty_checked1 = bool('value=""' in html1 and 'checked' in html1)
++print(f"Empty option checked: {empty_checked1}")
++
++# Test 2: RadioSelect with blank=True (optional field)
++print("\n2. RadioSelect with blank=True (optional field):")
++form2 = TestRunFormOptional()
++html2 = str(form2['optional_data_file'])
++print(html2)
++empty_checked2 = bool('value=""' in html2 and 'checked' in html2)
++print(f"Empty option checked: {empty_checked2}")
++
++# Test 3: Select widget with blank=False (should still work as before)
++print("\n3. Select widget with blank=False (should still work as before):")
++form3 = TestRunFormSelect()
++html3 = str(form3['data_file'])
++print(html3)
++empty_selected3 = bool('value=""' in html3 and 'selected' in html3)
++print(f"Empty option selected: {empty_selected3}")
++
++# Test 4: RadioSelect with initial value
++print("\n4. RadioSelect with initial value:")
++form4 = TestRunFormWithInitial(initial={'data_file': batch1.id})
++html4 = str(form4['data_file'])
++print(html4)
++batch1_checked = bool(f'value="{batch1.id}"' in html4 and 'checked' in html4)
++print(f"Batch1 option checked: {batch1_checked}")
++
++# Test 5: RadioSelect with form data (bound form)
++print("\n5. RadioSelect with form data (bound form):")
++form5 = TestRunFormRequired(data={'data_file': str(batch1.id)})
++if form5.is_valid():
++    html5 = str(form5['data_file'])
++    print(html5)
++    batch1_checked5 = bool(f'value="{batch1.id}"' in html5 and 'checked' in html5)
++    print(f"Batch1 option checked: {batch1_checked5}")
++else:
++    print("Form validation failed")
++
++print("\n" + "=" * 50)
++print("Test Results Summary:")
++print(f"1. RadioSelect blank=False: Empty option checked = {empty_checked1} (should be False)")
++print(f"2. RadioSelect blank=True: Empty option checked = {empty_checked2} (should be True)")
++print(f"3. Select blank=False: Empty option selected = {empty_selected3} (should be True)")
++print(f"4. RadioSelect with initial: Batch1 option checked = {batch1_checked} (should be True)")
++
++# Verify all tests pass
++all_tests_pass = (
++    not empty_checked1 and  # RadioSelect with blank=False should not have empty checked
++    empty_checked2 and      # RadioSelect with blank=True should have empty checked
++    empty_selected3 and     # Select with blank=False should still have empty selected
++    batch1_checked          # RadioSelect with initial should have the initial value checked
++)
++
++print(f"\nAll tests pass: {all_tests_pass}")
++
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..2188260e6d
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,138 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect, Select
++
++# Create test models
++class BatchData(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRun(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=False)
++    optional_data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BatchData)
++    schema_editor.create_model(TestRun)
++
++# Add some test data
++batch1 = BatchData.objects.create(name="First Data File")
++batch2 = BatchData.objects.create(name="Second Data File")
++
++print("Final Verification Tests")
++print("=" * 40)
++
++# Test 1: RadioSelect with blank=False (required field) - should NOT have empty checked
++class TestRunFormRequired(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++form1 = TestRunFormRequired()
++html1 = str(form1['data_file'])
++empty_checked1 = bool('value=""' in html1 and 'checked' in html1)
++print(f"1. RadioSelect blank=False - Empty checked: {empty_checked1} (should be False)")
++
++# Test 2: RadioSelect with blank=True (optional field) - should have empty checked
++class TestRunFormOptional(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['optional_data_file']
++        widgets = {'optional_data_file': RadioSelect()}
++
++form2 = TestRunFormOptional()
++html2 = str(form2['optional_data_file'])
++empty_checked2 = bool('value=""' in html2 and 'checked' in html2)
++print(f"2. RadioSelect blank=True - Empty checked: {empty_checked2} (should be True)")
++
++# Test 3: Select widget with blank=False - should still have empty selected (unchanged behavior)
++class TestRunFormSelect(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': Select()}
++
++form3 = TestRunFormSelect()
++html3 = str(form3['data_file'])
++empty_selected3 = bool('value=""' in html3 and 'selected' in html3)
++print(f"3. Select blank=False - Empty selected: {empty_selected3} (should be True)")
++
++# Test 4: RadioSelect with initial value - should have the initial value checked
++class TestRunFormWithInitial(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++form4 = TestRunFormWithInitial(initial={'data_file': batch1.id})
++html4 = str(form4['data_file'])
++batch1_checked = bool(f'value="{batch1.id}"' in html4 and 'checked' in html4)
++print(f"4. RadioSelect with initial - Initial checked: {batch1_checked} (should be True)")
++
++# Test 5: RadioSelect with form data (bound form) - should have the submitted value checked
++class TestRunFormBound(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++form5 = TestRunFormBound(data={'data_file': str(batch2.id)})
++if form5.is_valid():
++    html5 = str(form5['data_file'])
++    batch2_checked = bool(f'value="{batch2.id}"' in html5 and 'checked' in html5)
++    print(f"5. RadioSelect bound form - Submitted value checked: {batch2_checked} (should be True)")
++else:
++    print("5. RadioSelect bound form - Form validation failed")
++
++print("\n" + "=" * 40)
++print("Summary:")
++all_tests_pass = (
++    not empty_checked1 and  # RadioSelect with blank=False should NOT have empty checked
++    empty_checked2 and      # RadioSelect with blank=True should have empty checked
++    empty_selected3 and     # Select with blank=False should still have empty selected
++    batch1_checked and      # RadioSelect with initial should have the initial value checked
++    batch2_checked          # RadioSelect bound form should have the submitted value checked
++)
++
++print(f"All tests pass: {all_tests_pass}")
++
++if all_tests_pass:
++    print("\nSUCCESS: All tests pass! The fix is working correctly.")
++    print("- RadioSelect with blank=False no longer pre-selects the empty option")
++    print("- RadioSelect with blank=True still pre-selects the empty option")
++    print("- Select widgets continue to work as before")
++    print("- Initial values and bound forms work correctly")
++else:
++    print("\nFAILURE: Some tests failed!")
++
+diff --git a/test_pr_case.py b/test_pr_case.py
+new file mode 100644
+index 0000000000..380847adb1
+--- /dev/null
++++ b/test_pr_case.py
+@@ -0,0 +1,81 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect
++
++# Create test models exactly as in PR description
++class BatchData(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRun(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=False)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BatchData)
++    schema_editor.create_model(TestRun)
++
++# Add some test data
++batch1 = BatchData.objects.create(name="First Data File")
++batch2 = BatchData.objects.create(name="Second Data File")
++
++# Create the form exactly as in PR description
++class TestRunForm(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++# Test the exact case from PR description
++print("Testing the exact case from PR description")
++print("=" * 50)
++
++# Create a form instance (unbound)
++form = TestRunForm()
++html = str(form['data_file'])
++print("HTML output:")
++print(html)
++print()
++
++# Check if the empty option is checked - this should NOT happen after our fix
++empty_option_checked = bool('value=""' in html and 'checked' in html)
++
++print(f"Empty option checked: {empty_option_checked}")
++print()
++
++if empty_option_checked:
++    print("❌ ISSUE STILL EXISTS: Empty option is checked for blank=False field")
++    print("   This should not happen - the field has blank=False, so the empty option should not be pre-selected")
++else:
++    print("✅ ISSUE FIXED: Empty option is NOT checked for blank=False field")
++    print("   This is the correct behavior - the field has blank=False, so the empty option should not be pre-selected")
++
+diff --git a/test_radioselect_issue.py b/test_radioselect_issue.py
+new file mode 100644
+index 0000000000..9afc5ce8c2
+--- /dev/null
++++ b/test_radioselect_issue.py
+@@ -0,0 +1,78 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import ModelForm, RadioSelect
++from django.core.management import execute_from_command_line
++
++# Create test models
++class BatchData(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class TestRun(models.Model):
++    data_file = models.ForeignKey(BatchData, on_delete=models.SET_NULL, null=True, blank=False)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the database tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(BatchData)
++    schema_editor.create_model(TestRun)
++
++# Add some test data
++batch1 = BatchData.objects.create(name="First Data File")
++batch2 = BatchData.objects.create(name="Second Data File")
++
++# Create the form
++class TestRunForm(ModelForm):
++    class Meta:
++        model = TestRun
++        fields = ['data_file']
++        widgets = {'data_file': RadioSelect()}
++
++# Test the issue
++print("Testing RadioSelect widget for foreign key with blank=False")
++print("=" * 60)
++
++# Create a form instance (unbound)
++form = TestRunForm()
++print("Unbound form:")
++html = str(form['data_file'])
++print(html)
++print()
++
++# Check if the empty option is checked - look for the pattern where empty value has checked attribute
++import re
++empty_option_checked = bool(re.search(r'<input[^>]*value=""[^>]*checked', html))
++
++if empty_option_checked:
++    print("ISSUE CONFIRMED: Empty option is checked for blank=False field")
++else:
++    print("No issue: Empty option is not checked")
++

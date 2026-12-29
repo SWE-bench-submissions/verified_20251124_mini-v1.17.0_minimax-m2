@@ -1,0 +1,838 @@
+diff --git a/add_pickle_methods.py b/add_pickle_methods.py
+new file mode 100644
+index 0000000000..2b65b77a73
+--- /dev/null
++++ b/add_pickle_methods.py
+@@ -0,0 +1,66 @@
++import sys
++
++# Read the file
++with open('/testbed/lib/matplotlib/offsetbox.py', 'r') as f:
++    content = f.read()
++
++# Find the position to insert the methods (after finalize_offset)
++insert_pos = content.find('    def finalize_offset(self):')
++if insert_pos == -1:
++    print("Could not find finalize_offset method")
++    sys.exit(1)
++
++# Find the end of the finalize_offset method (next method or end of class)
++finalize_end = content.find('\n\n', content.find('    def ', insert_pos + 1))
++if finalize_end == -1:
++    # Find the next class definition
++    next_class = content.find('\n\nclass ', insert_pos)
++    if next_class == -1:
++        finalize_end = len(content)
++    else:
++        finalize_end = next_class
++
++# Insert the new methods
++new_methods = '''
++    def __getstate__(self):
++        state = self.__dict__.copy()
++        # Remove the unpicklable canvas and callback-related attributes
++        # These will be restored in __setstate__
++        state.pop("canvas", None)
++        state.pop("cids", None)
++        state.pop("_c1", None)
++        state.pop("background", None)
++        return state
++
++    def __setstate__(self, state):
++        self.__dict__.update(state)
++        # Restore canvas reference and reconnect callbacks
++        # Note: ref_artist.figure might not be set yet during unpickling,
++        # so we set canvas to None for now and let it be restored later
++        if hasattr(self, "ref_artist") and self.ref_artist is not None:
++            if hasattr(self.ref_artist, "figure") and self.ref_artist.figure is not None:
++                self.canvas = self.ref_artist.figure.canvas
++                # Reconnect callbacks
++                self.cids = [
++                    self.canvas.callbacks._connect_picklable(
++                        'pick_event', self.on_pick),
++                    self.canvas.callbacks._connect_picklable(
++                        'button_release_event', self.on_release),
++                ]
++            else:
++                # Canvas will be restored later when the figure is properly set
++                self.canvas = None
++                self.cids = []
++                # Note: _c1 and background are not restored as they are
++                # specific to the dragging session
++
++'''
++
++# Insert the new methods
++new_content = content[:finalize_end] + new_methods + content[finalize_end:]
++
++# Write the file back
++with open('/testbed/lib/matplotlib/offsetbox.py', 'w') as f:
++    f.write(new_content)
++
++print("Successfully added pickle methods to DraggableBase")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..5bcb6351b0
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,160 @@
++import matplotlib.pyplot as plt
++import pickle
++
++def test_basic_figure():
++    """Test basic figure without draggable objects"""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    ax.plot([1, 2, 3], [1, 2, 3], label="test")
++    
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        print("✓ Basic figure: SUCCESS")
++        return True
++    except Exception as e:
++        print(f"✗ Basic figure: ERROR - {e}")
++        return False
++
++def test_draggable_legend():
++    """Test figure with draggable legend"""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    ax.plot([1, 2, 3], [1, 2, 3], label="test")
++    leg = ax.legend()
++    leg.set_draggable(True)
++    
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        # Check if legend is still there
++        unpickled_leg = unpickled_fig.axes[0].get_legend()
++        if unpickled_leg and unpickled_leg._draggable is not None:
++            print("✓ Draggable legend: SUCCESS")
++            return True
++        else:
++            print("✗ Draggable legend: WARNING - Draggable not preserved")
++            return False
++    except Exception as e:
++        print(f"✗ Draggable legend: ERROR - {e}")
++        return False
++
++def test_draggable_annotation():
++    """Test figure with draggable annotation"""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    ax.plot([1, 2, 3, 4, 5], [2, 5, 3, 8, 7])
++    
++    annot = ax.annotate('Peak', xy=(4, 8), xytext=(3, 9),
++                       arrowprops=dict(arrowstyle='->'))
++    annot.draggable(True)
++    
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        # Check if annotation is still draggable
++        unpickled_annot = unpickled_fig.axes[0].texts[0]
++        if hasattr(unpickled_annot, '_draggable') and unpickled_annot._draggable is not None:
++            print("✓ Draggable annotation: SUCCESS")
++            return True
++        else:
++            print("✗ Draggable annotation: WARNING - Draggable not preserved")
++            return False
++    except Exception as e:
++        print(f"✗ Draggable annotation: ERROR - {e}")
++        return False
++
++def test_multiple_draggable():
++    """Test figure with multiple draggable objects"""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    
++    # Plot data
++    ax.plot([1, 2, 3], [1, 2, 3], label="test1")
++    ax.plot([1, 2, 3], [3, 2, 1], label="test2")
++    
++    # Add draggable legend
++    leg = ax.legend()
++    leg.set_draggable(True)
++    
++    # Add draggable annotation
++    annot = ax.annotate('Point', xy=(2, 2), xytext=(1, 2.5))
++    annot.draggable(True)
++    
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        # Check legend
++        unpickled_leg = unpickled_fig.axes[0].get_legend()
++        leg_ok = unpickled_leg and unpickled_leg._draggable is not None
++        
++        # Check annotation
++        unpickled_annot = unpickled_fig.axes[0].texts[0]
++        annot_ok = hasattr(unpickled_annot, '_draggable') and unpickled_annot._draggable is not None
++        
++        if leg_ok and annot_ok:
++            print("✓ Multiple draggable objects: SUCCESS")
++            return True
++        else:
++            print("✗ Multiple draggable objects: WARNING - Not all draggable objects preserved")
++            return False
++    except Exception as e:
++        print(f"✗ Multiple draggable objects: ERROR - {e}")
++        return False
++
++def test_toggle_draggable():
++    """Test toggling draggable on/off"""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    ax.plot([1, 2, 3], [1, 2, 3], label="test")
++    
++    leg = ax.legend()
++    leg.set_draggable(True)
++    
++    # Turn it off
++    leg.set_draggable(False)
++    
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        # Check that legend is not draggable
++        unpickled_leg = unpickled_fig.axes[0].get_legend()
++        if unpickled_leg and unpickled_leg._draggable is None:
++            print("✓ Toggle draggable: SUCCESS")
++            return True
++        else:
++            print("✗ Toggle draggable: WARNING - Draggable state not preserved")
++            return False
++    except Exception as e:
++        print(f"✗ Toggle draggable: ERROR - {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Running comprehensive pickle tests...\n")
++    
++    tests = [
++        test_basic_figure,
++        test_draggable_legend,
++        test_draggable_annotation,
++        test_multiple_draggable,
++        test_toggle_draggable,
++    ]
++    
++    passed = 0
++    total = len(tests)
++    
++    for test in tests:
++        if test():
++            passed += 1
++        print()
++    
++    print(f"Results: {passed}/{total} tests passed")
++    
++    if passed == total:
++        print("🎉 All tests passed!")
++    else:
++        print("❌ Some tests failed")
+diff --git a/debug_pickle.py b/debug_pickle.py
+new file mode 100644
+index 0000000000..beb3d04311
+--- /dev/null
++++ b/debug_pickle.py
+@@ -0,0 +1,44 @@
++import matplotlib.pyplot as plt
++import pickle
++import traceback
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) # This creates a DraggableLegend
++
++# Let's examine what's in the draggable object
++draggable = leg._draggable
++print("Draggable object:", draggable)
++print("Type:", type(draggable))
++print("Attributes:")
++for attr in sorted(dir(draggable)):
++    if not attr.startswith('_'):
++        try:
++            val = getattr(draggable, attr)
++            print(f"  {attr}: {type(val)} = {repr(val)[:100]}")
++        except Exception as e:
++            print(f"  {attr}: Error getting value: {e}")
++
++# Now let's try to pickle the draggable object directly
++print("\n=== Trying to pickle draggable directly ===")
++try:
++    pickle.dumps(draggable)
++    print("SUCCESS: Draggable pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    traceback.print_exc()
++
++print("\n=== Trying to pickle legend ===")
++try:
++    pickle.dumps(leg)
++    print("SUCCESS: Legend pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    traceback.print_exc()
+diff --git a/debug_pickle_figure.py b/debug_pickle_figure.py
+new file mode 100644
+index 0000000000..7eacb268ea
+--- /dev/null
++++ b/debug_pickle_figure.py
+@@ -0,0 +1,32 @@
++import matplotlib
++matplotlib.use('Agg')  # Explicitly use Agg backend
++import matplotlib.pyplot as plt
++import pickle
++import traceback
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) # This creates a DraggableLegend
++
++print("Canvas type:", type(fig.canvas))
++print("Canvas supports blit:", fig.canvas.supports_blit)
++
++# Let's examine the canvas callbacks
++print("Canvas callbacks:", type(fig.canvas.callbacks))
++print("Pickled cids:", fig.canvas.callbacks._pickled_cids)
++
++# Now let's try to pickle the figure
++print("\n=== Trying to pickle figure ===")
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Figure pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    traceback.print_exc()
+diff --git a/debug_qt_pickle.py b/debug_qt_pickle.py
+new file mode 100644
+index 0000000000..659922b475
+--- /dev/null
++++ b/debug_qt_pickle.py
+@@ -0,0 +1,51 @@
++import matplotlib
++matplotlib.use('QtAgg')  # Use Qt backend
++import matplotlib.pyplot as plt
++import pickle
++import traceback
++import sys
++
++# Check if Qt is available
++try:
++    from PyQt5.QtWidgets import QApplication
++    print("Qt5 available")
++except ImportError:
++    try:
++        from PySide2.QtWidgets import QApplication
++        print("PySide2 available")
++    except ImportError:
++        try:
++            from PyQt6.QtWidgets import QApplication
++            print("Qt6 available")
++        except ImportError:
++            try:
++                from PySide6.QtWidgets import QApplication
++                print("PySide6 available")
++            except ImportError:
++                print("No Qt binding found")
++                sys.exit(1)
++
++# Create a minimal QApplication
++app = QApplication.instance() or QApplication([])
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) # This creates a DraggableLegend
++
++print("Canvas type:", type(fig.canvas))
++
++# Let's try to pickle the figure
++print("\n=== Trying to pickle figure with Qt backend ===")
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Figure pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    traceback.print_exc()
+diff --git a/debug_qt_pickle_offscreen.py b/debug_qt_pickle_offscreen.py
+new file mode 100644
+index 0000000000..090d3cae17
+--- /dev/null
++++ b/debug_qt_pickle_offscreen.py
+@@ -0,0 +1,55 @@
++import matplotlib
++matplotlib.use('QtAgg')  # Use Qt backend
++import matplotlib.pyplot as plt
++import pickle
++import traceback
++import sys
++
++# Set QT_QPA_PLATFORM to offscreen to avoid display issues
++import os
++os.environ['QT_QPA_PLATFORM'] = 'offscreen'
++
++# Check if Qt is available
++try:
++    from PyQt5.QtWidgets import QApplication
++    print("Qt5 available")
++except ImportError:
++    try:
++        from PySide2.QtWidgets import QApplication
++        print("PySide2 available")
++    except ImportError:
++        try:
++            from PyQt6.QtWidgets import QApplication
++            print("Qt6 available")
++        except ImportError:
++            try:
++                from PySide6.QtWidgets import QApplication
++                print("PySide6 available")
++            except ImportError:
++                print("No Qt binding found")
++                sys.exit(1)
++
++# Create a minimal QApplication
++app = QApplication.instance() or QApplication([])
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) # This creates a DraggableLegend
++
++print("Canvas type:", type(fig.canvas))
++
++# Let's try to pickle the figure
++print("\n=== Trying to pickle figure with Qt backend ===")
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Figure pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    traceback.print_exc()
+diff --git a/lib/matplotlib/offsetbox.py b/lib/matplotlib/offsetbox.py
+index 1dee8a23d9..016f9078a8 100644
+--- a/lib/matplotlib/offsetbox.py
++++ b/lib/matplotlib/offsetbox.py
+@@ -1513,6 +1513,39 @@ class DraggableBase:
+             self.canvas.callbacks._connect_picklable(
+                 'button_release_event', self.on_release),
+         ]
++    def __getstate__(self):
++        state = self.__dict__.copy()
++        # Remove the unpicklable canvas and callback-related attributes
++        # These will be restored in __setstate__
++        state.pop("canvas", None)
++        state.pop("cids", None)
++        state.pop("_c1", None)
++        state.pop("background", None)
++        return state
++
++    def __setstate__(self, state):
++        self.__dict__.update(state)
++        # Restore canvas reference and reconnect callbacks
++        # Note: ref_artist.figure might not be set yet during unpickling,
++        # so we set canvas to None for now and let it be restored later
++        if hasattr(self, "ref_artist") and self.ref_artist is not None:
++            if hasattr(self.ref_artist, "figure") and self.ref_artist.figure is not None:
++                self.canvas = self.ref_artist.figure.canvas
++                # Reconnect callbacks
++                self.cids = [
++                    self.canvas.callbacks._connect_picklable(
++                        'pick_event', self.on_pick),
++                    self.canvas.callbacks._connect_picklable(
++                        'button_release_event', self.on_release),
++                ]
++            else:
++                # Canvas will be restored later when the figure is properly set
++                self.canvas = None
++                self.cids = []
++                # Note: _c1 and background are not restored as they are
++                # specific to the dragging session
++
++
+ 
+     def on_motion(self, evt):
+         if self._check_still_parented() and self.got_artist:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..0be83a6995
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) #pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Figure pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/reproduce_issue_qt.py b/reproduce_issue_qt.py
+new file mode 100644
+index 0000000000..7210c11517
+--- /dev/null
++++ b/reproduce_issue_qt.py
+@@ -0,0 +1,21 @@
++import matplotlib
++matplotlib.use('QtAgg')  # Use Qt backend
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) #pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Figure pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/test_draggable_annotation.py b/test_draggable_annotation.py
+new file mode 100644
+index 0000000000..233c9ce984
+--- /dev/null
++++ b/test_draggable_annotation.py
+@@ -0,0 +1,38 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++# Add some data
++x = [1, 2, 3, 4, 5]
++y = [2, 5, 3, 8, 7]
++ax.plot(x, y)
++
++# Add an annotation
++annot = ax.annotate('Peak', xy=(4, 8), xytext=(3, 9),
++                   arrowprops=dict(arrowstyle='->', connectionstyle='arc3,rad=0'))
++
++# Make it draggable
++annot.draggable(True)
++
++print("Testing draggable annotation...")
++try:
++    pickled_data = pickle.dumps(fig)
++    print("SUCCESS: Figure with draggable annotation pickled successfully")
++    
++    # Test unpickling
++    unpickled_fig = pickle.loads(pickled_data)
++    print("SUCCESS: Figure with draggable annotation unpickled successfully")
++    
++    # Check if annotation is still draggable
++    unpickled_annot = unpickled_fig.axes[0].texts[0]
++    if hasattr(unpickled_annot, '_draggable') and unpickled_annot._draggable is not None:
++        print("SUCCESS: Draggable annotation functionality preserved after unpickling")
++    else:
++        print("WARNING: Draggable annotation functionality not preserved after unpickling")
++        
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..08d8749a7d
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,74 @@
++import matplotlib
++matplotlib.use('Agg')  # Test with Agg backend first
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) # This should now work with pickling
++
++print("Testing with Agg backend...")
++try:
++    pickled_data = pickle.dumps(fig)
++    print("SUCCESS: Figure pickled successfully")
++    
++    # Test unpickling
++    unpickled_fig = pickle.loads(pickled_data)
++    print("SUCCESS: Figure unpickled successfully")
++    
++    # Check if draggable functionality is preserved
++    unpickled_leg = unpickled_fig.axes[0].get_legend()
++    if unpickled_leg and unpickled_leg._draggable is not None:
++        print("SUCCESS: Draggable functionality preserved after unpickling")
++    else:
++        print("WARNING: Draggable functionality not preserved after unpickling")
++        
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n" + "="*50)
++
++# Now test with Qt backend
++print("Testing with Qt backend...")
++import os
++os.environ['QT_QPA_PLATFORM'] = 'offscreen'
++
++matplotlib.use('QtAgg')
++import matplotlib.pyplot as plt
++
++fig_qt = plt.figure()
++ax_qt = fig_qt.add_subplot(111)
++
++ax_qt.plot(time,speed,label="speed")
++
++leg_qt = fig_qt.legend()
++leg_qt.set_draggable(True)
++
++try:
++    pickled_data_qt = pickle.dumps(fig_qt)
++    print("SUCCESS: Qt Figure pickled successfully")
++    
++    # Test unpickling
++    unpickled_fig_qt = pickle.loads(pickled_data_qt)
++    print("SUCCESS: Qt Figure unpickled successfully")
++    
++    # Check if draggable functionality is preserved
++    unpickled_leg_qt = unpickled_fig_qt.axes[0].get_legend()
++    if unpickled_leg_qt and unpickled_leg_qt._draggable is not None:
++        print("SUCCESS: Draggable functionality preserved after unpickling")
++    else:
++        print("WARNING: Draggable functionality not preserved after unpickling")
++        
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..d9df26f7a5
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,26 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True) #pickling works after removing this line 
++
++try:
++    pickle.dumps(fig)
++    print("SUCCESS: Figure with draggable legend pickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++
++# Test unpickling
++try:
++    unpickled_fig = pickle.loads(pickle.dumps(fig))
++    print("SUCCESS: Figure with draggable legend unpickled successfully")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
+diff --git a/test_pickle_draggable.py b/test_pickle_draggable.py
+new file mode 100644
+index 0000000000..649ac7ffee
+--- /dev/null
++++ b/test_pickle_draggable.py
+@@ -0,0 +1,91 @@
++import matplotlib.pyplot as plt
++import pickle
++import pytest
++
++def test_pickle_draggable_legend():
++    """Test that figures with draggable legends can be pickled and unpickled."""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    
++    time = [0, 1, 2, 3, 4]
++    speed = [40, 43, 45, 47, 48]
++    
++    ax.plot(time, speed, label="speed")
++    leg = ax.legend()
++    leg.set_draggable(True)
++    
++    # Test pickling
++    pickled_data = pickle.dumps(fig)
++    
++    # Test unpickling
++    unpickled_fig = pickle.loads(pickled_data)
++    
++    # Check that the legend is preserved and still draggable
++    unpickled_leg = unpickled_fig.axes[0].get_legend()
++    assert unpickled_leg is not None
++    assert unpickled_leg._draggable is not None
++    
++    plt.close(fig)
++    plt.close(unpickled_fig)
++
++def test_pickle_draggable_annotation():
++    """Test that figures with draggable annotations can be pickled and unpickled."""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    
++    # Add some data
++    x = [1, 2, 3, 4, 5]
++    y = [2, 5, 3, 8, 7]
++    ax.plot(x, y)
++    
++    # Add a draggable annotation
++    annot = ax.annotate('Peak', xy=(4, 8), xytext=(3, 9),
++                       arrowprops=dict(arrowstyle='->', connectionstyle='arc3,rad=0'))
++    annot.draggable(True)
++    
++    # Test pickling
++    pickled_data = pickle.dumps(fig)
++    
++    # Test unpickling
++    unpickled_fig = pickle.loads(pickled_data)
++    
++    # Check that the annotation is preserved and still draggable
++    unpickled_annot = unpickled_fig.axes[0].texts[0]
++    assert unpickled_annot is not None
++    assert hasattr(unpickled_annot, '_draggable')
++    assert unpickled_annot._draggable is not None
++    
++    plt.close(fig)
++    plt.close(unpickled_fig)
++
++def test_pickle_toggle_draggable():
++    """Test that toggling draggable on/off works correctly with pickling."""
++    fig = plt.figure()
++    ax = fig.add_subplot(111)
++    ax.plot([1, 2, 3], [1, 2, 3], label="test")
++    
++    leg = ax.legend()
++    leg.set_draggable(True)
++    
++    # Turn it off
++    leg.set_draggable(False)
++    
++    # Test pickling
++    pickled_data = pickle.dumps(fig)
++    
++    # Test unpickling
++    unpickled_fig = pickle.loads(pickled_data)
++    
++    # Check that legend is not draggable
++    unpickled_leg = unpickled_fig.axes[0].get_legend()
++    assert unpickled_leg is not None
++    assert unpickled_leg._draggable is None
++    
++    plt.close(fig)
++    plt.close(unpickled_fig)
++
++if __name__ == "__main__":
++    test_pickle_draggable_legend()
++    test_pickle_draggable_annotation()
++    test_pickle_toggle_draggable()
++    print("All pickle tests passed!")
+diff --git a/test_qt_backend.py b/test_qt_backend.py
+new file mode 100644
+index 0000000000..50e74a19f2
+--- /dev/null
++++ b/test_qt_backend.py
+@@ -0,0 +1,39 @@
++import os
++os.environ['QT_QPA_PLATFORM'] = 'offscreen'
++
++import matplotlib
++matplotlib.use('QtAgg')
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax = fig.add_subplot(111)
++
++time=[0,1,2,3,4]
++speed=[40,43,45,47,48]
++
++ax.plot(time,speed,label="speed")
++
++leg=ax.legend()
++leg.set_draggable(True)
++
++print("Testing with Qt backend...")
++try:
++    pickled_data = pickle.dumps(fig)
++    print("SUCCESS: Figure pickled successfully")
++    
++    # Test unpickling
++    unpickled_fig = pickle.loads(pickled_data)
++    print("SUCCESS: Figure unpickled successfully")
++    
++    # Check if draggable functionality is preserved
++    unpickled_leg = unpickled_fig.axes[0].get_legend()
++    if unpickled_leg and unpickled_leg._draggable is not None:
++        print("SUCCESS: Draggable functionality preserved after unpickling")
++    else:
++        print("WARNING: Draggable functionality not preserved after unpickling")
++        
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()

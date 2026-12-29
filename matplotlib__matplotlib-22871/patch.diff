@@ -1,0 +1,515 @@
+diff --git a/analyze_issue.py b/analyze_issue.py
+new file mode 100644
+index 0000000000..07eea15e4c
+--- /dev/null
++++ b/analyze_issue.py
+@@ -0,0 +1,39 @@
++import matplotlib.pyplot as plt
++import matplotlib.dates as mdates
++from datetime import datetime, timedelta
++import numpy as np
++
++# Test case: Data starting from February (the reported bug)
++initial = datetime(2021,2,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++data = [-x**2/20000 for x in range(1,200)]
++
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++ax.xaxis.set_major_locator(locator)   
++ax.xaxis.set_major_formatter(formatter)
++
++# Get the formatter to compute the ticks
++intervals = locator()
++tickdatetime = [mdates.num2date(value) for value in intervals]
++tickdate = np.array([tdt.timetuple()[:6] for tdt in tickdatetime])
++
++print("Test case - Data starting from February:")
++print("Dates:", [d.strftime('%Y-%m-%d') for d in tickdatetime])
++print("Years:", np.unique(tickdate[:, 0]))
++print("Months:", np.unique(tickdate[:, 1]))
++print("Days:", np.unique(tickdate[:, 2]))
++
++# Check if January is included
++jan_included = 1 in tickdate[:, 1]  # January is month 1
++print("January included:", jan_included)
++
++# Check if all months are in the same year
++all_same_year = len(np.unique(tickdate[:, 0])) == 1
++print("All same year:", all_same_year)
++
++plt.close()
+diff --git a/debug_formatter.py b/debug_formatter.py
+new file mode 100644
+index 0000000000..b426eb7df6
+--- /dev/null
++++ b/debug_formatter.py
+@@ -0,0 +1,56 @@
++import matplotlib.pyplot as plt
++import matplotlib.dates as mdates
++from datetime import datetime, timedelta
++import numpy as np
++
++#create time array
++initial = datetime(2021,2,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++
++#create data array
++data = [-x**2/20000 for x in range(1,200)]
++
++#plot data
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++# Set the data range for the locator properly and let it auto-scale
++ax.set_xlim(time_array[0], time_array[-1])
++ax.xaxis.set_major_locator(locator)
++ax.xaxis.set_major_formatter(formatter)
++
++# Get the locator intervals
++intervals = locator()
++print("Locator intervals:", intervals)
++
++# Convert to dates
++dates = [mdates.num2date(interval) for interval in intervals]
++print("Dates:", [d.strftime('%Y-%m-%d %H:%M:%S') for d in dates])
++
++# Get tick date parts
++tickdatetime = [mdates.num2date(value) for value in intervals]
++tickdate = np.array([tdt.timetuple()[:6] for tdt in tickdatetime])
++print("Tick date parts:")
++print("Years:", np.unique(tickdate[:, 0]))
++print("Months:", np.unique(tickdate[:, 1]))
++print("Days:", np.unique(tickdate[:, 2]))
++
++# Determine the level
++for level in range(5, -1, -1):
++    unique_vals = len(np.unique(tickdate[:, level]))
++    print(f"Level {level}: {unique_vals} unique values")
++    if unique_vals > 1:
++        print(f"  -> Breaking at level {level}")
++        if level < 2:
++            print(f"  -> Setting show_offset = False because level {level} < 2")
++        break
++
++# Format ticks
++labels = formatter.format_ticks(intervals)
++print("Formatted labels:", labels)
++print("Offset string:", repr(formatter.get_offset()))
++
++plt.close()
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..1c85012d65
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,43 @@
++import matplotlib.pyplot as plt
++import matplotlib.dates as mdates
++from datetime import datetime, timedelta
++
++# Exact code from the PR description
++initial = datetime(2021,2,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++
++#create data array
++data = [-x**2/20000 for x in range(1,200)]
++
++#plot data
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++ax.grid(True)
++ax.set_ylabel("Temperature ($\\degree$C)")
++ax.xaxis.set_major_locator(locator)   
++ax.xaxis.set_major_formatter(formatter)
++fig.autofmt_xdate() #automatically makes the x-labels rotate
++
++# Test the fix
++print("Testing the exact scenario from the PR description:")
++print("Data range:", time_array[0].strftime('%Y-%m-%d'), "to", time_array[-1].strftime('%Y-%m-%d'))
++
++# Get the formatter output
++intervals = locator()
++labels = formatter.format_ticks(intervals)
++
++print("Tick labels:", labels)
++print("Offset string:", repr(formatter.get_offset()))
++
++# Check if year is shown
++offset = formatter.get_offset()
++if '2021' in offset:
++    print("✅ SUCCESS: Year '2021' is shown in the offset!")
++else:
++    print("❌ FAILED: Year is still missing")
++
++plt.close()
+diff --git a/fix_concise_formatter.py b/fix_concise_formatter.py
+new file mode 100644
+index 0000000000..b0d47dee22
+--- /dev/null
++++ b/fix_concise_formatter.py
+@@ -0,0 +1,56 @@
++import matplotlib.dates as mdates
++import numpy as np
++
++# Read the current implementation
++with open('/testbed/lib/matplotlib/dates.py', 'r') as f:
++    content = f.read()
++
++# Find the relevant section and implement the fix
++lines = content.split('\n')
++
++# Find the line with "if level < 2:"
++for i, line in enumerate(lines):
++    if 'if level < 2:' in line and 'show_offset = False' in lines[i+1]:
++        print(f"Found the problematic section at line {i+1}:")
++        print(f"  {line}")
++        print(f"  {lines[i+1]}")
++        
++        # Check if we need to modify this logic
++        # The fix should be to check if we're at level 1 (months) and January is not included
++        # but all data is in the same year, then we should still show the offset
++        
++        # Let's implement the fix
++        old_lines = lines[i:i+2]
++        new_lines = [
++            "                if level < 2:",
++            "                    # Show offset if we're at month level and January is not included",
++            "                    # but all data is in the same year (year info would be missing otherwise)",
++            "                    if level == 1:",
++            "                        # Check if January is included in the months",
++            "                        jan_included = 1 in tickdate[:, 1]",
++            "                        # Check if all data is in the same year",
++            "                        all_same_year = len(np.unique(tickdate[:, 0])) == 1",
++            "                        if not jan_included and all_same_year:",
++            "                            show_offset = True",
++            "                        else:",
++            "                            show_offset = False",
++            "                    else:",
++            "                        show_offset = False"
++        ]
++        
++        print("\nReplacing:")
++        for line in old_lines:
++            print(f"  {line}")
++        print("\nWith:")
++        for line in new_lines:
++            print(f"  {line}")
++        
++        # Replace the lines
++        lines = lines[:i] + new_lines + lines[i+2:]
++        break
++
++# Write the modified content back
++with open('/testbed/lib/matplotlib/dates.py', 'w') as f:
++    f.write('\n'.join(lines))
++
++print("\nFix implemented successfully!")
+diff --git a/implement_fix.py b/implement_fix.py
+new file mode 100644
+index 0000000000..b0d47dee22
+--- /dev/null
++++ b/implement_fix.py
+@@ -0,0 +1,56 @@
++import matplotlib.dates as mdates
++import numpy as np
++
++# Read the current implementation
++with open('/testbed/lib/matplotlib/dates.py', 'r') as f:
++    content = f.read()
++
++# Find the relevant section and implement the fix
++lines = content.split('\n')
++
++# Find the line with "if level < 2:"
++for i, line in enumerate(lines):
++    if 'if level < 2:' in line and 'show_offset = False' in lines[i+1]:
++        print(f"Found the problematic section at line {i+1}:")
++        print(f"  {line}")
++        print(f"  {lines[i+1]}")
++        
++        # Check if we need to modify this logic
++        # The fix should be to check if we're at level 1 (months) and January is not included
++        # but all data is in the same year, then we should still show the offset
++        
++        # Let's implement the fix
++        old_lines = lines[i:i+2]
++        new_lines = [
++            "                if level < 2:",
++            "                    # Show offset if we're at month level and January is not included",
++            "                    # but all data is in the same year (year info would be missing otherwise)",
++            "                    if level == 1:",
++            "                        # Check if January is included in the months",
++            "                        jan_included = 1 in tickdate[:, 1]",
++            "                        # Check if all data is in the same year",
++            "                        all_same_year = len(np.unique(tickdate[:, 0])) == 1",
++            "                        if not jan_included and all_same_year:",
++            "                            show_offset = True",
++            "                        else:",
++            "                            show_offset = False",
++            "                    else:",
++            "                        show_offset = False"
++        ]
++        
++        print("\nReplacing:")
++        for line in old_lines:
++            print(f"  {line}")
++        print("\nWith:")
++        for line in new_lines:
++            print(f"  {line}")
++        
++        # Replace the lines
++        lines = lines[:i] + new_lines + lines[i+2:]
++        break
++
++# Write the modified content back
++with open('/testbed/lib/matplotlib/dates.py', 'w') as f:
++    f.write('\n'.join(lines))
++
++print("\nFix implemented successfully!")
+diff --git a/lib/matplotlib/dates.py b/lib/matplotlib/dates.py
+index 4d8ddf3ee5..80421ae9df 100644
+--- a/lib/matplotlib/dates.py
++++ b/lib/matplotlib/dates.py
+@@ -798,7 +798,19 @@ class ConciseDateFormatter(ticker.Formatter):
+         for level in range(5, -1, -1):
+             if len(np.unique(tickdate[:, level])) > 1:
+                 if level < 2:
+-                    show_offset = False
++                    # Show offset if we're at month level and January is not included
++                    # but all data is in the same year (year info would be missing otherwise)
++                    if level == 1:
++                        # Check if January is included in the months
++                        jan_included = 1 in tickdate[:, 1]
++                        # Check if all data is in the same year
++                        all_same_year = len(np.unique(tickdate[:, 0])) == 1
++                        if not jan_included and all_same_year:
++                            show_offset = True
++                        else:
++                            show_offset = False
++                    else:
++                        show_offset = False
+                 break
+             elif level == 0:
+                 # all tickdate are the same, so only micros might be different
+diff --git a/reproduce_issue.png b/reproduce_issue.png
+new file mode 100644
+index 0000000000..2036cc8699
+Binary files /dev/null and b/reproduce_issue.png differ
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..46704ff419
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,33 @@
++import matplotlib.pyplot as plt
++import matplotlib.dates as mdates
++from datetime import datetime, timedelta
++
++#create time array
++initial = datetime(2021,2,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++
++#create data array
++data = [-x**2/20000 for x in range(1,200)]
++
++#plot data
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++ax.grid(True)
++ax.set_ylabel("Temperature ($\\degree$C)")
++ax.xaxis.set_major_locator(locator)   
++ax.xaxis.set_major_formatter(formatter)
++fig.autofmt_xdate() #automatically makes the x-labels rotate
++
++# Save the plot to examine the output
++plt.savefig('/testbed/reproduce_issue.png', dpi=100, bbox_inches='tight')
++print("Plot saved as reproduce_issue.png")
++
++# Let's also examine what the formatter produces
++print("Formatter show offset:", formatter.show_offset)
++print("Formatter offset string:", formatter.get_offset())
++
++plt.close()
+diff --git a/test_concise_formatter.py b/test_concise_formatter.py
+new file mode 100644
+index 0000000000..e766835d98
+--- /dev/null
++++ b/test_concise_formatter.py
+@@ -0,0 +1,52 @@
++import matplotlib.pyplot as plt
++import matplotlib.dates as mdates
++from datetime import datetime, timedelta
++
++# Test case 1: Data starting from February (the reported bug)
++initial = datetime(2021,2,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++data = [-x**2/20000 for x in range(1,200)]
++
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++ax.xaxis.set_major_locator(locator)   
++ax.xaxis.set_major_formatter(formatter)
++
++# Get the formatter to compute the ticks
++intervals = locator()
++labels = formatter.format_ticks(intervals)
++
++print("Test case 1 - Data starting from February:")
++print("Ticks:", labels)
++print("Offset:", repr(formatter.get_offset()))
++print()
++
++plt.close()
++
++# Test case 2: Data starting from January (should work fine)
++initial = datetime(2021,1,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++data = [-x**2/20000 for x in range(1,200)]
++
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++ax.xaxis.set_major_locator(locator)   
++ax.xaxis.set_major_formatter(formatter)
++
++# Get the formatter to compute the ticks
++intervals = locator()
++labels = formatter.format_ticks(intervals)
++
++print("Test case 2 - Data starting from January:")
++print("Ticks:", labels)
++print("Offset:", repr(formatter.get_offset()))
++
++plt.close()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..c874aca2d6
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,45 @@
++import matplotlib.pyplot as plt
++import matplotlib.dates as mdates
++from datetime import datetime, timedelta
++
++def test_case(name, start_date, days_range):
++    print(f"\n=== {name} ===")
++    
++    time_array = [start_date + timedelta(days=x) for x in range(days_range)]
++    data = [-x**2/20000 for x in range(len(time_array))]
++
++    fig,ax = plt.subplots()
++    ax.plot(time_array,data) 
++            
++    locator = mdates.AutoDateLocator()
++    formatter = mdates.ConciseDateFormatter(locator)
++
++    ax.xaxis.set_major_locator(locator)   
++    ax.xaxis.set_major_formatter(formatter)
++
++    # Get the formatter to compute the ticks
++    intervals = locator()
++    labels = formatter.format_ticks(intervals)
++
++    print("Ticks:", labels)
++    print("Offset:", repr(formatter.get_offset()))
++    
++    plt.close()
++
++# Test case 1: Original bug case (February start, no January)
++test_case("February start (original bug)", datetime(2021,2,14,0,0,0), 200)
++
++# Test case 2: January start (should still work)
++test_case("January start", datetime(2021,1,14,0,0,0), 200)
++
++# Test case 3: March start (no January, no February)
++test_case("March start", datetime(2021,3,14,0,0,0), 200)
++
++# Test case 4: December start (crosses year boundary)
++test_case("December start (crosses year)", datetime(2021,12,14,0,0,0), 60)
++
++# Test case 5: Multiple years (should not show offset)
++test_case("Multiple years", datetime(2020,6,14,0,0,0), 600)
++
++# Test case 6: Single month (should not show offset)
++test_case("Single month", datetime(2021,3,1,0,0,0), 30)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..e766835d98
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,52 @@
++import matplotlib.pyplot as plt
++import matplotlib.dates as mdates
++from datetime import datetime, timedelta
++
++# Test case 1: Data starting from February (the reported bug)
++initial = datetime(2021,2,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++data = [-x**2/20000 for x in range(1,200)]
++
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++ax.xaxis.set_major_locator(locator)   
++ax.xaxis.set_major_formatter(formatter)
++
++# Get the formatter to compute the ticks
++intervals = locator()
++labels = formatter.format_ticks(intervals)
++
++print("Test case 1 - Data starting from February:")
++print("Ticks:", labels)
++print("Offset:", repr(formatter.get_offset()))
++print()
++
++plt.close()
++
++# Test case 2: Data starting from January (should work fine)
++initial = datetime(2021,1,14,0,0,0)
++time_array = [initial + timedelta(days=x) for x in range(1,200)]
++data = [-x**2/20000 for x in range(1,200)]
++
++fig,ax = plt.subplots()
++ax.plot(time_array,data) 
++        
++locator = mdates.AutoDateLocator()
++formatter = mdates.ConciseDateFormatter(locator)
++
++ax.xaxis.set_major_locator(locator)   
++ax.xaxis.set_major_formatter(formatter)
++
++# Get the formatter to compute the ticks
++intervals = locator()
++labels = formatter.format_ticks(intervals)
++
++print("Test case 2 - Data starting from January:")
++print("Ticks:", labels)
++print("Offset:", repr(formatter.get_offset()))
++
++plt.close()

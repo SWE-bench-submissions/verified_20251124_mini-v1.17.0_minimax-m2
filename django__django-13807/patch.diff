@@ -1,0 +1,415 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..a110e76bb9
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.core.management import call_command
++import json
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # Register this module as an app
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test multiple SQL keyword table names
++sql_keywords = ['order', 'select', 'where', 'from', 'group', 'having']
++
++for keyword in sql_keywords:
++    print(f"\n=== Testing table name: {keyword} ===")
++    
++    # Create a model with SQL keyword table name
++    class TestModel(models.Model):
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = '__main__'
++            db_table = keyword
++    
++    # Create the table
++    try:
++        with connection.schema_editor() as schema_editor:
++            schema_editor.create_model(TestModel)
++        print(f"[OK] Table '{keyword}' created successfully")
++    except Exception as e:
++        print(f"[FAIL] Failed to create table '{keyword}': {e}")
++        continue
++    
++    # Test check_constraints method
++    try:
++        connection.check_constraints([keyword])
++        print(f"[OK] check_constraints worked for table '{keyword}'")
++    except Exception as e:
++        print(f"[FAIL] check_constraints failed for table '{keyword}': {e}")
++    
++    # Test loaddata functionality
++    try:
++        # Create fixture data
++        fixture_data = [
++            {
++                "model": "__main__.testmodel",
++                "pk": 1,
++                "fields": {
++                    "name": f"Test {keyword}"
++                }
++            }
++        ]
++        
++        # Write fixture to file
++        fixture_file = f'fixture_{keyword}.json'
++        with open(fixture_file, 'w') as f:
++            json.dump(fixture_data, f)
++        
++        # Load fixture
++        call_command('loaddata', fixture_file, verbosity=0)
++        print(f"[OK] loaddata worked for table '{keyword}'")
++        
++        # Clean up
++        os.remove(fixture_file)
++        
++    except Exception as e:
++        print(f"[FAIL] loaddata failed for table '{keyword}': {e}")
++        # Clean up on error
++        if os.path.exists(fixture_file):
++            os.remove(fixture_file)
++
++print("\n=== Test completed ===")
+diff --git a/django/db/backends/sqlite3/base.py b/django/db/backends/sqlite3/base.py
+index 2eeaf98c0d..c99ec58145 100644
+--- a/django/db/backends/sqlite3/base.py
++++ b/django/db/backends/sqlite3/base.py
+@@ -327,7 +327,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
+                     violations = cursor.execute('PRAGMA foreign_key_check').fetchall()
+                 else:
+                     violations = chain.from_iterable(
+-                        cursor.execute('PRAGMA foreign_key_check(%s)' % table_name).fetchall()
++                        cursor.execute('PRAGMA foreign_key_check(%s)' % self.ops.quote_name(table_name)).fetchall()
+                         for table_name in table_names
+                     )
+                 # See https://www.sqlite.org/pragma.html#pragma_foreign_key_check
+@@ -339,7 +339,7 @@ class DatabaseWrapper(BaseDatabaseWrapper):
+                     primary_key_column_name = self.introspection.get_primary_key_column(cursor, table_name)
+                     primary_key_value, bad_value = cursor.execute(
+                         'SELECT %s, %s FROM %s WHERE rowid = %%s' % (
+-                            primary_key_column_name, column_name, table_name
++                            primary_key_column_name, column_name, self.ops.quote_name(table_name)
+                         ),
+                         (rowid,),
+                     ).fetchone()
+@@ -368,6 +368,11 @@ class DatabaseWrapper(BaseDatabaseWrapper):
+                             ON (REFERRING.`%s` = REFERRED.`%s`)
+                             WHERE REFERRING.`%s` IS NOT NULL AND REFERRED.`%s` IS NULL
+                             """
++                            %(
++                                primary_key_column_name, column_name, self.ops.quote_name(table_name),
++                                referenced_table_name, column_name, referenced_column_name,
++                                column_name, referenced_column_name,
++                            )
+                             % (
+                                 primary_key_column_name, column_name, table_name,
+                                 referenced_table_name, column_name, referenced_column_name,
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..dcbdece0c8
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.core.management import call_command
++import json
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # Register this module as an app
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++print("=== Testing edge cases ===")
++
++# Test 1: Normal table name (should still work)
++print("\n1. Testing normal table name...")
++class NormalModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++        db_table = 'normal_table'
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(NormalModel)
++
++try:
++    connection.check_constraints(['normal_table'])
++    print("[OK] Normal table name works")
++except Exception as e:
++    print(f"[FAIL] Normal table name failed: {e}")
++
++# Test 2: Table name with special characters
++print("\n2. Testing table name with special characters...")
++class SpecialModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++        db_table = 'table-with-special_chars123'
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SpecialModel)
++
++try:
++    connection.check_constraints(['table-with-special_chars123'])
++    print("[OK] Table name with special characters works")
++except Exception as e:
++    print(f"[FAIL] Table name with special characters failed: {e}")
++
++# Test 3: Test with None table_names (should work without error)
++print("\n3. Testing with None table_names...")
++try:
++    connection.check_constraints(None)
++    print("[OK] None table_names works")
++except Exception as e:
++    print(f"[FAIL] None table_names failed: {e}")
++
++# Test 4: Test with empty list
++print("\n4. Testing with empty table_names list...")
++try:
++    connection.check_constraints([])
++    print("[OK] Empty table_names list works")
++except Exception as e:
++    print(f"[FAIL] Empty table_names list failed: {e}")
++
++# Test 5: Test with already quoted table name
++print("\n5. Testing with already quoted table name...")
++class QuotedModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++        db_table = '"already_quoted"'
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(QuotedModel)
++
++try:
++    connection.check_constraints(['"already_quoted"'])
++    print("[OK] Already quoted table name works")
++except Exception as e:
++    print(f"[FAIL] Already quoted table name failed: {e}")
++
++print("\n=== Edge case testing completed ===")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..0cc8a3225d
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,113 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.core.management import call_command
++import json
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # Register this module as an app
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test with SQL keyword table name and foreign keys to ensure full coverage
++print("=== Testing with foreign key constraints ===")
++
++# Create a model with SQL keyword table name
++class Order(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++        db_table = 'order'
++
++# Create a model that references the SQL keyword table
++class OrderItem(models.Model):
++    order = models.ForeignKey(Order, on_delete=models.CASCADE)
++    item_name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++        db_table = 'order_item'
++
++# Create the tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Order)
++    schema_editor.create_model(OrderItem)
++
++# Create test data
++order = Order.objects.create(name='Test Order')
++OrderItem.objects.create(order=order, item_name='Item 1')
++
++print("Tables created and data inserted successfully")
++
++# Test check_constraints method - this should work now
++try:
++    connection.check_constraints(['order'])
++    print("[OK] check_constraints worked for 'order' table")
++except Exception as e:
++    print(f"[FAIL] check_constraints failed for 'order' table: {e}")
++
++try:
++    connection.check_constraints(['order_item'])
++    print("[OK] check_constraints worked for 'order_item' table")
++except Exception as e:
++    print(f"[FAIL] check_constraints worked for 'order_item' table: {e}")
++
++# Test loaddata functionality
++try:
++    # Create fixture data
++    fixture_data = [
++        {
++            "model": "__main__.order",
++            "pk": 1,
++            "fields": {
++                "name": "Fixture Order"
++            }
++        },
++        {
++            "model": "__main__.orderitem",
++            "pk": 1,
++            "fields": {
++                "order": 1,
++                "item_name": "Fixture Item"
++            }
++        }
++    ]
++    
++    # Write fixture to file
++    fixture_file = 'final_test_fixture.json'
++    with open(fixture_file, 'w') as f:
++        json.dump(fixture_data, f)
++    
++    # Load fixture
++    call_command('loaddata', fixture_file, verbosity=0)
++    print("[OK] loaddata worked successfully")
++    
++    # Clean up
++    os.remove(fixture_file)
++    
++except Exception as e:
++    print(f"[FAIL] loaddata failed: {e}")
++    # Clean up on error
++    if os.path.exists(fixture_file):
++        os.remove(fixture_file)
++
++print("\n=== Final test completed ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..7e12b6db50
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # Register this module as an app
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a model with a SQL keyword table name
++class Order(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++        db_table = 'order'  # This is a SQL keyword
++
++# Create the table
++print("Creating table with SQL keyword name...")
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Order)
++
++# Create some test data
++Order.objects.create(name='Test Order')
++
++# Test the check_constraints method directly
++print("Testing check_constraints with SQL keyword table name...")
++try:
++    connection.check_constraints(['order'])
++    print("SUCCESS: check_constraints worked without error")
++except Exception as e:
++    print(f"ERROR: {e}")
++    print("This demonstrates the issue with SQL keyword table names")

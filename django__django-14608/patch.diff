@@ -1,0 +1,288 @@
+diff --git a/django/forms/formsets.py b/django/forms/formsets.py
+index a89c35599f..f2394cb313 100644
+--- a/django/forms/formsets.py
++++ b/django/forms/formsets.py
+@@ -333,7 +333,7 @@ class BaseFormSet:
+         self._non_form_errors.
+         """
+         self._errors = []
+-        self._non_form_errors = self.error_class()
++        self._non_form_errors = self.error_class(error_class="nonform")
+         empty_forms_count = 0
+ 
+         if not self.is_bound:  # Stop further processing.
+@@ -380,7 +380,7 @@ class BaseFormSet:
+             # Give self.clean() a chance to do cross-form validation.
+             self.clean()
+         except ValidationError as e:
+-            self._non_form_errors = self.error_class(e.error_list)
++            self._non_form_errors = self.error_class(e.error_list, error_class="nonform")
+ 
+     def clean(self):
+         """
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..f03ae2f2ba
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.forms',
++        ],
++        FORM_RENDERER='django.forms.renderers.DjangoTemplates',
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formsets
++from django.core.exceptions import ValidationError
++
++# Create a simple form for testing
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100)
++    email = forms.EmailField()
++
++# Test different types of formsets
++class TestFormSetWithCleanError(formsets.BaseFormSet):
++    def clean(self):
++        """Add a formset-level error."""
++        super().clean()
++        raise ValidationError("This is a formset-level error from clean()")
++
++class TestFormSetWithTooManyForms(formsets.BaseFormSet):
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.validate_max = True
++        self.max_num = 2
++
++class TestFormSetWithTooFewForms(formsets.BaseFormSet):
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.validate_min = True
++        self.min_num = 3
++
++def test_formset_nonform_css_class():
++    print("=== Testing FormSet nonform CSS Class ===")
++    
++    # Test 1: Custom clean() method error
++    print("\n1. Testing custom clean() method error:")
++    TestFormSetClass = formsets.formset_factory(TestForm, formset=TestFormSetWithCleanError)
++    formset = TestFormSetClass(data={
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++    })
++    
++    is_valid = formset.is_valid()
++    non_form_errors = formset.non_form_errors()
++    print(f"Valid: {is_valid}")
++    print(f"Non-form errors HTML: {non_form_errors.as_ul()}")
++    print(f"CSS class: {non_form_errors.error_class}")
++    
++    # Test 2: Too many forms error
++    print("\n2. Testing too many forms error:")
++    TestFormSetClass2 = formsets.formset_factory(TestForm, formset=TestFormSetWithTooManyForms)
++    formset2 = TestFormSetClass2(data={
++        'form-TOTAL_FORMS': '5',  # Exceeds max_num of 2
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++    })
++    
++    is_valid2 = formset2.is_valid()
++    non_form_errors2 = formset2.non_form_errors()
++    print(f"Valid: {is_valid2}")
++    print(f"Non-form errors HTML: {non_form_errors2.as_ul()}")
++    print(f"CSS class: {non_form_errors2.error_class}")
++    
++    # Test 3: Too few forms error
++    print("\n3. Testing too few forms error:")
++    TestFormSetClass3 = formsets.formset_factory(TestForm, formset=TestFormSetWithTooFewForms)
++    formset3 = TestFormSetClass3(data={
++        'form-TOTAL_FORMS': '1',  # Below min_num of 3
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++    })
++    
++    is_valid3 = formset3.is_valid()
++    non_form_errors3 = formset3.non_form_errors()
++    print(f"Valid: {is_valid3}")
++    print(f"Non-form errors HTML: {non_form_errors3.as_ul()}")
++    print(f"CSS class: {non_form_errors3.error_class}")
++    
++    # Test 4: Compare with form behavior
++    print("\n4. Comparing with Form behavior:")
++    form = TestForm(data={})
++    form.is_valid()
++    non_field_errors = form.non_field_errors()
++    print(f"Form non-field errors HTML: {non_field_errors.as_ul()}")
++    print(f"Form CSS class: {non_field_errors.error_class}")
++    
++    # Test 5: Test with multiple errors
++    print("\n5. Testing with multiple non-form errors:")
++    class MultiErrorFormSet(formsets.BaseFormSet):
++        def clean(self):
++            super().clean()
++            raise ValidationError([
++                "First formset error",
++                "Second formset error"
++            ])
++    
++    TestFormSetClass4 = formsets.formset_factory(TestForm, formset=MultiErrorFormSet)
++    formset4 = TestFormSetClass4(data={
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++    })
++    
++    is_valid4 = formset4.is_valid()
++    non_form_errors4 = formset4.non_form_errors()
++    print(f"Valid: {is_valid4}")
++    print(f"Non-form errors HTML: {non_form_errors4.as_ul()}")
++    print(f"CSS class: {non_form_errors4.error_class}")
++
++if __name__ == '__main__':
++    test_formset_nonform_css_class()
+diff --git a/test_formset_nonform.py b/test_formset_nonform.py
+new file mode 100644
+index 0000000000..23a3b694ee
+--- /dev/null
++++ b/test_formset_nonform.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'django.forms',
++        ],
++        FORM_RENDERER='django.forms.renderers.DjangoTemplates',
++    )
++
++django.setup()
++
++from django import forms
++from django.forms import formsets
++from django.core.exceptions import ValidationError
++
++# Create a simple form for testing
++class TestForm(forms.Form):
++    name = forms.CharField(max_length=100)
++    email = forms.EmailField()
++
++# Create a formset that adds a non-form error
++class TestFormSet(formsets.BaseFormSet):
++    def clean(self):
++        """Add a formset-level error."""
++        super().clean()
++        raise ValidationError("This is a formset-level error that should have 'nonform' CSS class")
++
++def test_current_behavior():
++    print("=== Testing Current Behavior ===")
++    
++    # Create formset using factory to get proper attributes
++    TestFormSetClass = formsets.formset_factory(TestForm, formset=TestFormSet)
++    
++    # Create formset with data that triggers the error
++    formset = TestFormSetClass(data={
++        'form-TOTAL_FORMS': '1',
++        'form-INITIAL_FORMS': '0',
++        'form-MIN_NUM_FORMS': '0',
++        'form-MAX_NUM_FORMS': '1000',
++    })
++    
++    # Trigger validation
++    is_valid = formset.is_valid()
++    print(f"Formset is valid: {is_valid}")
++    
++    # Get non-form errors
++    non_form_errors = formset.non_form_errors()
++    print(f"Non-form errors: {non_form_errors}")
++    print(f"Non-form errors HTML: {non_form_errors.as_ul()}")
++    print(f"Non-form errors CSS class: {non_form_errors.error_class}")
++    
++    # Compare with form behavior
++    print("\n=== Comparing with Form Behavior ===")
++    form = TestForm(data={})
++    form.is_valid()
++    non_field_errors = form.non_field_errors()
++    print(f"Form non-field errors: {non_field_errors}")
++    print(f"Form non-field errors HTML: {non_field_errors.as_ul()}")
++    print(f"Form non-field errors CSS class: {non_field_errors.error_class}")
++
++if __name__ == '__main__':
++    test_current_behavior()
+diff --git a/tests/forms_tests/tests/test_formsets.py b/tests/forms_tests/tests/test_formsets.py
+index 889560aa74..a5d79d732e 100644
+--- a/tests/forms_tests/tests/test_formsets.py
++++ b/tests/forms_tests/tests/test_formsets.py
+@@ -985,6 +985,39 @@ class FormsFormsetTestCase(SimpleTestCase):
+         self.assertEqual(formset.non_form_errors(), ['You may only specify a drink once.'])
+ 
+     def test_formset_iteration(self):
++
++    def test_non_form_errors_css_class(self):
++        """Test that non_form_errors() returns ErrorList with nonform CSS class."""
++        data = {
++            "drinks-TOTAL_FORMS": "2",
++            "drinks-INITIAL_FORMS": "0",
++            "drinks-MIN_NUM_FORMS": "0",
++            "drinks-MAX_NUM_FORMS": "0",
++            "drinks-0-name": "Gin and Tonic",
++            "drinks-1-name": "Gin and Tonic",
++        }
++        formset = FavoriteDrinksFormSet(data, prefix="drinks")
++        self.assertFalse(formset.is_valid())
++        non_form_errors = formset.non_form_errors()
++        # Check that the CSS class includes "nonform"
++        self.assertIn("nonform", non_form_errors.error_class)
++        # Check that the HTML output includes the CSS class
++        html = non_form_errors.as_ul()
++        self.assertIn("class=\"errorlist nonform\"", html)
++        # Test with too many forms error
++        data_max = {
++            "form-TOTAL_FORMS": "1001",
++            "form-INITIAL_FORMS": "0",
++            "form-MIN_NUM_FORMS": "0",
++            "form-MAX_NUM_FORMS": "0",
++        }
++        formset_max = FavoriteDrinksFormSet(data=data_max)
++        self.assertFalse(formset_max.is_valid())
++        non_form_errors_max = formset_max.non_form_errors()
++        self.assertIn("nonform", non_form_errors_max.error_class)
++        html_max = non_form_errors_max.as_ul()
++        self.assertIn("class=\"errorlist nonform\"", html_max)
++
+         """Formset instances are iterable."""
+         ChoiceFormset = formset_factory(Choice, extra=3)
+         formset = ChoiceFormset()

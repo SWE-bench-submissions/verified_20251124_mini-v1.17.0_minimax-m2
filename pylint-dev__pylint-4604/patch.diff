@@ -1,0 +1,383 @@
+diff --git a/debug_type_annotations.py b/debug_type_annotations.py
+new file mode 100644
+index 000000000..d6263316c
+--- /dev/null
++++ b/debug_type_annotations.py
+@@ -0,0 +1,29 @@
++import astroid
++
++code = '''
++X = ...  # type: abc.ABC
++Y = ...  # type: ABC
++Z = ...  # type: typing.List[abc.ABC]
++'''
++
++tree = astroid.parse(code)
++
++for i, node in enumerate(tree.body):
++    print(f"\n=== Node {i}: {node} ===")
++    print(f"Type annotation: {node.type_annotation}")
++    if node.type_annotation:
++        print(f"Type annotation type: {type(node.type_annotation)}")
++        
++        # Check if it's an Attribute node
++        if isinstance(node.type_annotation, astroid.Attribute):
++            print(f"  Attribute: {node.type_annotation.attrname}")
++            print(f"  Expression: {node.type_annotation.expr}")
++            print(f"  Expression type: {type(node.type_annotation.expr)}")
++            if isinstance(node.type_annotation.expr, astroid.Name):
++                print(f"  Expression name: {node.type_annotation.expr.name}")
++        
++        # Check all Name nodes
++        name_nodes = list(node.type_annotation.nodes_of_class(astroid.Name))
++        print(f"Name nodes: {name_nodes}")
++        for name_node in name_nodes:
++            print(f"  Name: {name_node.name}")
+diff --git a/fix_bug.py b/fix_bug.py
+new file mode 100644
+index 000000000..6ec959847
+--- /dev/null
++++ b/fix_bug.py
+@@ -0,0 +1,41 @@
++# Fix the bug in _store_type_annotation_node method
++
++import sys
++
++# Read the current file
++with open('/testbed/pylint/checkers/variables.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the method and fix it
++in_method = False
++method_start = None
++for i, line in enumerate(lines):
++    if 'def _store_type_annotation_node(self, type_annotation):' in line:
++        method_start = i
++        in_method = True
++        continue
++    
++    if in_method and 'def ' in line and method_start != i:
++        # End of method, break
++        break
++    
++    if in_method and 'if not isinstance(type_annotation, astroid.Subscript):' in line:
++        # Replace this line to remove the early return
++        lines[i] = '        # Process all type annotations to extract Name nodes\n'
++        # Add the processing for non-Subscript nodes that was missing
++        lines.insert(i+1, '        # Handle typing module optimization for Subscript nodes\n')
++        lines.insert(i+2, '        if isinstance(type_annotation, astroid.Subscript):\n')
++        lines.insert(i+3, '            if (\n')
++        lines.insert(i+4, '                isinstance(type_annotation.value, astroid.Attribute)\n')
++        lines.insert(i+5, '                and isinstance(type_annotation.value.expr, astroid.Name)\n')
++        lines.insert(i+6, '                and type_annotation.value.expr.name == TYPING_MODULE\n')
++        lines.insert(i+7, '            ):\n')
++        lines.insert(i+8, '                self._type_annotation_names.append(TYPING_MODULE)\n')
++        lines.insert(i+9, '                return\n')
++        break
++
++# Write the fixed file
++with open('/testbed/pylint/checkers/variables.py', 'w') as f:
++    f.writelines(lines)
++
++print("Fixed the bug in _store_type_annotation_node method")
+diff --git a/fix_method.py b/fix_method.py
+new file mode 100644
+index 000000000..f3358ffc8
+--- /dev/null
++++ b/fix_method.py
+@@ -0,0 +1,47 @@
++import sys
++
++# Read the current file
++with open('/testbed/pylint/checkers/variables.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic lines and replace them
++old_lines = '''        if not isinstance(type_annotation, astroid.Subscript):
++            return
++
++        if (
++            isinstance(type_annotation.value, astroid.Attribute)
++            and isinstance(type_annotation.value.expr, astroid.Name)
++            and type_annotation.value.expr.name == TYPING_MODULE
++        ):
++            self._type_annotation_names.append(TYPING_MODULE)
++            return'''
++
++new_lines = '''        # Handle typing module optimization for Subscript nodes
++        if isinstance(type_annotation, astroid.Subscript):
++            if (
++                isinstance(type_annotation.value, astroid.Attribute)
++                and isinstance(type_annotation.value.expr, astroid.Name)
++                and type_annotation.value.expr.name == TYPING_MODULE
++            ):
++                self._type_annotation_names.append(TYPING_MODULE)
++                return'''
++
++# Replace the content
++if old_lines in content:
++    content = content.replace(old_lines, new_lines)
++    print("Replaced the problematic code")
++else:
++    print("Could not find the exact code to replace")
++    print("Looking for the method...")
++    start = content.find("def _store_type_annotation_node")
++    end = content.find("def _store_type_annotation_names", start)
++    if start != -1 and end != -1:
++        print("Found method boundaries")
++        print(content[start:end])
++    sys.exit(1)
++
++# Write back to file
++with open('/testbed/pylint/checkers/variables.py', 'w') as f:
++    f.write(content)
++
++print("Method fixed successfully")
+diff --git a/fix_none_check.py b/fix_none_check.py
+new file mode 100644
+index 000000000..730a4074d
+--- /dev/null
++++ b/fix_none_check.py
+@@ -0,0 +1,31 @@
++import sys
++
++# Read the current file
++with open('/testbed/pylint/checkers/variables.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic line and fix it
++old_line = '''        self._type_annotation_names.extend(
++            annotation.name
++            for annotation in type_annotation.nodes_of_class(astroid.Name)
++        )'''
++
++new_line = '''        if type_annotation is not None:
++            self._type_annotation_names.extend(
++                annotation.name
++                for annotation in type_annotation.nodes_of_class(astroid.Name)
++            )'''
++
++# Replace the content
++if old_line in content:
++    content = content.replace(old_line, new_line)
++    print("Added None check")
++else:
++    print("Could not find the exact line to replace")
++    sys.exit(1)
++
++# Write back to file
++with open('/testbed/pylint/checkers/variables.py', 'w') as f:
++    f.write(content)
++
++print("Fixed None check")
+diff --git a/fix_visit_arguments.py b/fix_visit_arguments.py
+new file mode 100644
+index 000000000..7dd857c48
+--- /dev/null
++++ b/fix_visit_arguments.py
+@@ -0,0 +1,29 @@
++import sys
++
++# Read the current file
++with open('/testbed/pylint/checkers/variables.py', 'r') as f:
++    content = f.read()
++
++# Find the visit_arguments method and fix it
++old_lines = '''    def visit_arguments(self, node):
++        for annotation in node.type_comment_args:
++            self._store_type_annotation_node(annotation)'''
++
++new_lines = '''    def visit_arguments(self, node):
++        for annotation in node.type_comment_args:
++            if annotation is not None:
++                self._store_type_annotation_node(annotation)'''
++
++# Replace the content
++if old_lines in content:
++    content = content.replace(old_lines, new_lines)
++    print("Fixed visit_arguments method")
++else:
++    print("Could not find visit_arguments method")
++    sys.exit(1)
++
++# Write back to file
++with open('/testbed/pylint/checkers/variables.py', 'w') as f:
++    f.write(content)
++
++print("Fixed visit_arguments method")
+diff --git a/pylint/checkers/variables.py b/pylint/checkers/variables.py
+index 3ddafd599..6f784b734 100644
+--- a/pylint/checkers/variables.py
++++ b/pylint/checkers/variables.py
+@@ -1247,7 +1247,8 @@ class VariablesChecker(BaseChecker):
+ 
+     def visit_arguments(self, node):
+         for annotation in node.type_comment_args:
+-            self._store_type_annotation_node(annotation)
++            if annotation is not None:
++                self._store_type_annotation_node(annotation)
+ 
+     # Relying on other checker's options, which might not have been initialized yet.
+     @astroid.decorators.cachedproperty
+@@ -1826,21 +1827,21 @@ class VariablesChecker(BaseChecker):
+             self._type_annotation_names.append(type_annotation.name)
+             return
+ 
+-        if not isinstance(type_annotation, astroid.Subscript):
+-            return
+-
+-        if (
+-            isinstance(type_annotation.value, astroid.Attribute)
+-            and isinstance(type_annotation.value.expr, astroid.Name)
+-            and type_annotation.value.expr.name == TYPING_MODULE
+-        ):
+-            self._type_annotation_names.append(TYPING_MODULE)
+-            return
++        # Handle typing module optimization for Subscript nodes
++        if isinstance(type_annotation, astroid.Subscript):
++            if (
++                isinstance(type_annotation.value, astroid.Attribute)
++                and isinstance(type_annotation.value.expr, astroid.Name)
++                and type_annotation.value.expr.name == TYPING_MODULE
++            ):
++                self._type_annotation_names.append(TYPING_MODULE)
++                return
+ 
+-        self._type_annotation_names.extend(
+-            annotation.name
+-            for annotation in type_annotation.nodes_of_class(astroid.Name)
+-        )
++        if type_annotation is not None:
++            self._type_annotation_names.extend(
++                annotation.name
++                for annotation in type_annotation.nodes_of_class(astroid.Name)
++            )
+ 
+     def _store_type_annotation_names(self, node):
+         type_annotation = node.type_annotation
+diff --git a/replace_method.py b/replace_method.py
+new file mode 100644
+index 000000000..d10a568e2
+--- /dev/null
++++ b/replace_method.py
+@@ -0,0 +1,44 @@
++import sys
++import re
++
++# Read the current file
++with open('/testbed/pylint/checkers/variables.py', 'r') as f:
++    content = f.read()
++
++# Create the new method
++new_method = '''    def _store_type_annotation_node(self, type_annotation):
++        """Given a type annotation, store all the name nodes it refers to"""
++        if isinstance(type_annotation, astroid.Name):
++            self._type_annotation_names.append(type_annotation.name)
++            return
++
++        if isinstance(type_annotation, astroid.Subscript):
++            if (
++                isinstance(type_annotation.value, astroid.Attribute)
++                and isinstance(type_annotation.value.expr, astroid.Name)
++                and type_annotation.value.expr.name == TYPING_MODULE
++            ):
++                self._type_annotation_names.append(TYPING_MODULE)
++                return
++
++        self._type_annotation_names.extend(
++            annotation.name
++            for annotation in type_annotation.nodes_of_class(astroid.Name)
++        )
++'''
++
++# Use regex to find and replace the method
++pattern = r'    def _store_type_annotation_node\(self, type_annotation\):.*?def _store_type_annotation_names\(self, node\):'
++match = re.search(pattern, content, re.DOTALL)
++if not match:
++    print("Could not find method to replace")
++    sys.exit(1)
++
++# Replace the matched content
++new_content = content[:match.start()] + new_method + content[match.end()-32:]
++
++# Write back to file
++with open('/testbed/pylint/checkers/variables.py', 'w') as f:
++    f.write(new_content)
++
++print("Method replaced successfully")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..d3eeb3450
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,15 @@
++"""Test edge cases for type annotation handling."""
++
++import abc
++from abc import ABC
++import typing
++
++# Test cases
++X = ...  # type: abc.ABC
++Y = ...  # type: ABC
++Z = ...  # type: typing.List[abc.ABC]
++W = ...  # type: typing.Dict[str, abc.ABC]
++V = ...  # type: typing.Optional[abc.ABC]
++
++# Should still report unused for truly unused imports
++import unused_module
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 000000000..0df881939
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,7 @@
++"""Docstring."""
++
++import abc
++from abc import ABC
++
++X = ...  # type: abc.ABC
++Y = ...  # type: ABC
+diff --git a/test_more_cases.py b/test_more_cases.py
+new file mode 100644
+index 000000000..c8ec27440
+--- /dev/null
++++ b/test_more_cases.py
+@@ -0,0 +1,23 @@
++"""Test more edge cases."""
++
++import collections
++from collections import defaultdict
++import sys
++
++# Test various type annotation patterns
++A = ...  # type: collections.abc.Mapping
++B = ...  # type: defaultdict
++C = ...  # type: collections.abc.MutableMapping[collections.abc.Mapping]
++D = ...  # type: sys.modules
++
++# Test nested type annotations
++E = ...  # type: typing.Union[collections.abc.Mapping, abc.ABC]
++F = ...  # type: typing.Optional[abc.ABC]
++
++# Test function type comments
++def func(x):  # type: (abc.ABC) -> abc.ABC
++    return x
++
++# Test class type comments  
++class MyClass:  # type: ignore
++    attr = ...  # type: abc.ABC
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 000000000..0df881939
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,7 @@
++"""Docstring."""
++
++import abc
++from abc import ABC
++
++X = ...  # type: abc.ABC
++Y = ...  # type: ABC

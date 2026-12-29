@@ -1,0 +1,909 @@
+diff --git a/check_options.py b/check_options.py
+new file mode 100644
+index 00000000..1179274f
+--- /dev/null
++++ b/check_options.py
+@@ -0,0 +1,5 @@
++import xarray as xr
++
++# Check what the default keep_attrs setting is
++print("Default options:")
++print(xr.get_options())
+diff --git a/debug_attrs.py b/debug_attrs.py
+new file mode 100644
+index 00000000..7cce9f0d
+--- /dev/null
++++ b/debug_attrs.py
+@@ -0,0 +1,43 @@
++import numpy as np
++import xarray as xr
++from xarray.core.computation import apply_ufunc
++from xarray.core import duck_array_ops
++
++# Let's trace what happens
++print("Testing duck_array_ops.where directly:")
++cond = xr.DataArray([True, False])
++x = xr.DataArray([1, 2])
++y = xr.DataArray([3, 4])
++
++x.attrs['test'] = 'attr'
++print(f"x.attrs: {x.attrs}")
++
++# Test duck_array_ops.where directly
++result = duck_array_ops.where(cond, x, y)
++print(f"duck_array_ops.where result: {result}")
++print(f"duck_array_ops.where result attrs: {result.attrs if hasattr(result, 'attrs') else 'no attrs'}")
++print()
++
++# Test apply_ufunc with keep_attrs=True
++print("Testing apply_ufunc with keep_attrs=True:")
++result2 = apply_ufunc(
++    duck_array_ops.where,
++    cond,
++    x,
++    y,
++    keep_attrs=True,
++)
++print(f"apply_ufunc result: {result2}")
++print(f"apply_ufunc result attrs: {result2.attrs}")
++print()
++
++# Test apply_ufunc without keep_attrs
++print("Testing apply_ufunc without keep_attrs:")
++result3 = apply_ufunc(
++    duck_array_ops.where,
++    cond,
++    x,
++    y,
++)
++print(f"apply_ufunc result: {result3}")
++print(f"apply_ufunc result attrs: {result3.attrs}")
+diff --git a/debug_attrs2.py b/debug_attrs2.py
+new file mode 100644
+index 00000000..8710c576
+--- /dev/null
++++ b/debug_attrs2.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import xarray as xr
++from xarray.core.computation import apply_ufunc
++from xarray.core import duck_array_ops
++
++# Let's trace what happens with different arguments
++print("Testing with x having attrs:")
++cond = xr.DataArray([True, False])
++x = xr.DataArray([1, 2])
++y = xr.DataArray([3, 4])
++
++x.attrs['test'] = 'attr'
++print(f"x.attrs: {x.attrs}")
++print(f"y.attrs: {y.attrs}")
++print(f"cond.attrs: {cond.attrs}")
++
++# Test apply_ufunc with keep_attrs=True
++print("\nTesting apply_ufunc with keep_attrs=True:")
++result = apply_ufunc(
++    duck_array_ops.where,
++    cond,
++    x,
++    y,
++    keep_attrs=True,
++)
++print(f"apply_ufunc result attrs: {result.attrs}")
++
++# Test with only x having attrs
++print("\nTesting with only x having attrs:")
++result2 = apply_ufunc(
++    duck_array_ops.where,
++    cond,
++    x,
++    y,
++    keep_attrs=True,
++)
++print(f"apply_ufunc result attrs: {result2.attrs}")
++
++# Test the order of arguments
++print("\nTesting argument order:")
++result3 = apply_ufunc(
++    duck_array_ops.where,
++    x,  # x is first after func
++    cond,  # cond is second
++    y,  # y is third
++    keep_attrs=True,
++)
++print(f"apply_ufunc result attrs: {result3.attrs}")
+diff --git a/debug_final.py b/debug_final.py
+new file mode 100644
+index 00000000..4397a68d
+--- /dev/null
++++ b/debug_final.py
+@@ -0,0 +1,43 @@
++import numpy as np
++import xarray as xr
++from xarray.core.computation import apply_ufunc
++from xarray.core import duck_array_ops
++
++# Test the exact implementation
++def _where_wrapper(x_data, cond_data, y_data):
++    """Wrapper to reorder arguments so x comes first for attribute preservation."""
++    return duck_array_ops.where(cond_data, x_data, y_data)
++
++# Test case 1: Simple case from the PR description
++print("Test case 1: Simple case")
++da = xr.DataArray(1)
++da.attrs['foo'] = 'bar'
++print(f"Original attrs: {da.attrs}")
++
++result = apply_ufunc(
++    _where_wrapper,
++    da,  # x
++    da==0,  # cond
++    -1,  # y
++    keep_attrs=True,
++)
++print(f"Result attrs: {result.attrs}")
++print(f"Expected: {{'foo': 'bar'}}, Got: {result.attrs}")
++print()
++
++# Test case 2: More complex case
++print("Test case 2: More complex case")
++data = xr.DataArray(np.ones([10,10], dtype=np.int8))
++data.attrs["attr_1"] = "test1"
++data.attrs["attr_2"] = "test2"
++print(f"Original attrs: {data.attrs}")
++
++data2 = apply_ufunc(
++    _where_wrapper,
++    data,  # x
++    data == 1,  # cond
++    5,  # y
++    keep_attrs=True,
++)
++print(f"Result attrs: {data2.attrs}")
++print(f"Expected: {{'attr_1': 'test1', 'attr_2': 'test2'}}, Got: {data2.attrs}")
+diff --git a/debug_import.py b/debug_import.py
+new file mode 100644
+index 00000000..dc93acb2
+--- /dev/null
++++ b/debug_import.py
+@@ -0,0 +1,26 @@
++import sys
++import os
++
++# Remove xarray from sys.modules to force fresh import
++modules_to_remove = [key for key in list(sys.modules.keys()) if key.startswith('xarray')]
++for module in modules_to_remove:
++    del sys.modules[module]
++
++# Remove any .pyc files
++os.system('find /testbed -name "*.pyc" -delete 2>/dev/null')
++os.system('find /testbed -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null')
++
++# Now import and test
++import numpy as np
++import xarray as xr
++
++# Check the function directly
++import xarray.core.computation as comp
++print("Function source check:")
++source = comp.where.__code__.co_names
++print("Function uses these names:", source)
++
++# Let's also check if our wrapper function is in the bytecode
++import dis
++print("\nFunction bytecode:")
++dis.dis(comp.where)
+diff --git a/debug_numpy_where.py b/debug_numpy_where.py
+new file mode 100644
+index 00000000..b701c271
+--- /dev/null
++++ b/debug_numpy_where.py
+@@ -0,0 +1,10 @@
++import numpy as np
++
++# Let's see what numpy.where does
++cond = np.array([True, False])
++x = np.array([1, 2])
++y = np.array([3, 4])
++
++result = np.where(cond, x, y)
++print(f"numpy.where result: {result}")
++print("numpy.where doesn't have attributes, so this is expected")
+diff --git a/debug_signature.py b/debug_signature.py
+new file mode 100644
+index 00000000..d6e52c1f
+--- /dev/null
++++ b/debug_signature.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import xarray as xr
++from xarray.core.computation import apply_ufunc
++from xarray.core import duck_array_ops
++
++# Let's understand the signature
++print("Testing signature understanding:")
++
++cond = xr.DataArray([True, False])
++x = xr.DataArray([1, 2])
++y = xr.DataArray([3, 4])
++
++x.attrs['from_x'] = 'x_attr'
++y.attrs['from_y'] = 'y_attr'
++
++print(f"x.attrs: {x.attrs}")
++print(f"y.attrs: {y.attrs}")
++
++# Test what happens when we put x in different positions
++print("\nTest 1: x in second position (normal order)")
++result1 = apply_ufunc(
++    duck_array_ops.where,
++    cond,
++    x,
++    y,
++    keep_attrs=True,
++)
++print(f"Result attrs: {result1.attrs}")
++
++print("\nTest 2: x in first position")
++result2 = apply_ufunc(
++    duck_array_ops.where,
++    x,  # x in first position
++    cond,  # cond in second
++    y,  # y in third
++    keep_attrs=True,
++)
++print(f"Result attrs: {result2.attrs}")
++
++print("\nTest 3: x in third position")
++result3 = apply_ufunc(
++    duck_array_ops.where,
++    y,  # y in first
++    cond,  # cond in second
++    x,  # x in third
++    keep_attrs=True,
++)
++print(f"Result attrs: {result3.attrs}")
+diff --git a/debug_step_by_step.py b/debug_step_by_step.py
+new file mode 100644
+index 00000000..a6378f8e
+--- /dev/null
++++ b/debug_step_by_step.py
+@@ -0,0 +1,68 @@
++import sys
++import os
++
++# Remove xarray from sys.modules to force fresh import
++modules_to_remove = [key for key in list(sys.modules.keys()) if key.startswith('xarray')]
++for module in modules_to_remove:
++    del sys.modules[module]
++
++# Remove any .pyc files
++os.system('find /testbed -name "*.pyc" -delete 2>/dev/null')
++os.system('find /testbed -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null')
++
++# Now import and test
++import numpy as np
++import xarray as xr
++from xarray.core.computation import apply_ufunc
++from xarray.core import duck_array_ops
++
++print("Step by step debugging...")
++
++# Test case 1: Simple case
++da = xr.DataArray(1)
++da.attrs['foo'] = 'bar'
++print(f"Original da: {da}")
++print(f"Original attrs: {da.attrs}")
++
++# Test 1: Call apply_ufunc directly with our wrapper
++def _where_wrapper(x_data, cond_data, y_data):
++    print(f"Wrapper called: x_data={x_data}, cond_data={cond_data}, y_data={y_data}")
++    return duck_array_ops.where(cond_data, x_data, y_data)
++
++print("\n1. Direct apply_ufunc call:")
++result1 = apply_ufunc(
++    _where_wrapper,
++    da,  # x
++    da==0,  # cond  
++    -1,  # y
++    keep_attrs=True,
++)
++print(f"Result attrs: {result1.attrs}")
++
++# Test 2: Test xr.where
++print("\n2. xr.where call:")
++result2 = xr.where(da==0, -1, da)
++print(f"Result attrs: {result2.attrs}")
++
++# Test 3: Let's manually trace through the logic
++print("\n3. Manual trace:")
++
++# Simulate what xr.where does
++cond = da==0
++x = da
++y = -1
++
++print(f"Input: cond={cond.values}, x={x.values}, y={y}")
++
++# Call the wrapper directly
++result3 = _where_wrapper(x, cond, y)
++print(f"Direct wrapper result: {result3}")
++print(f"Type: {type(result3)}")
++
++# Now apply apply_ufunc to that
++result4 = apply_ufunc(
++    lambda x_data, cond_data, y_data: duck_array_ops.where(cond_data, x_data, y_data),
++    x, cond, y,
++    keep_attrs=True,
++)
++print(f"Lambda with apply_ufunc result attrs: {result4.attrs}")
+diff --git a/debug_where.py b/debug_where.py
+new file mode 100644
+index 00000000..913e5eb8
+--- /dev/null
++++ b/debug_where.py
+@@ -0,0 +1,35 @@
++import numpy as np
++import xarray as xr
++
++# Test case 1: Simple case from the PR description
++print("Test case 1: Simple case")
++da = xr.DataArray(1)
++da.attrs['foo'] = 'bar'
++print(f"Original da: {da}")
++print(f"Original attrs: {da.attrs}")
++
++result = xr.where(da==0, -1, da)
++print(f"Result: {result}")
++print(f"Result attrs: {result.attrs}")
++print(f"Expected: {{'foo': 'bar'}}, Got: {result.attrs}")
++print()
++
++# Let's also test with the method version
++print("Test case 1b: Using method version")
++da2 = xr.DataArray(1)
++da2.attrs['foo'] = 'bar'
++result2 = da2.where(da2==0, -1)
++print(f"Method result attrs: {result2.attrs}")
++print()
++
++# Test case 2: More complex case from the PR description
++print("Test case 2: More complex case")
++data = xr.DataArray(np.ones([10,10], dtype=np.int8))
++data.attrs["attr_1"] = "test1"
++data.attrs["attr_2"] = "test2"
++print(f"Original attrs: {data.attrs}")
++
++data2 = xr.where(data == 1, 5, 0)
++print(f"Result attrs: {data2.attrs}")
++print(f"Expected: {{'attr_1': 'test1', 'attr_2': 'test2'}}, Got: {data2.attrs}")
++print(f"Original dtype: {data.dtype}, Result dtype: {data2.dtype}")
+diff --git a/debug_where_detailed.py b/debug_where_detailed.py
+new file mode 100644
+index 00000000..8d9e9219
+--- /dev/null
++++ b/debug_where_detailed.py
+@@ -0,0 +1,58 @@
++import sys
++import os
++
++# Remove xarray from sys.modules to force fresh import
++modules_to_remove = [key for key in list(sys.modules.keys()) if key.startswith('xarray')]
++for module in modules_to_remove:
++    del sys.modules[module]
++
++# Remove any .pyc files
++os.system('find /testbed -name "*.pyc" -delete 2>/dev/null')
++os.system('find /testbed -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null')
++
++# Now import and test
++import numpy as np
++import xarray as xr
++from xarray.core.computation import apply_ufunc
++from xarray.core import duck_array_ops
++
++print("Testing xr.where with detailed debugging...")
++
++# Test case 1: Simple case
++print("\n1. Simple case:")
++da = xr.DataArray(1)
++da.attrs['foo'] = 'bar'
++print(f"   Original da: {da}")
++print(f"   Original attrs: {da.attrs}")
++
++# Let's test the wrapper function directly first
++def _where_wrapper(x_data, cond_data, y_data):
++    print(f"   Wrapper called with x_data={x_data}, cond_data={cond_data}, y_data={y_data}")
++    return duck_array_ops.where(cond_data, x_data, y_data)
++
++# Test the wrapper directly
++print("\n   Testing wrapper directly:")
++result_direct = apply_ufunc(
++    _where_wrapper,
++    da,  # x
++    da==0,  # cond
++    -1,  # y
++    keep_attrs=True,
++)
++print(f"   Direct wrapper result attrs: {result_direct.attrs}")
++
++# Test the actual xr.where function
++print("\n   Testing xr.where:")
++result = xr.where(da==0, -1, da)
++print(f"   xr.where result attrs: {result.attrs}")
++
++# Let's also test what happens if we call the function manually
++print("\n   Manual call to where function:")
++result_manual = apply_ufunc(
++    duck_array_ops.where,
++    da==0,  # cond first (old way)
++    da,  # x second
++    -1,  # y third
++    keep_attrs=True,
++)
++print(f"   Manual call result attrs: {result_manual.attrs}")
+diff --git a/debug_wrapper.py b/debug_wrapper.py
+new file mode 100644
+index 00000000..972d3f06
+--- /dev/null
++++ b/debug_wrapper.py
+@@ -0,0 +1,32 @@
++import numpy as np
++import xarray as xr
++from xarray.core.computation import apply_ufunc
++from xarray.core import duck_array_ops
++
++# Create a wrapper function that reorders arguments
++def where_wrapper(x, cond, y):
++    """Wrapper to reorder arguments so x comes first for attribute preservation"""
++    return duck_array_ops.where(cond, x, y)
++
++# Test the wrapper
++cond = xr.DataArray([True, False])
++x = xr.DataArray([1, 2])
++y = xr.DataArray([3, 4])
++
++x.attrs['from_x'] = 'x_attr'
++y.attrs['from_y'] = 'y_attr'
++
++print(f"x.attrs: {x.attrs}")
++print(f"y.attrs: {y.attrs}")
++
++# Test with wrapper
++print("\nTest with wrapper (x, cond, y order):")
++result = apply_ufunc(
++    where_wrapper,
++    x,  # x first
++    cond,  # cond second
++    y,  # y third
++    keep_attrs=True,
++)
++print(f"Result attrs: {result.attrs}")
++print(f"Result values: {result.values}")
+diff --git a/fix_where.py b/fix_where.py
+new file mode 100644
+index 00000000..92b42f92
+--- /dev/null
++++ b/fix_where.py
+@@ -0,0 +1,43 @@
++import os
++
++# Read the current file
++with open('/testbed/xarray/core/computation.py', 'r') as f:
++    content = f.read()
++
++# Find the where function and replace it
++old_where = '''    # alignment for three arguments is complicated, so don't support it yet
++    return apply_ufunc(
++        duck_array_ops.where,
++        cond,
++        x,
++        y,
++        join="exact",
++        dataset_join="exact",
++        dask="allowed",
++    )'''
++
++new_where = '''    # alignment for three arguments is complicated, so don't support it yet
++    # Reorder arguments so data comes first, condition last for attribute preservation
++    def _where_wrapper(y_data, x_data, cond_data):
++        """Wrapper to reorder arguments for proper attribute preservation."""
++        return duck_array_ops.where(cond_data, x_data, y_data)
++    
++    return apply_ufunc(
++        _where_wrapper,
++        y,  # y first (most likely to have attributes)
++        x,  # x second  
++        cond,  # cond last (least likely to have attributes)
++        join="exact",
++        dataset_join="exact",
++        dask="allowed",
++        keep_attrs=True,
++    )'''
++
++# Replace the function
++new_content = content.replace(old_where, new_where)
++
++# Write the updated content back
++with open('/testbed/xarray/core/computation.py', 'w') as f:
++    f.write(new_content)
++
++print("Updated where function successfully!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..4719df38
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,24 @@
++import numpy as np
++import xarray as xr
++
++# Test case 1: Simple case from the PR description
++print("Test case 1: Simple case")
++da = xr.DataArray(1)
++da.attrs['foo'] = 'bar'
++result = xr.where(da==0, -1, da)
++print(f"Original attrs: {da.attrs}")
++print(f"Result attrs: {result.attrs}")
++print(f"Expected: {{'foo': 'bar'}}, Got: {result.attrs}")
++print()
++
++# Test case 2: More complex case from the PR description
++print("Test case 2: More complex case")
++data = xr.DataArray(np.ones([10,10], dtype=np.int8))
++data.attrs["attr_1"] = "test1"
++data.attrs["attr_2"] = "test2"
++print(f"Original attrs: {data.attrs}")
++
++data2 = xr.where(data == 1, 5, 0)
++print(f"Result attrs: {data2.attrs}")
++print(f"Expected: {{'attr_1': 'test1', 'attr_2': 'test2'}}, Got: {data2.attrs}")
++print(f"Original dtype: {data.dtype}, Result dtype: {data2.dtype}")
+diff --git a/reset_where.py b/reset_where.py
+new file mode 100644
+index 00000000..ca430885
+--- /dev/null
++++ b/reset_where.py
+@@ -0,0 +1,53 @@
++import os
++
++# Read the current file
++with open('/testbed/xarray/core/computation.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the where function and replace it with a simpler working version
++new_function = '''    # alignment for three arguments is complicated, so don't support it yet
++    def _where_wrapper(x_data, cond_data, y_data):
++        """Wrapper to reorder arguments so x comes first for attribute preservation."""
++        return duck_array_ops.where(cond_data, x_data, y_data)
++    
++    return apply_ufunc(
++        _where_wrapper,
++        y,  # Put y first so its attributes are preserved
++        x,  # Put x second  
++        cond,  # Put cond last
++        join="exact",
++        dataset_join="exact",
++        dask="allowed",
++        keep_attrs=True,
++    )'''
++
++# Find the function and replace it
++in_function = False
++new_lines = []
++for i, line in enumerate(lines):
++    if i >= 1810 and i < 1850:  # Rough range of the function
++        if 'def where(cond, x, y):' in line:
++            in_function = True
++            new_lines.append(line)
++        elif in_function:
++            if line.strip().startswith('def ') and 'where' not in line:
++                # We've hit the next function
++                in_function = False
++                new_lines.append(line)
++            elif i == 1845:  # End of our replacement zone
++                new_lines.append(new_function + '\n')
++            elif i > 1810 and i < 1845:
++                # Skip lines in the old function
++                continue
++            else:
++                new_lines.append(line)
++        else:
++            new_lines.append(line)
++    else:
++        new_lines.append(line)
++
++# Write the updated content back
++with open('/testbed/xarray/core/computation.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Reset where function to simpler version!")
+diff --git a/test_where_fix.py b/test_where_fix.py
+new file mode 100644
+index 00000000..044179b5
+--- /dev/null
++++ b/test_where_fix.py
+@@ -0,0 +1,43 @@
++import os
++import sys
++
++# Remove xarray from sys.modules to force fresh import
++modules_to_remove = [key for key in list(sys.modules.keys()) if key.startswith('xarray')]
++for module in modules_to_remove:
++    del sys.modules[module]
++
++# Remove any .pyc files
++os.system('find /testbed -name "*.pyc" -delete 2>/dev/null')
++os.system('find /testbed -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null')
++
++# Now import and test
++import numpy as np
++import xarray as xr
++
++print("Testing xr.where attribute preservation...")
++
++# Test case 1: Simple case
++print("\n1. Simple case:")
++da = xr.DataArray(1)
++da.attrs['foo'] = 'bar'
++print(f"   Original attrs: {da.attrs}")
++
++result = xr.where(da==0, -1, da)
++print(f"   Result attrs: {result.attrs}")
++print(f"   Success: {result.attrs == da.attrs}")
++
++# Test case 2: More complex case
++print("\n2. Complex case:")
++data = xr.DataArray(np.ones([3,3], dtype=np.int8))
++data.attrs["attr_1"] = "test1"
++data.attrs["attr_2"] = "test2"
++print(f"   Original attrs: {data.attrs}")
++
++data2 = xr.where(data == 1, 5, 0)
++print(f"   Result attrs: {data2.attrs}")
++print(f"   Success: {data2.attrs == data.attrs}")
++
++# Test case 3: Check values are still correct
++print("\n3. Value correctness:")
++expected = np.where(data.values == 1, 5, 0)
++print(f"   Values match: {np.array_equal(data2.values, expected)}")
+diff --git a/update_where.py b/update_where.py
+new file mode 100644
+index 00000000..d8d5b0fd
+--- /dev/null
++++ b/update_where.py
+@@ -0,0 +1,205 @@
++import os
++
++# Read the current file
++with open('/testbed/xarray/core/computation.py', 'r') as f:
++    content = f.read()
++
++# Find the where function and replace it
++old_where = '''def where(cond, x, y):
++    """Return elements from `x` or `y` depending on `cond`.
++
++    Performs xarray-like broadcasting across input arguments.
++
++    All dimension coordinates on `x` and `y`  must be aligned with each
++    other and with `cond`.
++
++    Parameters
++    ----------
++    cond : scalar, array, Variable, DataArray or Dataset
++        When True, return values from `x`, otherwise returns values from `y`.
++    x : scalar, array, Variable, DataArray or Dataset
++        values to choose from where `cond` is True
++    y : scalar, array, Variable, DataArray or Dataset
++        values to choose from where `cond` is False
++
++    Returns
++    -------
++    Dataset, DataArray, Variable or array
++        In priority order: Dataset, DataArray, Variable or array, whichever
++        type appears as an input argument.
++
++    Examples
++    --------
++    >>> x = xr.DataArray(
++    ...     0.1 * np.arange(10),
++    ...     dims=["lat"],
++    ...     coords={"lat": np.arange(10)},
++    ...     name="sst",
++    ... )
++    >>> x
++    <xarray.DataArray 'sst' (lat: 10)>
++    array([0. , 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
++    Coordinates:
++      * lat      (lat) int64 0 1 2 3 4 5 6 7 8 9
++
++    >>> xr.where(x < 0.5, x, x * 100)
++    <xarray.DataArray 'sst' (lat: 10)>
++    array([ 0. ,  0.1,  0.2,  0.3,  0.4, 50. , 60. , 70. , 80. , 90. ])
++    Coordinates:
++      * lat      (lat) int64 0 1 2 3 4 5 6 7 8 9
++
++    >>> y = xr.DataArray(
++    ...     0.1 * np.arange(9).reshape(3, 3),
++    ...     dims=["lat", "lon"],
++    ...     coords={"lat": np.arange(3), "lon": 10 + np.arange(3)},
++    ...     name="sst",
++    ... )
++    >>> y
++    <xarray.DataArray 'sst' (lat: 3, lon: 3)>
++    array([[0. , 0.1, 0.2],
++           [0.3, 0.4, 0.5],
++           [0.6, 0.7, 0.8]])
++    Coordinates:
++      * lat      (lat) int64 0 1 2
++      * lon      (lon) int64 10 11 12
++
++    >>> xr.where(y.lat < 1, y, -1)
++    <xarray.DataArray (lat: 3, lon: 3)>
++    array([[ 0. ,  0.1,  0.2],
++           [-1. , -1. , -1. ],
++           [-1. , -1. , -1. ]])
++    Coordinates:
++      * lat      (lat) int64 0 1 2
++      * lon      (lon) int64 10 11 12
++
++    >>> cond = xr.DataArray([True, False], dims=["x"])
++    >>> x = xr.DataArray([1, 2], dims=["y"])
++    >>> xr.where(cond, x, 0)
++    <xarray.DataArray (x: 2, y: 2)>
++    array([[1, 2],
++           [0, 0]])
++    Dimensions without coordinates: x, y
++
++    See Also
++    --------
++    numpy.where : corresponding numpy function
++    Dataset.where, DataArray.where :
++        equivalent methods
++    """
++    # alignment for three arguments is complicated, so don't support it yet
++    return apply_ufunc(
++        duck_array_ops.where,
++        cond,
++        x,
++        y,
++        join="exact",
++        dataset_join="exact",
++        dask="allowed",
++        keep_attrs=True,
++    )'''
++
++new_where = '''def where(cond, x, y):
++    """Return elements from `x` or `y` depending on `cond`.
++
++    Performs xarray-like broadcasting across input arguments.
++
++    All dimension coordinates on `x` and `y`  must be aligned with each
++    other and with `cond`.
++
++    Parameters
++    ----------
++    cond : scalar, array, Variable, DataArray or Dataset
++        When True, return values from `x`, otherwise returns values from `y`.
++    x : scalar, array, Variable, DataArray or Dataset
++        values to choose from where `cond` is True
++    y : scalar, array, Variable, DataArray or Dataset
++        values to choose from where `cond` is False
++
++    Returns
++    -------
++    Dataset, DataArray, Variable or array
++        In priority order: Dataset, DataArray, Variable or array, whichever
++        type appears as an input argument.
++
++    Examples
++    --------
++    >>> x = xr.DataArray(
++    ...     0.1 * np.arange(10),
++    ...     dims=["lat"],
++    ...     coords={"lat": np.arange(10)},
++    ...     name="sst",
++    ... )
++    >>> x
++    <xarray.DataArray 'sst' (lat: 10)>
++    array([0. , 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9])
++    Coordinates:
++      * lat      (lat) int64 0 1 2 3 4 5 6 7 8 9
++
++    >>> xr.where(x < 0.5, x, x * 100)
++    <xarray.DataArray 'sst' (lat: 10)>
++    array([ 0. ,  0.1,  0.2,  0.3,  0.4, 50. , 60. , 70. , 80. , 90. ])
++    Coordinates:
++      * lat      (lat) int64 0 1 2 3 4 5 6 7 8 9
++
++    >>> y = xr.DataArray(
++    ...     0.1 * np.arange(9).reshape(3, 3),
++    ...     dims=["lat", "lon"],
++    ...     coords={"lat": np.arange(3), "lon": 10 + np.arange(3)},
++    ...     name="sst",
++    ... )
++    >>> y
++    <xarray.DataArray 'sst' (lat: 3, lon: 3)>
++    array([[0. , 0.1, 0.2],
++           [0.3, 0.4, 0.5],
++           [0.6, 0.7, 0.8]])
++    Coordinates:
++      * lat      (lat) int64 0 1 2
++      * lon      (lon) int64 10 11 12
++
++    >>> xr.where(y.lat < 1, y, -1)
++    <xarray.DataArray (lat: 3, lon: 3)>
++    array([[ 0. ,  0.1,  0.2],
++           [-1. , -1. , -1. ],
++           [-1. , -1. , -1. ]])
++    Coordinates:
++      * lat      (lat) int64 0 1 2
++      * lon      (lon) int64 10 11 12
++
++    >>> cond = xr.DataArray([True, False], dims=["x"])
++    >>> x = xr.DataArray([1, 2], dims=["y"])
++    >>> xr.where(cond, x, 0)
++    <xarray.DataArray (x: 2, y: 2)>
++    array([[1, 2],
++           [0, 0]])
++    Dimensions without coordinates: x, y
++
++    See Also
++    --------
++    numpy.where : corresponding numpy function
++    Dataset.where, DataArray.where :
++        equivalent methods
++    """
++    # alignment for three arguments is complicated, so don't support it yet
++    def _where_wrapper(x_data, cond_data, y_data):
++        """Wrapper to reorder arguments so x comes first for attribute preservation."""
++        return duck_array_ops.where(cond_data, x_data, y_data)
++    
++    return apply_ufunc(
++        _where_wrapper,
++        x,
++        cond,
++        y,
++        join="exact",
++        dataset_join="exact",
++        dask="allowed",
++        keep_attrs=True,
++    )'''
++
++# Replace the function
++new_content = content.replace(old_where, new_where)
++
++# Write the updated content back
++with open('/testbed/xarray/core/computation.py', 'w') as f:
++    f.write(new_content)
++
++print("Updated where function successfully!")
+diff --git a/xarray/core/computation.py b/xarray/core/computation.py
+index 9fe93c88..4a4d093f 100644
+--- a/xarray/core/computation.py
++++ b/xarray/core/computation.py
+@@ -1809,14 +1809,20 @@ def where(cond, x, y):
+         equivalent methods
+     """
+     # alignment for three arguments is complicated, so don't support it yet
++    # Reorder arguments so data comes first, condition last for attribute preservation
++    def _where_wrapper(y_data, x_data, cond_data):
++        """Wrapper to reorder arguments for proper attribute preservation."""
++        return duck_array_ops.where(cond_data, x_data, y_data)
++    
+     return apply_ufunc(
+-        duck_array_ops.where,
+-        cond,
+-        x,
+-        y,
++        _where_wrapper,
++        y,  # y first (most likely to have attributes)
++        x,  # x second  
++        cond,  # cond last (least likely to have attributes)
+         join="exact",
+         dataset_join="exact",
+         dask="allowed",
++        keep_attrs=True,
+     )
+ 
+ 

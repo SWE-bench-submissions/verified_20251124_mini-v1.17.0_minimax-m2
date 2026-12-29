@@ -1,0 +1,237 @@
+diff --git a/astropy/units/quantity.py b/astropy/units/quantity.py
+index ded609cbe9..88476177cc 100644
+--- a/astropy/units/quantity.py
++++ b/astropy/units/quantity.py
+@@ -296,7 +296,7 @@ class Quantity(np.ndarray, metaclass=InheritDocstrings):
+                 if not copy:
+                     return value
+ 
+-                if not (np.can_cast(np.float32, value.dtype) or
++                if not (value.dtype.kind in ('f', 'c') or
+                         value.dtype.fields):
+                     dtype = float
+ 
+@@ -377,7 +377,7 @@ class Quantity(np.ndarray, metaclass=InheritDocstrings):
+                             "Numpy numeric type.")
+ 
+         # by default, cast any integer, boolean, etc., to float
+-        if dtype is None and (not (np.can_cast(np.float32, value.dtype)
++        if dtype is None and (not (value.dtype.kind in ('f', 'c')
+                                    or value.dtype.fields)
+                               or value.dtype.kind == 'O'):
+             value = value.astype(float)
+diff --git a/test_comprehensive_float16_fix.py b/test_comprehensive_float16_fix.py
+new file mode 100644
+index 0000000000..ce7444c7f8
+--- /dev/null
++++ b/test_comprehensive_float16_fix.py
+@@ -0,0 +1,99 @@
++import numpy as np
++import astropy.units as u
++
++def test_dtype_preservation():
++    """Test that float types preserve their dtype, while other types are cast appropriately."""
++    print("Testing comprehensive float16 fix:")
++    print("="*60)
++    
++    # Test cases: (name, value, expected_dtype)
++    test_cases = [
++        # Float types - should preserve dtype
++        ("np.float16(1)", np.float16(1), np.float16),
++        ("np.float16([1, 2])", np.float16([1, 2]), np.float16),
++        ("np.float32(1)", np.float32(1), np.float32),
++        ("np.float32([1, 2])", np.float32([1, 2]), np.float32),
++        ("np.float64(1)", np.float64(1), np.float64),
++        ("np.float64([1, 2])", np.float64([1, 2]), np.float64),
++        
++        # Integer types - should be cast to float64
++        ("np.int8(1)", np.int8(1), np.float64),
++        ("np.int16(1)", np.int16(1), np.float64),
++        ("np.int32(1)", np.int32(1), np.float64),
++        ("np.int64(1)", np.int64(1), np.float64),
++        ("np.uint8(1)", np.uint8(1), np.float64),
++        ("np.uint16(1)", np.uint16(1), np.float64),
++        ("np.uint32(1)", np.uint32(1), np.float64),
++        ("np.uint64(1)", np.uint64(1), np.float64),
++        
++        # Python types - should be cast to float64
++        ("1", 1, np.float64),
++        ("[1, 2]", [1, 2], np.float64),
++        ("1.0", 1.0, np.float64),
++        ("[1.0, 2.0]", [1.0, 2.0], np.float64),
++        
++        # Complex types - should be cast to complex128
++        ("np.complex64(1)", np.complex64(1), np.complex128),
++        ("np.complex128(1)", np.complex128(1), np.complex128),
++    ]
++    
++    all_passed = True
++    
++    for name, value, expected_dtype in test_cases:
++        try:
++            q = value * u.km
++            actual_dtype = q.dtype
++            dtype_name = actual_dtype.name if hasattr(actual_dtype, 'name') else str(actual_dtype)
++            expected_name = expected_dtype.__name__
++            
++            if expected_dtype == np.complex128 and actual_dtype.kind == 'c':
++                passed = True  # complex types
++            elif actual_dtype.kind == 'f' and expected_dtype.__name__.startswith('float'):
++                passed = True  # float types
++            elif actual_dtype == expected_dtype:
++                passed = True  # exact match
++            else:
++                passed = False
++                
++            status = "PASS" if passed else "FAIL"
++            print(f"{name:25} -> {dtype_name:12} (expected: {expected_name:12}) [{status}]")
++            
++            if not passed:
++                all_passed = False
++                
++        except Exception as e:
++            print(f"{name:25} -> ERROR: {e}")
++            all_passed = False
++    
++    print("="*60)
++    print(f"Overall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
++    return all_passed
++
++def test_original_issue():
++    """Test the exact case mentioned in the PR description."""
++    print("\nTesting original issue from PR:")
++    print("="*40)
++    
++    # Original issue test
++    float16_result = (np.float16(1) * u.km)
++    float32_result = (np.float32(1) * u.km)
++    float64_result = (np.float64(1) * u.km)
++    
++    print(f"(np.float16(1) * u.km).dtype:  {float16_result.dtype}")
++    print(f"(np.float32(1) * u.km).dtype:  {float32_result.dtype}")
++    print(f"(np.float64(1) * u.km).dtype:  {float64_result.dtype}")
++    
++    # Check if float16 is preserved
++    float16_preserved = float16_result.dtype == np.float16
++    
++    print(f"\nfloat16 dtype preserved: {float16_preserved}")
++    print("Original issue fixed: YES" if float16_preserved else "Original issue fixed: NO")
++    
++    return float16_preserved
++
++if __name__ == "__main__":
++    test1_passed = test_dtype_preservation()
++    test2_passed = test_original_issue()
++    
++    print("\n" + "="*60)
++    print("FINAL RESULT: " + ("ALL TESTS PASSED" if (test1_passed and test2_passed) else "SOME TESTS FAILED"))
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..3eb9d4abd4
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,45 @@
++import numpy as np
++import astropy.units as u
++
++def test_edge_cases():
++    """Test edge cases to ensure the fix is robust."""
++    print("Testing edge cases:")
++    print("="*50)
++    
++    # Test with arrays
++    float16_array = np.array([1, 2, 3, 4], dtype=np.float16)
++    q_array = float16_array * u.m
++    print(f"float16 array: {q_array} (dtype: {q_array.dtype})")
++    assert q_array.dtype == np.float16, f"Expected float16, got {q_array.dtype}"
++    
++    # Test with mixed operations
++    q1 = np.float16(1) * u.km
++    q2 = np.float32(2) * u.km
++    result = q1 + q2
++    print(f"float16 + float32: {result} (dtype: {result.dtype})")
++    # Should handle the addition properly
++    
++    # Test with structured arrays (should still work)
++    try:
++        structured = np.array([(1, 2)], dtype=[('a', np.float16), ('b', np.int32)])
++        # This should not crash, structured arrays are handled differently
++        print("Structured array handling: OK")
++    except Exception as e:
++        print(f"Structured array error: {e}")
++    
++    # Test with boolean arrays
++    bool_array = np.array([True, False], dtype=bool)
++    q_bool = bool_array * u.m
++    print(f"boolean array: {q_bool} (dtype: {q_bool.dtype})")
++    # Booleans should be cast to float
++    assert q_bool.dtype == np.float64, f"Expected float64 for bool, got {q_bool.dtype}"
++    
++    # Test Quantity creation with explicit dtype parameter
++    q_explicit = u.Quantity(np.float16(1), u.km, dtype=np.float32)
++    print(f"Explicit dtype conversion: {q_explicit} (dtype: {q_explicit.dtype})")
++    assert q_explicit.dtype == np.float32, f"Expected float32, got {q_explicit.dtype}"
++    
++    print("All edge cases passed!")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..268134d75b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,16 @@
++import numpy as np
++
++# Test the proposed fix
++dtypes_to_test = [np.float16, np.float32, np.float64, np.int32, np.int64]
++
++print("Testing current problematic condition:")
++for dtype in dtypes_to_test:
++    value = np.array([1], dtype=dtype)
++    current_condition = not (np.can_cast(np.float32, value.dtype) or value.dtype.fields)
++    print(f'dtype: {dtype.__name__:10} - Current would cast to float: {current_condition}')
++
++print("\nTesting proposed fix (check if dtype is float type):")
++for dtype in dtypes_to_test:
++    value = np.array([1], dtype=dtype)
++    proposed_condition = not (value.dtype.kind == 'f' or value.dtype.fields)
++    print(f'dtype: {dtype.__name__:10} - Proposed would cast to float: {proposed_condition}')
+diff --git a/test_float16_issue.py b/test_float16_issue.py
+new file mode 100644
+index 0000000000..4a0450ebda
+--- /dev/null
++++ b/test_float16_issue.py
+@@ -0,0 +1,31 @@
++import numpy as np
++import astropy.units as u
++
++print("Testing the issue:")
++print("="*50)
++
++# Test cases
++test_values = [
++    ("np.float16(1)", np.float16(1)),
++    ("np.float32(1)", np.float32(1)),
++    ("np.float64(1)", np.float64(1)),
++    ("np.int32(1)", np.int32(1)),
++    ("np.int64(1)", np.int64(1)),
++    ("1", 1),
++]
++
++for name, value in test_values:
++    try:
++        q = value * u.km
++        print(f"{name:20} -> {q} (dtype: {q.dtype})")
++    except Exception as e:
++        print(f"{name:20} -> ERROR: {e}")
++
++print("\nChecking np.can_cast behavior:")
++print("="*50)
++for dtype_name in ['float16', 'float32', 'float64', 'int32', 'int64']:
++    dtype = getattr(np, dtype_name)
++    print(f"np.can_cast(np.float32, {dtype_name:10}): {np.can_cast(np.float32, dtype)}")
++    print(f"np.can_cast({dtype_name:10}, np.float32): {np.can_cast(dtype, np.float32)}")
++    print(f"dtype.kind == 'f': {dtype().dtype.kind == 'f'}")
++    print()

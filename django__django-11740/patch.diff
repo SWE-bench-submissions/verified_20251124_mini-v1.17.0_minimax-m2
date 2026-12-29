@@ -1,0 +1,1036 @@
+diff --git a/django/db/migrations/autodetector.py b/django/db/migrations/autodetector.py
+index 0dc1c77c53..1d0f786d73 100644
+--- a/django/db/migrations/autodetector.py
++++ b/django/db/migrations/autodetector.py
+@@ -970,7 +970,8 @@ class MigrationAutodetector:
+                             name=field_name,
+                             field=field,
+                             preserve_default=preserve_default,
+-                        )
++                        ),
++                        dependencies=self._get_dependencies_for_foreign_key(field) if (hasattr(field, "remote_field") and field.remote_field and field.remote_field.model) else [],
+                     )
+                 else:
+                     # We cannot alter between m2m and concrete fields
+diff --git a/test_comprehensive_uuid_fk.py b/test_comprehensive_uuid_fk.py
+new file mode 100644
+index 0000000000..c54678c788
+--- /dev/null
++++ b/test_comprehensive_uuid_fk.py
+@@ -0,0 +1,190 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for the UUID to FK dependency fix.
++Tests various scenarios to ensure the fix is robust.
++"""
++import sys
++import os
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++def test_comprehensive_uuid_fk_scenarios():
++    """
++    Test various scenarios to ensure the UUID to FK fix is robust.
++    """
++    from django.conf import settings
++    from django.db import models
++    from django.db.migrations.autodetector import MigrationAutodetector
++    from django.db.migrations.state import ProjectState, ModelState
++    from django.db.migrations.graph import MigrationGraph
++    
++    # Configure Django settings
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        SECRET_KEY='test',
++        USE_TZ=True,
++    )
++    
++    # Import django after configuration
++    import django
++    django.setup()
++    
++    print("Running comprehensive UUID to FK dependency tests...")
++    
++    # Test 1: Basic UUID to FK conversion
++    print("\n1. Testing basic UUID to FK conversion...")
++    
++    app2_state = ModelState("testapp2", "App2", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++    ], {}, [], [])
++    
++    app1_initial_state = ModelState("testapp1", "App1", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++        ("another_app", models.UUIDField(null=True, blank=True)),
++    ], {}, [], [])
++    
++    app1_final_state = ModelState("testapp1", "App1", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++        ("another_app", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)),
++    ], {}, [], [])
++    
++    from_state = ProjectState()
++    from_state.add_model(app1_initial_state)
++    from_state.add_model(app2_state)
++    
++    to_state = ProjectState()
++    to_state.add_model(app1_final_state)
++    to_state.add_model(app2_state)
++    
++    autodetector = MigrationAutodetector(from_state, to_state)
++    changes = autodetector._detect_changes()
++    
++    assert 'testapp1' in changes, "No changes detected for testapp1"
++    migration = changes['testapp1'][0]
++    assert migration.operations[0].__class__.__name__ == 'AlterField'
++    has_testapp2_dep = any(dep[0] == 'testapp2' for dep in migration.dependencies)
++    assert has_testapp2_dep, "Test 1 failed: No dependency on testapp2"
++    print("   [PASS] Basic UUID to FK conversion creates dependency")
++    
++    # Test 2: Non-relation field to FK (should create dependency)
++    print("\n2. Testing CharField to FK conversion...")
++    
++    app1_char_initial = ModelState("testapp1", "App1", [
++        ("id", models.AutoField(primary_key=True)),
++        ("text", models.CharField(max_length=100)),
++        ("ref", models.CharField(max_length=100, null=True, blank=True)),
++    ], {}, [], [])
++    
++    app1_fk_final = ModelState("testapp1", "App1", [
++        ("id", models.AutoField(primary_key=True)),
++        ("text", models.CharField(max_length=100)),
++        ("ref", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)),
++    ], {}, [], [])
++    
++    from_state2 = ProjectState()
++    from_state2.add_model(app1_char_initial)
++    from_state2.add_model(app2_state)
++    
++    to_state2 = ProjectState()
++    to_state2.add_model(app1_fk_final)
++    to_state2.add_model(app2_state)
++    
++    autodetector2 = MigrationAutodetector(from_state2, to_state2)
++    changes2 = autodetector2._detect_changes()
++    
++    assert 'testapp1' in changes2, "No changes detected for testapp1"
++    migration2 = changes2['testapp1'][0]
++    assert migration2.operations[0].__class__.__name__ == 'AlterField'
++    has_testapp2_dep2 = any(dep[0] == 'testapp2' for dep in migration2.dependencies)
++    assert has_testapp2_dep2, "Test 2 failed: No dependency on testapp2"
++    print("   [PASS] CharField to FK conversion creates dependency")
++    
++    # Test 3: FK to FK (should still work)
++    print("\n3. Testing FK to FK modification...")
++    
++    app1_fk_initial = ModelState("testapp1", "App1", [
++        ("id", models.AutoField(primary_key=True)),
++        ("text", models.CharField(max_length=100)),
++        ("ref", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.CASCADE)),
++    ], {}, [], [])
++    
++    app1_fk_modified = ModelState("testapp1", "App1", [
++        ("id", models.AutoField(primary_key=True)),
++        ("text", models.CharField(max_length=100)),
++        ("ref", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)),
++    ], {}, [], [])
++    
++    from_state3 = ProjectState()
++    from_state3.add_model(app1_fk_initial)
++    from_state3.add_model(app2_state)
++    
++    to_state3 = ProjectState()
++    to_state3.add_model(app1_fk_modified)
++    to_state3.add_model(app2_state)
++    
++    autodetector3 = MigrationAutodetector(from_state3, to_state3)
++    changes3 = autodetector3._detect_changes()
++    
++    assert 'testapp1' in changes3, "No changes detected for testapp1"
++    migration3 = changes3['testapp1'][0]
++    assert migration3.operations[0].__class__.__name__ == 'AlterField'
++    has_testapp2_dep3 = any(dep[0] == 'testapp2' for dep in migration3.dependencies)
++    assert has_testapp2_dep3, "Test 3 failed: No dependency on testapp2"
++    print("   [PASS] FK to FK modification creates dependency")
++    
++    # Test 4: Non-relation field to non-relation field (should not create dependency)
++    print("\n4. Testing CharField to CharField modification...")
++    
++    app1_char_initial2 = ModelState("testapp1", "App1", [
++        ("id", models.AutoField(primary_key=True)),
++        ("text", models.CharField(max_length=100)),
++        ("name", models.CharField(max_length=50)),
++    ], {}, [], [])
++    
++    app1_char_modified = ModelState("testapp1", "App1", [
++        ("id", models.AutoField(primary_key=True)),
++        ("text", models.CharField(max_length=100)),
++        ("name", models.CharField(max_length=100)),
++    ], {}, [], [])
++    
++    from_state4 = ProjectState()
++    from_state4.add_model(app1_char_initial2)
++    
++    to_state4 = ProjectState()
++    to_state4.add_model(app1_char_modified)
++    
++    autodetector4 = MigrationAutodetector(from_state4, to_state4)
++    changes4 = autodetector4._detect_changes()
++    
++    assert 'testapp1' in changes4, "No changes detected for testapp1"
++    migration4 = changes4['testapp1'][0]
++    assert migration4.operations[0].__class__.__name__ == 'AlterField'
++    # Should not have any dependencies since it's not a relation
++    assert len(migration4.dependencies) == 0, "Test 4 failed: Should not have dependencies for non-relation field change"
++    print("   [PASS] CharField to CharField modification does not create dependency")
++    
++    print("\n[SUCCESS] All comprehensive tests passed!")
++    return True
++
++if __name__ == "__main__":
++    try:
++        test_comprehensive_uuid_fk_scenarios()
++        print("\n[SUCCESS] All comprehensive tests passed!")
++    except Exception as e:
++        print(f"\n[FAIL] Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..91746f1b7a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ProjectState, ModelState
++from django.db.migrations.graph import MigrationGraph
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    SECRET_KEY='test',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create the models
++class App2(models.Model):
++    id = models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)
++    text = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'testapp2'
++
++class App1(models.Model):
++    id = models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)
++    text = models.CharField(max_length=100)
++    another_app = models.UUIDField(null=True, blank=True)  # Initial state: UUID field
++    
++    class Meta:
++        app_label = 'testapp1'
++
++# Create initial state (before)
++from_state = ProjectState()
++from_state.add_model(ModelState.from_model(App1))
++from_state.add_model(ModelState.from_model(App2))
++
++# Create to_state (after) - modify App1 to use FK instead of UUID
++to_state = ProjectState()
++
++# Create the FK field using string reference
++fk_field = models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)
++
++# Create new App1 model state with FK field
++new_app1_fields = [
++    ('id', models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++    ('text', models.CharField(max_length=100)),
++    ('another_app', fk_field),
++]
++new_app1_state = ModelState('testapp1', 'App1', new_app1_fields, {}, [], [])
++to_state.add_model(new_app1_state)
++to_state.add_model(ModelState.from_model(App2))
++
++print("From state App1 fields:")
++for name, field in from_state.models['testapp1', 'app1'].fields:
++    print(f"  {name}: {type(field).__name__}")
++
++print("\nTo state App1 fields:")
++for name, field in to_state.models['testapp1', 'app1'].fields:
++    print(f"  {name}: {type(field).__name__}")
++
++# Test the autodetector
++autodetector = MigrationAutodetector(from_state, to_state)
++changes = autodetector._detect_changes()
++
++print(f"\nChanges detected: {changes}")
++
++if 'testapp1' in changes:
++    for migration in changes['testapp1']:
++        print(f"\nMigration operations:")
++        for op in migration.operations:
++            print(f"  {type(op).__name__}: {op}")
++            
++        print(f"\nMigration dependencies:")
++        for dep in migration.dependencies:
++            print(f"  {dep}")
++            
++        # Check if there's a dependency on testapp2
++        has_testapp2_dep = any(dep[0] == 'testapp2' for dep in migration.dependencies)
++        if has_testapp2_dep:
++            print("[+] Migration has dependency on testapp2 - FIX WORKS!")
++        else:
++            print("[-] Migration NO dependency on testapp2 - FIX FAILED!")
++else:
++    print("No changes detected for testapp1")
+diff --git a/test_project/settings.py b/test_project/settings.py
+new file mode 100644
+index 0000000000..1659dc4900
+--- /dev/null
++++ b/test_project/settings.py
+@@ -0,0 +1,15 @@
++import os
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'testapp1',
++    'testapp2',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++SECRET_KEY = 'test'
++USE_TZ = True
+diff --git a/test_project/testapp1/migrations/0001_initial.py b/test_project/testapp1/migrations/0001_initial.py
+new file mode 100644
+index 0000000000..8c00b9cf8a
+--- /dev/null
++++ b/test_project/testapp1/migrations/0001_initial.py
+@@ -0,0 +1,23 @@
++# Generated by Django 3.0 on 2025-11-25 01:47
++
++from django.db import migrations, models
++import uuid
++
++
++class Migration(migrations.Migration):
++
++    initial = True
++
++    dependencies = [
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='App1',
++            fields=[
++                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False, unique=True, verbose_name='identifier')),
++                ('text', models.CharField(max_length=100, verbose_name='text')),
++                ('another_app', models.UUIDField(blank=True, null=True, verbose_name='another app')),
++            ],
++        ),
++    ]
+diff --git a/test_project/testapp1/migrations/__init__.py b/test_project/testapp1/migrations/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_project/testapp1/models.py b/test_project/testapp1/models.py
+new file mode 100644
+index 0000000000..37e5e2cdbf
+--- /dev/null
++++ b/test_project/testapp1/models.py
+@@ -0,0 +1,12 @@
++import uuid
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++from testapp2.models import App2
++
++class App1(models.Model):
++    id = models.UUIDField(primary_key=True, unique=True, default=uuid.uuid4, editable=False, verbose_name=_('identifier'))
++    text = models.CharField(max_length=100, verbose_name=_('text'))
++    another_app = models.ForeignKey(App2, null=True, blank=True, on_delete=models.SET_NULL, verbose_name=_('another app'))
++
++    class Meta:
++        app_label = 'testapp1'
+diff --git a/test_project/testapp2/migrations/0001_initial.py b/test_project/testapp2/migrations/0001_initial.py
+new file mode 100644
+index 0000000000..7b47cd949a
+--- /dev/null
++++ b/test_project/testapp2/migrations/0001_initial.py
+@@ -0,0 +1,22 @@
++# Generated by Django 3.0 on 2025-11-25 01:47
++
++from django.db import migrations, models
++import uuid
++
++
++class Migration(migrations.Migration):
++
++    initial = True
++
++    dependencies = [
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='App2',
++            fields=[
++                ('id', models.UUIDField(default=uuid.uuid4, editable=False, primary_key=True, serialize=False, unique=True, verbose_name='identifier')),
++                ('text', models.CharField(max_length=100, verbose_name='text')),
++            ],
++        ),
++    ]
+diff --git a/test_project/testapp2/migrations/__init__.py b/test_project/testapp2/migrations/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_project/testapp2/models.py b/test_project/testapp2/models.py
+new file mode 100644
+index 0000000000..99e3f6e825
+--- /dev/null
++++ b/test_project/testapp2/models.py
+@@ -0,0 +1,10 @@
++import uuid
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++
++class App2(models.Model):
++    id = models.UUIDField(primary_key=True, unique=True, default=uuid.uuid4, editable=False, verbose_name=_('identifier'))
++    text = models.CharField(max_length=100, verbose_name=_('text'))
++
++    class Meta:
++        app_label = 'testapp2'
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..f3708751a6
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_project.settings')
++sys.path.insert(0, '/testbed/test_project')
++
++# Setup Django
++django.setup()
++
++# Create migrations directory structure
++os.makedirs('/testbed/test_project/testapp1/migrations', exist_ok=True)
++os.makedirs('/testbed/test_project/testapp2/migrations', exist_ok=True)
++
++# Create __init__.py files
++with open('/testbed/test_project/testapp1/migrations/__init__.py', 'w') as f:
++    f.write('')
++with open('/testbed/test_project/testapp2/migrations/__init__.py', 'w') as f:
++    f.write('')
++
++print("Creating initial migrations...")
++execute_from_command_line(['manage.py', 'makemigrations', 'testapp1'])
++execute_from_command_line(['manage.py', 'makemigrations', 'testapp2'])
++
++print("\nNow modifying App1 model to change UUID to FK...")
++
++# Modify the model - need to restart Django to pick up changes
++# Let's directly create the second migration
++with open('/testbed/test_project/testapp1/models.py', 'w') as f:
++    f.write('''import uuid
++from django.db import models
++from django.utils.translation import gettext_lazy as _
++from testapp2.models import App2
++
++class App1(models.Model):
++    id = models.UUIDField(primary_key=True, unique=True, default=uuid.uuid4, editable=False, verbose_name=_('identifier'))
++    text = models.CharField(max_length=100, verbose_name=_('text'))
++    another_app = models.ForeignKey(App2, null=True, blank=True, on_delete=models.SET_NULL, verbose_name=_('another app'))
++
++    class Meta:
++        app_label = 'testapp1'
++''')
++
++print("Creating migration for the change...")
++# We need to restart Django to pick up the model changes
++# Let's do this by reloading the modules
++import importlib
++import testapp1.models
++importlib.reload(testapp1.models)
++
++execute_from_command_line(['manage.py', 'makemigrations', 'testapp1', '--verbosity=2'])
++
++print("\nChecking the generated migration...")
++import glob
++migration_files = glob.glob('/testbed/test_project/testapp1/migrations/*.py')
++migration_files = [f for f in migration_files if not f.endswith('__init__.py')]
++migration_files.sort()
++
++if len(migration_files) > 1:
++    latest_migration = migration_files[-1]
++    print(f"Latest migration: {latest_migration}")
++    with open(latest_migration, 'r') as f:
++        content = f.read()
++        print("\nMigration content:")
++        print("=" * 50)
++        print(content)
++        print("=" * 50)
++        
++        # Check if dependencies are present
++        if 'dependencies' in content:
++            print("\n[+] Dependencies found in migration")
++        else:
++            print("\n[-] NO dependencies found in migration - THIS IS THE BUG!")
++else:
++    print("Only one migration file found, need to check if change was detected")
++    if migration_files:
++        with open(migration_files[0], 'r') as f:
++            content = f.read()
++            if 'ForeignKey' in content:
++                print("Change detected and included in existing migration")
++            else:
++                print("Change was not detected properly")
+diff --git a/test_simple_reproduce.py b/test_simple_reproduce.py
+new file mode 100644
+index 0000000000..694a77a72f
+--- /dev/null
++++ b/test_simple_reproduce.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ProjectState
++from django.db.migrations import Migration
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'testapp1',
++        'testapp2',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    SECRET_KEY='test',
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create the models
++from django.db import models
++
++class App2(models.Model):
++    id = models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)
++    text = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'testapp2'
++
++class App1(models.Model):
++    id = models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)
++    text = models.CharField(max_length=100)
++    another_app = models.UUIDField(null=True, blank=True)  # Initial state: UUID field
++    
++    class Meta:
++        app_label = 'testapp1'
++
++# Create initial state
++from django.db.migrations.state import ModelState
++from django.apps import apps
++
++# Create from_state (initial state with UUID field)
++from_state = ProjectState()
++from_state.add_model(ModelState.from_model(App1))
++
++# Create to_state (modified state with FK field)
++to_state = ProjectState()
++
++# Create the FK field
++fk_field = models.ForeignKey(App2, null=True, blank=True, on_delete=models.SET_NULL)
++fk_field.remote_field.model = App2
++
++# Create new App1 model state with FK field
++new_app1_fields = [
++    ('id', models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++    ('text', models.CharField(max_length=100)),
++    ('another_app', fk_field),
++]
++new_app1_state = ModelState('testapp1', 'App1', new_app1_fields, {}, [], [])
++to_state.add_model(new_app1_state)
++
++# Add App2 to both states
++to_state.add_model(ModelState.from_model(App2))
++from_state.add_model(ModelState.from_model(App2))
++
++print("From state App1 fields:")
++for name, field in from_state.models['testapp1', 'app1'].fields:
++    print(f"  {name}: {type(field).__name__}")
++
++print("\nTo state App1 fields:")
++for name, field in to_state.models['testapp1', 'app1'].fields:
++    print(f"  {name}: {type(field).__name__}")
++
++# Test the autodetector
++autodetector = MigrationAutodetector(from_state, to_state)
++changes = autodetector.changes(graph=None)
++
++print(f"\nChanges detected: {changes}")
++
++if 'testapp1' in changes:
++    for migration in changes['testapp1']:
++        print(f"\nMigration operations:")
++        for op in migration.operations:
++            print(f"  {type(op).__name__}: {op}")
++            
++        print(f"\nMigration dependencies:")
++        for dep in migration.dependencies:
++            print(f"  {dep}")
++            
++        # Check if there's a dependency on testapp2
++        has_testapp2_dep = any(dep[0] == 'testapp2' for dep in migration.dependencies)
++        if has_testapp2_dep:
++            print("[+] Migration has dependency on testapp2")
++        else:
++            print("[-] Migration NO dependency on testapp2 - THIS IS THE BUG!")
+diff --git a/test_uuid_fk_dependency.py b/test_uuid_fk_dependency.py
+new file mode 100644
+index 0000000000..dd1d81c019
+--- /dev/null
++++ b/test_uuid_fk_dependency.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python
++"""
++Test case for the UUID to FK dependency fix.
++This should be added to the Django test suite.
++"""
++import sys
++import os
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++# Create a test that can be run with Django's test runner
++def test_uuid_field_to_fk_creates_dependency():
++    """
++    Test that changing a UUID field to a ForeignKey creates proper dependencies.
++    
++    This tests the fix for the issue where changing a UUID field to a FK
++    did not create dependencies on the target model.
++    """
++    from django.conf import settings
++    from django.db import models
++    from django.db.migrations.autodetector import MigrationAutodetector
++    from django.db.migrations.state import ProjectState, ModelState
++    from django.db.migrations.graph import MigrationGraph
++    
++    # Configure Django settings
++    settings.configure(
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        SECRET_KEY='test',
++        USE_TZ=True,
++    )
++    
++    # Import django after configuration
++    import django
++    django.setup()
++    
++    # Create App2 (target model)
++    app2_state = ModelState("testapp2", "App2", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++    ], {}, [], [])
++    
++    # Create App1 initial state (with UUID field)
++    app1_initial_state = ModelState("testapp1", "App1", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++        ("another_app", models.UUIDField(null=True, blank=True)),
++    ], {}, [], [])
++    
++    # Create App1 final state (with FK field)
++    app1_final_state = ModelState("testapp1", "App1", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++        ("another_app", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)),
++    ], {}, [], [])
++    
++    # Create project states
++    from_state = ProjectState()
++    from_state.add_model(app1_initial_state)
++    from_state.add_model(app2_state)
++    
++    to_state = ProjectState()
++    to_state.add_model(app1_final_state)
++    to_state.add_model(app2_state)
++    
++    # Test the autodetector
++    autodetector = MigrationAutodetector(from_state, to_state)
++    changes = autodetector._detect_changes()
++    
++    # Verify changes were detected
++    assert 'testapp1' in changes, "No changes detected for testapp1"
++    
++    # Get the migration
++    migration = changes['testapp1'][0]
++    
++    # Verify it has the correct operation type
++    assert len(migration.operations) == 1, f"Expected 1 operation, got {len(migration.operations)}"
++    assert migration.operations[0].__class__.__name__ == 'AlterField', f"Expected AlterField, got {migration.operations[0].__class__.__name__}"
++    
++    # Verify it has dependencies on testapp2
++    dependencies = migration.dependencies
++    assert len(dependencies) > 0, "No dependencies found in migration"
++    
++    has_testapp2_dep = any(dep[0] == 'testapp2' for dep in dependencies)
++    assert has_testapp2_dep, "Migration does not depend on testapp2 - this means the fix failed!"
++    
++    print("[PASS] Test passed: UUID field to FK migration creates proper dependencies")
++    return True
++
++if __name__ == "__main__":
++    try:
++        test_uuid_field_to_fk_creates_dependency()
++        print("\n[SUCCESS] All tests passed!")
++    except Exception as e:
++        print(f"\n[FAIL] Test failed: {e}")
++        import traceback
++        traceback.print_exc()
++        sys.exit(1)
+diff --git a/test_uuid_to_fk.py b/test_uuid_to_fk.py
+new file mode 100644
+index 0000000000..ade6add81b
+--- /dev/null
++++ b/test_uuid_to_fk.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ProjectState, ModelState
++from django.db.migrations.graph import MigrationGraph
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    SECRET_KEY='test',
++    USE_TZ=True,
++)
++
++django.setup()
++
++def test_uuid_field_to_fk_creates_dependency():
++    """
++    Test that changing a UUID field to a ForeignKey creates proper dependencies.
++    
++    This tests the fix for the issue where changing a UUID field to a FK
++    did not create dependencies on the target model.
++    """
++    
++    # Create App2 (target model)
++    app2_state = ModelState("testapp2", "App2", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++    ], {}, [], [])
++    
++    # Create App1 initial state (with UUID field)
++    app1_initial_state = ModelState("testapp1", "App1", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++        ("another_app", models.UUIDField(null=True, blank=True)),
++    ], {}, [], [])
++    
++    # Create App1 final state (with FK field)
++    app1_final_state = ModelState("testapp1", "App1", [
++        ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++        ("text", models.CharField(max_length=100)),
++        ("another_app", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)),
++    ], {}, [], [])
++    
++    # Create project states
++    from_state = ProjectState()
++    from_state.add_model(app1_initial_state)
++    from_state.add_model(app2_state)
++    
++    to_state = ProjectState()
++    to_state.add_model(app1_final_state)
++    to_state.add_model(app2_state)
++    
++    # Test the autodetector
++    autodetector = MigrationAutodetector(from_state, to_state)
++    changes = autodetector._detect_changes()
++    
++    # Verify changes were detected
++    assert 'testapp1' in changes, "No changes detected for testapp1"
++    
++    # Get the migration
++    migration = changes['testapp1'][0]
++    
++    # Verify it has the correct operation type
++    assert len(migration.operations) == 1, f"Expected 1 operation, got {len(migration.operations)}"
++    assert migration.operations[0].__class__.__name__ == 'AlterField', f"Expected AlterField, got {migration.operations[0].__class__.__name__}"
++    
++    # Verify it has dependencies on testapp2
++    dependencies = migration.dependencies
++    assert len(dependencies) > 0, "No dependencies found in migration"
++    
++    has_testapp2_dep = any(dep[0] == 'testapp2' for dep in dependencies)
++    assert has_testapp2_dep, "Migration does not depend on testapp2 - this means the fix failed!"
++    
++    print("[PASS] Test passed: UUID field to FK migration creates proper dependencies")
++    return True
++
++if __name__ == "__main__":
++    try:
++        test_uuid_field_to_fk_creates_dependency()
++        print("\n[SUCCESS] All tests passed!")
++    except Exception as e:
++        print(f"\n[FAIL] Test failed: {e}")
++        sys.exit(1)
+diff --git a/test_uuid_to_fk_dependency.py b/test_uuid_to_fk_dependency.py
+new file mode 100644
+index 0000000000..8a4193cba8
+--- /dev/null
++++ b/test_uuid_to_fk_dependency.py
+@@ -0,0 +1,168 @@
++"""
++Test case for UUID to FK dependency fix.
++This test should be added to the Django test suite.
++"""
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ProjectState, ModelState
++from django.test import TestCase
++
++
++class UUIDToFKDependencyTests(TestCase):
++    """
++    Tests that changing a UUID field to a ForeignKey creates proper dependencies.
++    
++    This tests the fix for the issue where changing a UUID field to a FK
++    did not create dependencies on the target model.
++    """
++
++    def test_uuid_field_to_fk_creates_dependency(self):
++        """
++        Test that changing a UUID field to a ForeignKey creates proper dependencies.
++        """
++        # Create App2 (target model)
++        app2_state = ModelState("testapp2", "App2", [
++            ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++            ("text", models.CharField(max_length=100)),
++        ], {}, [], [])
++        
++        # Create App1 initial state (with UUID field)
++        app1_initial_state = ModelState("testapp1", "App1", [
++            ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++            ("text", models.CharField(max_length=100)),
++            ("another_app", models.UUIDField(null=True, blank=True)),
++        ], {}, [], [])
++        
++        # Create App1 final state (with FK field)
++        app1_final_state = ModelState("testapp1", "App1", [
++            ("id", models.UUIDField(primary_key=True, unique=True, default=models.UUIDField().default, editable=False)),
++            ("text", models.CharField(max_length=100)),
++            ("another_app", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)),
++        ], {}, [], [])
++        
++        # Create project states
++        from_state = ProjectState()
++        from_state.add_model(app1_initial_state)
++        from_state.add_model(app2_state)
++        
++        to_state = ProjectState()
++        to_state.add_model(app1_final_state)
++        to_state.add_model(app2_state)
++        
++        # Test the autodetector
++        autodetector = MigrationAutodetector(from_state, to_state)
++        changes = autodetector._detect_changes()
++        
++        # Verify changes were detected
++        self.assertIn('testapp1', changes)
++        
++        # Get the migration
++        migration = changes['testapp1'][0]
++        
++        # Verify it has the correct operation type
++        self.assertEqual(len(migration.operations), 1)
++        self.assertEqual(migration.operations[0].__class__.__name__, 'AlterField')
++        
++        # Verify it has dependencies on testapp2
++        dependencies = migration.dependencies
++        self.assertGreater(len(dependencies), 0)
++        
++        has_testapp2_dep = any(dep[0] == 'testapp2' for dep in dependencies)
++        self.assertTrue(has_testapp2_dep, "Migration does not depend on testapp2")
++
++    def test_charfield_to_fk_creates_dependency(self):
++        """
++        Test that changing a CharField to a ForeignKey creates proper dependencies.
++        """
++        # Create App2 (target model)
++        app2_state = ModelState("testapp2", "App2", [
++            ("id", models.AutoField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++        ], {}, [], [])
++        
++        # Create App1 initial state (with CharField)
++        app1_initial_state = ModelState("testapp1", "App1", [
++            ("id", models.AutoField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++            ("ref", models.CharField(max_length=100, null=True, blank=True)),
++        ], {}, [], [])
++        
++        # Create App1 final state (with FK field)
++        app1_final_state = ModelState("testapp1", "App1", [
++            ("id", models.AutoField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++            ("ref", models.ForeignKey('testapp2.App2', null=True, blank=True, on_delete=models.SET_NULL)),
++        ], {}, [], [])
++        
++        # Create project states
++        from_state = ProjectState()
++        from_state.add_model(app1_initial_state)
++        from_state.add_model(app2_state)
++        
++        to_state = ProjectState()
++        to_state.add_model(app1_final_state)
++        to_state.add_model(app2_state)
++        
++        # Test the autodetector
++        autodetector = MigrationAutodetector(from_state, to_state)
++        changes = autodetector._detect_changes()
++        
++        # Verify changes were detected
++        self.assertIn('testapp1', changes)
++        
++        # Get the migration
++        migration = changes['testapp1'][0]
++        
++        # Verify it has the correct operation type
++        self.assertEqual(len(migration.operations), 1)
++        self.assertEqual(migration.operations[0].__class__.__name__, 'AlterField')
++        
++        # Verify it has dependencies on testapp2
++        dependencies = migration.dependencies
++        self.assertGreater(len(dependencies), 0)
++        
++        has_testapp2_dep = any(dep[0] == 'testapp2' for dep in dependencies)
++        self.assertTrue(has_testapp2_dep, "Migration does not depend on testapp2")
++
++    def test_non_relation_field_change_no_dependency(self):
++        """
++        Test that changing a non-relation field does not create dependencies.
++        """
++        # Create App1 initial state (with CharField)
++        app1_initial_state = ModelState("testapp1", "App1", [
++            ("id", models.AutoField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++            ("name", models.CharField(max_length=50)),
++        ], {}, [], [])
++        
++        # Create App1 final state (with modified CharField)
++        app1_final_state = ModelState("testapp1", "App1", [
++            ("id", models.AutoField(primary_key=True)),
++            ("text", models.CharField(max_length=100)),
++            ("name", models.CharField(max_length=100)),
++        ], {}, [], [])
++        
++        # Create project states
++        from_state = ProjectState()
++        from_state.add_model(app1_initial_state)
++        
++        to_state = ProjectState()
++        to_state.add_model(app1_final_state)
++        
++        # Test the autodetector
++        autodetector = MigrationAutodetector(from_state, to_state)
++        changes = autodetector._detect_changes()
++        
++        # Verify changes were detected
++        self.assertIn('testapp1', changes)
++        
++        # Get the migration
++        migration = changes['testapp1'][0]
++        
++        # Verify it has the correct operation type
++        self.assertEqual(len(migration.operations), 1)
++        self.assertEqual(migration.operations[0].__class__.__name__, 'AlterField')
++        
++        # Verify it does not have any dependencies (since it's not a relation)
++        dependencies = migration.dependencies
++        self.assertEqual(len(dependencies), 0)

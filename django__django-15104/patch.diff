@@ -1,0 +1,393 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..829a0fab56
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,155 @@
++"""
++Comprehensive test for the Django migration autodetector fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++
++class CustomFKField(models.ForeignKey):
++    """Custom FK field that hardcodes the 'to' parameter and removes it from deconstruction."""
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++class CustomCharField(models.CharField):
++    """Custom CharField that doesn't have remote_field."""
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++
++def test_normal_fk():
++    """Test that normal ForeignKey fields still work."""
++    print("Testing normal ForeignKey field...")
++    
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'TargetModel', []))
++    
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'TargetModel', []))
++    after.add_model(ModelState('testapp', 'TestModel', [('fk', models.ForeignKey('testapp.TargetModel', on_delete=models.CASCADE))]))
++    
++    try:
++        autodetector = MigrationAutodetector(before, after)
++        changes = autodetector._detect_changes()
++        print("SUCCESS: Normal FK field works!")
++        return True
++    except Exception as e:
++        print(f"ERROR: Normal FK field failed: {e}")
++        return False
++
++def test_custom_fk():
++    """Test that custom FK fields with hardcoded 'to' parameter work."""
++    print("Testing custom FK field with hardcoded 'to' parameter...")
++    
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'HardcodedModel', []))
++    
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'HardcodedModel', []))
++    after.add_model(ModelState('testapp', 'TestModel', [('custom', CustomFKField(on_delete=models.CASCADE))]))
++    
++    try:
++        autodetector = MigrationAutodetector(before, after)
++        changes = autodetector._detect_changes()
++        print("SUCCESS: Custom FK field works!")
++        return True
++    except Exception as e:
++        print(f"ERROR: Custom FK field failed: {e}")
++        return False
++
++def test_non_relation_field():
++    """Test that non-relation fields are not affected."""
++    print("Testing non-relation field...")
++    
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'TestModel', []))
++    
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'TestModel', [('name', models.CharField(max_length=100))]))
++    
++    try:
++        autodetector = MigrationAutodetector(before, after)
++        changes = autodetector._detect_changes()
++        print("SUCCESS: Non-relation field works!")
++        return True
++    except Exception as e:
++        print(f"ERROR: Non-relation field failed: {e}")
++        return False
++
++def test_custom_char_field():
++    """Test that custom CharField (non-relation) works."""
++    print("Testing custom CharField...")
++    
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'TestModel', []))
++    
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'TestModel', [('custom_name', CustomCharField(max_length=50))]))
++    
++    try:
++        autodetector = MigrationAutodetector(before, after)
++        changes = autodetector._detect_changes()
++        print("SUCCESS: Custom CharField works!")
++        return True
++    except Exception as e:
++        print(f"ERROR: Custom CharField failed: {e}")
++        return False
++
++def run_all_tests():
++    """Run all tests and return overall success."""
++    tests = [
++        test_normal_fk,
++        test_custom_fk,
++        test_non_relation_field,
++        test_custom_char_field,
++    ]
++    
++    results = []
++    for test in tests:
++        result = test()
++        results.append(result)
++        print()
++    
++    success_count = sum(results)
++    total_count = len(results)
++    
++    print(f"Results: {success_count}/{total_count} tests passed")
++    
++    if success_count == total_count:
++        print("All tests PASSED!")
++        return True
++    else:
++        print("Some tests FAILED!")
++        return False
++
++if __name__ == "__main__":
++    success = run_all_tests()
++    sys.exit(0 if success else 1)
+diff --git a/django/db/migrations/autodetector.py b/django/db/migrations/autodetector.py
+index 97977d72ef..bf9c2acd26 100644
+--- a/django/db/migrations/autodetector.py
++++ b/django/db/migrations/autodetector.py
+@@ -96,7 +96,7 @@ class MigrationAutodetector:
+         for name, field in sorted(fields.items()):
+             deconstruction = self.deep_deconstruct(field)
+             if field.remote_field and field.remote_field.model:
+-                del deconstruction[2]['to']
++                deconstruction[2].pop('to', None)
+             fields_def.append(deconstruction)
+         return fields_def
+ 
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..1d77ebad30
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,140 @@
++"""
++Edge case tests for the Django migration autodetector fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++
++class FieldWithoutToKey(models.Field):
++    """Custom field that doesn't have 'to' in its deconstruction."""
++    def __init__(self, *args, **kwargs):
++        kwargs['max_length'] = 100
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        # Don't include 'to' key at all
++        if 'to' in kwargs:
++            del kwargs['to']
++        return name, path, args, kwargs
++
++class FKFieldWithToKey(models.ForeignKey):
++    """Standard FK field that includes 'to' in deconstruction."""
++    pass
++
++def test_field_without_to_key():
++    """Test that fields without 'to' key work correctly."""
++    print("Testing field without 'to' key in deconstruction...")
++    
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'TestModel', []))
++    
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'TestModel', [('custom_field', FieldWithoutToKey())]))
++    
++    try:
++        autodetector = MigrationAutodetector(before, after)
++        changes = autodetector._detect_changes()
++        print("SUCCESS: Field without 'to' key works!")
++        return True
++    except Exception as e:
++        print(f"ERROR: Field without 'to' key failed: {e}")
++        return False
++
++def test_mixed_fields():
++    """Test model with both normal FK and custom fields."""
++    print("Testing model with mixed field types...")
++    
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'TargetModel', []))
++    
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'TargetModel', []))
++    after.add_model(ModelState('testapp', 'TestModel', [
++        ('normal_fk', FKFieldWithToKey('testapp.TargetModel', on_delete=models.CASCADE)),
++        ('custom_field', FieldWithoutToKey()),
++        ('name', models.CharField(max_length=50)),
++    ]))
++    
++    try:
++        autodetector = MigrationAutodetector(before, after)
++        changes = autodetector._detect_changes()
++        print("SUCCESS: Mixed field types work!")
++        return True
++    except Exception as e:
++        print(f"ERROR: Mixed field types failed: {e}")
++        return False
++
++def test_only_relation_agnostic_fields_directly():
++    """Test the only_relation_agnostic_fields method directly."""
++    print("Testing only_relation_agnostic_fields method directly...")
++    
++    before = ProjectState()
++    autodetector = MigrationAutodetector(before, before)
++    
++    # Test with a normal FK field
++    fk_field = FKFieldWithToKey('testapp.TargetModel', on_delete=models.CASCADE)
++    fields = {'fk_field': fk_field}
++    
++    try:
++        result = autodetector.only_relation_agnostic_fields(fields)
++        print("SUCCESS: only_relation_agnostic_fields works with normal FK!")
++        
++        # Test with custom field without 'to' key
++        custom_field = FieldWithoutToKey()
++        fields = {'custom_field': custom_field}
++        result = autodetector.only_relation_agnostic_fields(fields)
++        print("SUCCESS: only_relation_agnostic_fields works with custom field!")
++        return True
++    except Exception as e:
++        print(f"ERROR: only_relation_agnostic_fields failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    tests = [
++        test_field_without_to_key,
++        test_mixed_fields,
++        test_only_relation_agnostic_fields_directly,
++    ]
++    
++    results = []
++    for test in tests:
++        result = test()
++        results.append(result)
++        print()
++    
++    success_count = sum(results)
++    total_count = len(results)
++    
++    print(f"Results: {success_count}/{total_count} edge case tests passed")
++    
++    if success_count == total_count:
++        print("All edge case tests PASSED!")
++        sys.exit(0)
++    else:
++        print("Some edge case tests FAILED!")
++        sys.exit(1)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..dbc9cbab77
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,67 @@
++"""
++Reproduction script for the Django migration autodetector KeyError issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.migrations.autodetector import MigrationAutodetector
++from django.db.migrations.state import ModelState, ProjectState
++
++class CustomFKField(models.ForeignKey):
++    def __init__(self, *args, **kwargs):
++        kwargs['to'] = 'testapp.HardcodedModel'
++        super().__init__(*args, **kwargs)
++    
++    def deconstruct(self):
++        name, path, args, kwargs = super().deconstruct()
++        del kwargs["to"]
++        return name, path, args, kwargs
++
++def test_reproduction():
++    """Test case that reproduces the KeyError issue."""
++    print("Testing reproduction of KeyError issue...")
++    
++    before = ProjectState()
++    before.add_model(ModelState('testapp', 'HardcodedModel', []))
++    
++    after = ProjectState()
++    after.add_model(ModelState('testapp', 'HardcodedModel', []))
++    after.add_model(ModelState('testapp', 'TestModel', [('custom', CustomFKField(on_delete=models.CASCADE))]))
++    
++    try:
++        autodetector = MigrationAutodetector(before, after)
++        changes = autodetector._detect_changes()
++        print("SUCCESS: No KeyError occurred!")
++        print(f"Changes detected: {changes}")
++        return True
++    except KeyError as e:
++        print(f"ERROR: KeyError occurred as expected: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++if __name__ == "__main__":
++    success = test_reproduction()
++    sys.exit(0 if success else 1)

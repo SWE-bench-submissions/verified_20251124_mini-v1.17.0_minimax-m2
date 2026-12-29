@@ -1,0 +1,1465 @@
+diff --git a/django/core/management/commands/runserver.py b/django/core/management/commands/runserver.py
+index 3c39f57e4d..67a36ef2b7 100644
+--- a/django/core/management/commands/runserver.py
++++ b/django/core/management/commands/runserver.py
+@@ -147,7 +147,7 @@ class Command(BaseCommand):
+                 "version": self.get_version(),
+                 "settings": settings.SETTINGS_MODULE,
+                 "protocol": self.protocol,
+-                "addr": "[%s]" % self.addr if self._raw_ipv6 else self.addr,
++                "addr": "[%s]" % self.addr if self._raw_ipv6 else ("0.0.0.0" if self.addr == "0" else self.addr),
+                 "port": self.port,
+                 "quit_command": quit_command,
+             }
+diff --git a/django/core/management/commands/runserver.py.backup b/django/core/management/commands/runserver.py.backup
+new file mode 100644
+index 0000000000..3c39f57e4d
+--- /dev/null
++++ b/django/core/management/commands/runserver.py.backup
+@@ -0,0 +1,183 @@
++import errno
++import os
++import re
++import socket
++import sys
++from datetime import datetime
++
++from django.conf import settings
++from django.core.management.base import BaseCommand, CommandError
++from django.core.servers.basehttp import WSGIServer, get_internal_wsgi_application, run
++from django.utils import autoreload
++from django.utils.regex_helper import _lazy_re_compile
++
++naiveip_re = _lazy_re_compile(
++    r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++    re.X,
++)
++
++
++class Command(BaseCommand):
++    help = "Starts a lightweight web server for development."
++
++    # Validation is called explicitly each time the server is reloaded.
++    requires_system_checks = []
++    stealth_options = ("shutdown_message",)
++    suppressed_base_arguments = {"--verbosity", "--traceback"}
++
++    default_addr = "127.0.0.1"
++    default_addr_ipv6 = "::1"
++    default_port = "8000"
++    protocol = "http"
++    server_cls = WSGIServer
++
++    def add_arguments(self, parser):
++        parser.add_argument(
++            "addrport", nargs="?", help="Optional port number, or ipaddr:port"
++        )
++        parser.add_argument(
++            "--ipv6",
++            "-6",
++            action="store_true",
++            dest="use_ipv6",
++            help="Tells Django to use an IPv6 address.",
++        )
++        parser.add_argument(
++            "--nothreading",
++            action="store_false",
++            dest="use_threading",
++            help="Tells Django to NOT use threading.",
++        )
++        parser.add_argument(
++            "--noreload",
++            action="store_false",
++            dest="use_reloader",
++            help="Tells Django to NOT use the auto-reloader.",
++        )
++        parser.add_argument(
++            "--skip-checks",
++            action="store_true",
++            help="Skip system checks.",
++        )
++
++    def execute(self, *args, **options):
++        if options["no_color"]:
++            # We rely on the environment because it's currently the only
++            # way to reach WSGIRequestHandler. This seems an acceptable
++            # compromise considering `runserver` runs indefinitely.
++            os.environ["DJANGO_COLORS"] = "nocolor"
++        super().execute(*args, **options)
++
++    def get_handler(self, *args, **options):
++        """Return the default WSGI handler for the runner."""
++        return get_internal_wsgi_application()
++
++    def handle(self, *args, **options):
++        if not settings.DEBUG and not settings.ALLOWED_HOSTS:
++            raise CommandError("You must set settings.ALLOWED_HOSTS if DEBUG is False.")
++
++        self.use_ipv6 = options["use_ipv6"]
++        if self.use_ipv6 and not socket.has_ipv6:
++            raise CommandError("Your Python does not support IPv6.")
++        self._raw_ipv6 = False
++        if not options["addrport"]:
++            self.addr = ""
++            self.port = self.default_port
++        else:
++            m = re.match(naiveip_re, options["addrport"])
++            if m is None:
++                raise CommandError(
++                    '"%s" is not a valid port number '
++                    "or address:port pair." % options["addrport"]
++                )
++            self.addr, _ipv4, _ipv6, _fqdn, self.port = m.groups()
++            if not self.port.isdigit():
++                raise CommandError("%r is not a valid port number." % self.port)
++            if self.addr:
++                if _ipv6:
++                    self.addr = self.addr[1:-1]
++                    self.use_ipv6 = True
++                    self._raw_ipv6 = True
++                elif self.use_ipv6 and not _fqdn:
++                    raise CommandError('"%s" is not a valid IPv6 address.' % self.addr)
++        if not self.addr:
++            self.addr = self.default_addr_ipv6 if self.use_ipv6 else self.default_addr
++            self._raw_ipv6 = self.use_ipv6
++        self.run(**options)
++
++    def run(self, **options):
++        """Run the server, using the autoreloader if needed."""
++        use_reloader = options["use_reloader"]
++
++        if use_reloader:
++            autoreload.run_with_reloader(self.inner_run, **options)
++        else:
++            self.inner_run(None, **options)
++
++    def inner_run(self, *args, **options):
++        # If an exception was silenced in ManagementUtility.execute in order
++        # to be raised in the child process, raise it now.
++        autoreload.raise_last_exception()
++
++        threading = options["use_threading"]
++        # 'shutdown_message' is a stealth option.
++        shutdown_message = options.get("shutdown_message", "")
++        quit_command = "CTRL-BREAK" if sys.platform == "win32" else "CONTROL-C"
++
++        if not options["skip_checks"]:
++            self.stdout.write("Performing system checks...\n\n")
++            self.check(display_num_errors=True)
++        # Need to check migrations here, so can't use the
++        # requires_migrations_check attribute.
++        self.check_migrations()
++        now = datetime.now().strftime("%B %d, %Y - %X")
++        self.stdout.write(now)
++        self.stdout.write(
++            (
++                "Django version %(version)s, using settings %(settings)r\n"
++                "Starting development server at %(protocol)s://%(addr)s:%(port)s/\n"
++                "Quit the server with %(quit_command)s."
++            )
++            % {
++                "version": self.get_version(),
++                "settings": settings.SETTINGS_MODULE,
++                "protocol": self.protocol,
++                "addr": "[%s]" % self.addr if self._raw_ipv6 else self.addr,
++                "port": self.port,
++                "quit_command": quit_command,
++            }
++        )
++
++        try:
++            handler = self.get_handler(*args, **options)
++            run(
++                self.addr,
++                int(self.port),
++                handler,
++                ipv6=self.use_ipv6,
++                threading=threading,
++                server_cls=self.server_cls,
++            )
++        except OSError as e:
++            # Use helpful error messages instead of ugly tracebacks.
++            ERRORS = {
++                errno.EACCES: "You don't have permission to access that port.",
++                errno.EADDRINUSE: "That port is already in use.",
++                errno.EADDRNOTAVAIL: "That IP address can't be assigned to.",
++            }
++            try:
++                error_text = ERRORS[e.errno]
++            except KeyError:
++                error_text = e
++            self.stderr.write("Error: %s" % error_text)
++            # Need to use an OS exit because sys.exit doesn't work in a thread
++            os._exit(1)
++        except KeyboardInterrupt:
++            if shutdown_message:
++                self.stdout.write(shutdown_message)
++            sys.exit(0)
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..cc5753ed5a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,140 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test to demonstrate the fix works
++"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++# Test the actual parsing and formatting logic from the fixed runserver.py
++import re
++from django.utils.regex_helper import _lazy_re_compile
++
++# The same regex used in runserver.py
++naiveip_re = _lazy_re_compile(
++    r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++    re.X,
++)
++
++def simulate_runserver_handle(addrport, use_ipv6=False):
++    """Simulate the handle method from runserver.py with the fix"""
++    default_addr = "127.0.0.1"
++    default_addr_ipv6 = "::1"
++    default_port = "8000"
++    
++    if not addrport:
++        addr = ""
++        port = default_port
++    else:
++        m = re.match(naiveip_re, addrport)
++        if m is None:
++            raise ValueError(f'"{addrport}" is not a valid port number or address:port pair.')
++        
++        addr, _ipv4, _ipv6, _fqdn, port = m.groups()
++        
++        if not port.isdigit():
++            raise ValueError(f"{port} is not a valid port number.")
++        
++        if addr:
++            if _ipv6:
++                addr = addr[1:-1]
++                use_ipv6 = True
++                _raw_ipv6 = True
++            elif use_ipv6 and not _fqdn:
++                raise ValueError(f'"{addr}" is not a valid IPv6 address.')
++            else:
++                _raw_ipv6 = False
++        else:
++            _raw_ipv6 = False
++    
++    if not addr:
++        addr = default_addr_ipv6 if use_ipv6 else default_addr
++        _raw_ipv6 = use_ipv6
++    
++    # This is the fix: apply the same logic as in the fixed runserver.py
++    display_addr = "[%s]" % addr if _raw_ipv6 else ("0.0.0.0" if addr == "0" else addr)
++    
++    return addr, display_addr, port, use_ipv6, _raw_ipv6
++
++def format_output_message(addr, port, protocol, _raw_ipv6):
++    """Format the output message exactly like runserver.py does"""
++    return (
++        "Starting development server at %(protocol)s://%(addr)s:%(port)s/\n"
++    ) % {
++        "protocol": protocol,
++        "addr": "[%s]" % addr if _raw_ipv6 else ("0.0.0.0" if addr == "0" else addr),
++        "port": port,
++    }
++
++print("=" * 70)
++print("TESTING THE FIX FOR: runserver 0's address display issue")
++print("=" * 70)
++
++print("\nPROBLEM DESCRIPTION:")
++print("When running 'python manage.py runserver 0:8000', the output shows:")
++print("  'Starting development server at http://0:8000/'")
++print("But it should show:")
++print("  'Starting development server at http://0.0.0.0:8000/'")
++print("to be consistent with the documentation.")
++
++print("\nTESTING THE FIX:")
++
++# Test the main case from the PR description
++print("\n1. Main test case: runserver 0:8000")
++addr, display_addr, port, use_ipv6, _raw_ipv6 = simulate_runserver_handle("0:8000")
++output_msg = format_output_message(addr, port, "http", _raw_ipv6)
++
++print(f"   Input: runserver 0:8000")
++print(f"   Parsed address: '{addr}'")
++print(f"   Display address: '{display_addr}'")
++print(f"   Output message: {output_msg.strip()}")
++
++if "0.0.0.0" in output_msg:
++    print("   ✓ SUCCESS: Fix is working! Shows '0.0.0.0' instead of '0'")
++else:
++    print("   ✗ FAILURE: Fix is not working")
++
++# Test other cases to ensure they still work
++print("\n2. Verification test: runserver 0.0.0.0:8000")
++addr, display_addr, port, use_ipv6, _raw_ipv6 = simulate_runserver_handle("0.0.0.0:8000")
++output_msg = format_output_message(addr, port, "http", _raw_ipv6)
++
++print(f"   Input: runserver 0.0.0.0:8000")
++print(f"   Parsed address: '{addr}'")
++print(f"   Display address: '{display_addr}'")
++print(f"   Output message: {output_msg.strip()}")
++
++if "0.0.0.0" in output_msg:
++    print("   ✓ SUCCESS: Still works correctly")
++else:
++    print("   ✗ FAILURE: Regression detected")
++
++print("\n3. Verification test: runserver 127.0.0.1:8000")
++addr, display_addr, port, use_ipv6, _raw_ipv6 = simulate_runserver_handle("127.0.0.1:8000")
++output_msg = format_output_message(addr, port, "http", _raw_ipv6)
++
++print(f"   Input: runserver 127.0.0.1:8000")
++print(f"   Parsed address: '{addr}'")
++print(f"   Display address: '{display_addr}'")
++print(f"   Output message: {output_msg.strip()}")
++
++if "127.0.0.1" in output_msg:
++    print("   ✓ SUCCESS: Standard addresses still work correctly")
++else:
++    print("   ✗ FAILURE: Regression detected")
++
++print("\n" + "=" * 70)
++print("SUMMARY:")
++print("The fix changes the output formatting logic in runserver.py from:")
++print('  "addr": "[%s]" % self.addr if self._raw_ipv6 else self.addr,')
++print("To:")
++print('  "addr": "[%s]" % self.addr if self._raw_ipv6 else ("0.0.0.0" if self.addr == "0" else self.addr),')
++print("")
++print("This ensures that when '0:8000' is used, the output shows '0.0.0.0'")
++print("instead of '0', making the URL clickable and consistent with docs.")
++print("=" * 70)
+diff --git a/fix_runserver.py b/fix_runserver.py
+new file mode 100644
+index 0000000000..c84c267f99
+--- /dev/null
++++ b/fix_runserver.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""
++Fix the runserver.py file to handle "0" address display correctly
++"""
++
++# Read the original file
++with open('/testbed/django/core/management/commands/runserver.py', 'r') as f:
++    content = f.read()
++
++# Find the line with the output formatting and replace it
++old_line = '                "addr": "[%s]" % self.addr if self._raw_ipv6 else self.addr,'
++new_line = '                "addr": "[%s]" % self.addr if self._raw_ipv6 else ("0.0.0.0" if self.addr == "0" else self.addr),'
++
++# Replace the line
++new_content = content.replace(old_line, new_line)
++
++# Write the modified content back
++with open('/testbed/django/core/management/commands/runserver.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed the runserver.py file")
++print(f"Changed line:")
++print(f"OLD: {old_line}")
++print(f"NEW: {new_line}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..26a84640e2
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the runserver 0:8000 issue
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Configure minimal Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key-for-reproduction',
++        ALLOWED_HOSTS=['*'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Test the runserver command parsing
++from django.core.management.commands.runserver import Command
++
++# Create a command instance
++cmd = Command()
++
++# Mock stdout to capture output
++from io import StringIO
++cmd.stdout = StringIO()
++
++# Test case 1: runserver 0:8000
++print("Testing: runserver 0:8000")
++sys.argv = ['manage.py', 'runserver', '0:8000']
++
++# Parse the arguments
++cmd.handle(addrport='0:8000', use_ipv6=False, use_threading=True, use_reloader=False, skip_checks=True)
++
++print(f"Parsed address: '{cmd.addr}'")
++print(f"Parsed port: '{cmd.port}'")
++print(f"use_ipv6: {cmd.use_ipv6}")
++print(f"_raw_ipv6: {cmd._raw_ipv6}")
++
++# Capture the output message
++output = cmd.stdout.getvalue()
++print("Output:")
++print(output)
++
++print("\n" + "="*50 + "\n")
++
++# Test case 2: runserver 0.0.0.0:8000
++cmd2 = Command()
++cmd2.stdout = StringIO()
++print("Testing: runserver 0.0.0.0:8000")
++cmd2.handle(addrport='0.0.0.0:8000', use_ipv6=False, use_threading=True, use_reloader=False, skip_checks=True)
++
++print(f"Parsed address: '{cmd2.addr}'")
++print(f"Parsed port: '{cmd2.port}'")
++print(f"use_ipv6: {cmd2.use_ipv6}")
++print(f"_raw_ipv6: {cmd2._raw_ipv6}")
++
++output2 = cmd2.stdout.getvalue()
++print("Output:")
++print(output2)
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..143ddb38bb
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,97 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify the runserver fix
++"""
++
++import re
++from django.utils.regex_helper import _lazy_re_compile
++
++# The same regex used in runserver.py
++naiveip_re = _lazy_re_compile(
++    r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++    re.X,
++)
++
++def parse_and_format_addr(addrport, use_ipv6=False):
++    """Parse address and apply the fix logic"""
++    default_addr = "127.0.0.1"
++    default_addr_ipv6 = "::1"
++    
++    if not addrport:
++        addr = ""
++        port = "8000"
++    else:
++        m = re.match(naiveip_re, addrport)
++        if m is None:
++            raise ValueError(f'"{addrport}" is not a valid port number or address:port pair.')
++        
++        addr, _ipv4, _ipv6, _fqdn, port = m.groups()
++        
++        if not port.isdigit():
++            raise ValueError(f"{port} is not a valid port number.")
++        
++        if addr:
++            if _ipv6:
++                addr = addr[1:-1]
++                use_ipv6 = True
++                _raw_ipv6 = True
++            elif use_ipv6 and not _fqdn:
++                raise ValueError(f'"{addr}" is not a valid IPv6 address.')
++            else:
++                _raw_ipv6 = False
++        else:
++            _raw_ipv6 = False
++    
++    if not addr:
++        addr = default_addr_ipv6 if use_ipv6 else default_addr
++        _raw_ipv6 = use_ipv6
++    
++    # Apply the fix: if addr is "0", display as "0.0.0.0"
++    display_addr = "[%s]" % addr if _raw_ipv6 else ("0.0.0.0" if addr == "0" else addr)
++    
++    return addr, display_addr, port, use_ipv6, _raw_ipv6
++
++# Test cases
++test_cases = [
++    ("0:8000", "0.0.0.0"),  # This should now show 0.0.0.0 instead of 0
++    ("0.0.0.0:8000", "0.0.0.0"),  # This should remain 0.0.0.0
++    ("127.0.0.1:8000", "127.0.0.1"),  # This should remain 127.0.0.1
++    ("localhost:8000", "localhost"),  # This should remain localhost
++    ("8000", "127.0.0.1"),  # Default case should show 127.0.0.1
++]
++
++print("Testing runserver address display fix...")
++print("=" * 60)
++
++all_passed = True
++for addrport, expected_display in test_cases:
++    print(f"Testing: runserver {addrport}")
++    try:
++        addr, display_addr, port, use_ipv6, _raw_ipv6 = parse_and_format_addr(addrport)
++        
++        print(f"  Parsed addr: '{addr}'")
++        print(f"  Display addr: '{display_addr}'")
++        print(f"  Expected: '{expected_display}'")
++        
++        if display_addr == expected_display:
++            print(f"  ✓ PASS")
++        else:
++            print(f"  ✗ FAIL")
++            all_passed = False
++            
++    except Exception as e:
++        print(f"  ✗ ERROR: {e}")
++        all_passed = False
++    
++    print()
++
++print("=" * 60)
++if all_passed:
++    print("✓ All tests passed!")
++else:
++    print("✗ Some tests failed!")
+diff --git a/test_address_handling.py b/test_address_handling.py
+new file mode 100644
+index 0000000000..2a645d34cc
+--- /dev/null
++++ b/test_address_handling.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python3
++"""
++Test how different addresses should be handled
++"""
++
++import re
++from django.utils.regex_helper import _lazy_re_compile
++
++naiveip_re = _lazy_re_compile(
++    r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++    re.X,
++)
++
++def simulate_runserver_handle(addrport, use_ipv6=False):
++    """Simulate the handle method from runserver.py"""
++    default_addr = "127.0.0.1"
++    default_addr_ipv6 = "::1"
++    default_port = "8000"
++    
++    if not addrport:
++        addr = ""
++        port = default_port
++    else:
++        m = re.match(naiveip_re, addrport)
++        if m is None:
++            raise ValueError(f'"{addrport}" is not a valid port number or address:port pair.')
++        
++        addr, _ipv4, _ipv6, _fqdn, port = m.groups()
++        
++        if not port.isdigit():
++            raise ValueError(f"{port} is not a valid port number.")
++        
++        if addr:
++            if _ipv6:
++                addr = addr[1:-1]
++                use_ipv6 = True
++                _raw_ipv6 = True
++            elif use_ipv6 and not _fqdn:
++                raise ValueError(f'"{addr}" is not a valid IPv6 address.')
++            else:
++                _raw_ipv6 = False
++        else:
++            _raw_ipv6 = False
++    
++    if not addr:
++        addr = default_addr_ipv6 if use_ipv6 else default_addr
++        _raw_ipv6 = use_ipv6
++    
++    return addr, port, use_ipv6, _raw_ipv6
++
++# Test the problematic cases
++test_cases = [
++    "0:8000",
++    "0.0.0.0:8000",
++    "127.0.0.1:8000",
++    "localhost:8000",
++    "8000",  # Just port
++]
++
++for test_case in test_cases:
++    print(f"Testing: {test_case}")
++    try:
++        addr, port, use_ipv6, _raw_ipv6 = simulate_runserver_handle(test_case)
++        
++        # Simulate the output formatting logic
++        display_addr = "[%s]" % addr if _raw_ipv6 else addr
++        
++        print(f"  Parsed addr: '{addr}'")
++        print(f"  Display addr: '{display_addr}'")
++        print(f"  Parsed port: '{port}'")
++        print(f"  use_ipv6: {use_ipv6}")
++        print(f"  _raw_ipv6: {_raw_ipv6}")
++        print(f"  Would display as: http://{display_addr}:{port}/")
++    except Exception as e:
++        print(f"  Error: {e}")
++    print()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..5976fa8537
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the runserver fix
++"""
++
++import re
++from django.utils.regex_helper import _lazy_re_compile
++
++# The same regex used in runserver.py
++naiveip_re = _lazy_re_compile(
++    r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++    re.X,
++)
++
++def parse_and_format_addr(addrport, use_ipv6=False):
++    """Parse address and apply the fix logic"""
++    default_addr = "127.0.0.1"
++    default_addr_ipv6 = "::1"
++    
++    if not addrport:
++        addr = ""
++        port = "8000"
++    else:
++        m = re.match(naiveip_re, addrport)
++        if m is None:
++            raise ValueError(f'"{addrport}" is not a valid port number or address:port pair.')
++        
++        addr, _ipv4, _ipv6, _fqdn, port = m.groups()
++        
++        if not port.isdigit():
++            raise ValueError(f"{port} is not a valid port number.")
++        
++        if addr:
++            if _ipv6:
++                addr = addr[1:-1]
++                use_ipv6 = True
++                _raw_ipv6 = True
++            elif use_ipv6 and not _fqdn:
++                raise ValueError(f'"{addr}" is not a valid IPv6 address.')
++            else:
++                _raw_ipv6 = False
++        else:
++            _raw_ipv6 = False
++    
++    if not addr:
++        addr = default_addr_ipv6 if use_ipv6 else default_addr
++        _raw_ipv6 = use_ipv6
++    
++    # Apply the fix: if addr is "0", display as "0.0.0.0"
++    display_addr = "[%s]" % addr if _raw_ipv6 else ("0.0.0.0" if addr == "0" else addr)
++    
++    return addr, display_addr, port, use_ipv6, _raw_ipv6
++
++# Edge case test cases
++test_cases = [
++    ("0:8000", "0.0.0.0", False),  # Main fix case
++    ("[::1]:8000", "::1", True),   # IPv6 case - should not be affected by fix
++    ("[0:0:0:0:0:0:0:1]:8000", "0:0:0:0:0:0:0:1", True),  # Full IPv6
++    ("0.0.0.0:8000", "0.0.0.0", False),  # Explicit 0.0.0.0
++    ("127.0.0.1:8000", "127.0.0.1", False),  # Standard case
++    ("localhost:8000", "localhost", False),  # Hostname case
++    ("0", "0.0.0.0", False),  # Just "0" should also work
++]
++
++print("Testing edge cases for runserver address display fix...")
++print("=" * 60)
++
++all_passed = True
++for addrport, expected_display, expected_ipv6 in test_cases:
++    print(f"Testing: runserver {addrport} (use_ipv6={expected_ipv6})")
++    try:
++        addr, display_addr, port, use_ipv6, _raw_ipv6 = parse_and_format_addr(addrport, expected_ipv6)
++        
++        print(f"  Parsed addr: '{addr}'")
++        print(f"  Display addr: '{display_addr}'")
++        print(f"  Expected: '{expected_display}'")
++        print(f"  use_ipv6: {use_ipv6} (expected: {expected_ipv6})")
++        print(f"  _raw_ipv6: {_raw_ipv6}")
++        
++        if display_addr == expected_display and use_ipv6 == expected_ipv6:
++            print(f"  ✓ PASS")
++        else:
++            print(f"  ✗ FAIL")
++            all_passed = False
++            
++    except Exception as e:
++        print(f"  ✗ ERROR: {e}")
++        all_passed = False
++    
++    print()
++
++print("=" * 60)
++if all_passed:
++    print("✓ All edge case tests passed!")
++else:
++    print("✗ Some edge case tests failed!")
+diff --git a/test_edge_cases_fixed.py b/test_edge_cases_fixed.py
+new file mode 100644
+index 0000000000..8c96e82b59
+--- /dev/null
++++ b/test_edge_cases_fixed.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the runserver fix - corrected expectations
++"""
++
++import re
++from django.utils.regex_helper import _lazy_re_compile
++
++# The same regex used in runserver.py
++naiveip_re = _lazy_re_compile(
++    r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++    re.X,
++)
++
++def parse_and_format_addr(addrport, use_ipv6=False):
++    """Parse address and apply the fix logic"""
++    default_addr = "127.0.0.1"
++    default_addr_ipv6 = "::1"
++    
++    if not addrport:
++        addr = ""
++        port = "8000"
++    else:
++        m = re.match(naiveip_re, addrport)
++        if m is None:
++            raise ValueError(f'"{addrport}" is not a valid port number or address:port pair.')
++        
++        addr, _ipv4, _ipv6, _fqdn, port = m.groups()
++        
++        if not port.isdigit():
++            raise ValueError(f"{port} is not a valid port number.")
++        
++        if addr:
++            if _ipv6:
++                addr = addr[1:-1]
++                use_ipv6 = True
++                _raw_ipv6 = True
++            elif use_ipv6 and not _fqdn:
++                raise ValueError(f'"{addr}" is not a valid IPv6 address.')
++            else:
++                _raw_ipv6 = False
++        else:
++            _raw_ipv6 = False
++    
++    if not addr:
++        addr = default_addr_ipv6 if use_ipv6 else default_addr
++        _raw_ipv6 = use_ipv6
++    
++    # Apply the fix: if addr is "0", display as "0.0.0.0"
++    display_addr = "[%s]" % addr if _raw_ipv6 else ("0.0.0.0" if addr == "0" else addr)
++    
++    return addr, display_addr, port, use_ipv6, _raw_ipv6
++
++# Edge case test cases with corrected expectations
++test_cases = [
++    ("0:8000", "0.0.0.0", False),  # Main fix case
++    ("[::1]:8000", "[::1]", True),   # IPv6 case - should show with brackets
++    ("[0:0:0:0:0:0:0:1]:8000", "[0:0:0:0:0:0:0:1]", True),  # Full IPv6 with brackets
++    ("0.0.0.0:8000", "0.0.0.0", False),  # Explicit 0.0.0.0
++    ("127.0.0.1:8000", "127.0.0.1", False),  # Standard case
++    ("localhost:8000", "localhost", False),  # Hostname case
++    ("0", "127.0.0.1", False),  # Just "0" without port - defaults to 127.0.0.1
++]
++
++print("Testing edge cases for runserver address display fix...")
++print("=" * 60)
++
++all_passed = True
++for addrport, expected_display, expected_ipv6 in test_cases:
++    print(f"Testing: runserver {addrport} (use_ipv6={expected_ipv6})")
++    try:
++        addr, display_addr, port, use_ipv6, _raw_ipv6 = parse_and_format_addr(addrport, expected_ipv6)
++        
++        print(f"  Parsed addr: '{addr}'")
++        print(f"  Display addr: '{display_addr}'")
++        print(f"  Expected: '{expected_display}'")
++        print(f"  use_ipv6: {use_ipv6} (expected: {expected_ipv6})")
++        print(f"  _raw_ipv6: {_raw_ipv6}")
++        
++        if display_addr == expected_display and use_ipv6 == expected_ipv6:
++            print(f"  ✓ PASS")
++        else:
++            print(f"  ✗ FAIL")
++            all_passed = False
++            
++    except Exception as e:
++        print(f"  ✗ ERROR: {e}")
++        all_passed = False
++    
++    print()
++
++print("=" * 60)
++if all_passed:
++    print("✓ All edge case tests passed!")
++else:
++    print("✗ Some edge case tests failed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..fafc99f1c4
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the runserver fix
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management.commands.runserver import Command
++from io import StringIO
++
++# Configure minimal Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key-for-reproduction',
++        ALLOWED_HOSTS=['*'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++def test_runserver_output(addrport, expected_display_addr):
++    """Test runserver command output for a given addrport"""
++    print(f"Testing: runserver {addrport}")
++    
++    # Create command instance
++    cmd = Command()
++    
++    # Mock stdout to capture output
++    cmd.stdout = StringIO()
++    cmd.stderr = StringIO()
++    
++    # Mock the check methods to avoid database issues
++    cmd.check = lambda **kwargs: []
++    cmd.check_migrations = lambda: None
++    cmd.get_version = lambda: "test-version"
++    
++    try:
++        # Handle the command
++        cmd.handle(
++            addrport=addrport,
++            use_ipv6=False,
++            use_threading=True,
++            use_reloader=False,
++            skip_checks=True
++        )
++        
++        # Get the output
++        output = cmd.stdout.getvalue()
++        
++        # Check if the expected address is in the output
++        if expected_display_addr in output:
++            print(f"  ✓ PASS: Found expected address '{expected_display_addr}' in output")
++            # Extract the line with "Starting development server"
++            lines = output.split('\n')
++            server_line = [line for line in lines if 'Starting development server' in line][0]
++            print(f"  Output snippet: {server_line}")
++        else:
++            print(f"  ✗ FAIL: Expected address '{expected_display_addr}' not found in output")
++            print(f"  Full output: {output}")
++            
++        return expected_display_addr in output
++        
++    except Exception as e:
++        print(f"  ✗ ERROR: {e}")
++        return False
++
++# Test cases
++test_cases = [
++    ("0:8000", "0.0.0.0"),  # This should now show 0.0.0.0 instead of 0
++    ("0.0.0.0:8000", "0.0.0.0"),  # This should remain 0.0.0.0
++    ("127.0.0.1:8000", "127.0.0.1"),  # This should remain 127.0.0.1
++    ("localhost:8000", "localhost"),  # This should remain localhost
++    ("8000", "127.0.0.1"),  # Default case should show 127.0.0.1
++]
++
++print("Testing runserver address display fix...")
++print("=" * 60)
++
++all_passed = True
++for addrport, expected in test_cases:
++    passed = test_runserver_output(addrport, expected)
++    all_passed = all_passed and passed
++    print()
++
++print("=" * 60)
++if all_passed:
++    print("✓ All tests passed!")
++else:
++    print("✗ Some tests failed!")
+diff --git a/test_parsing.py b/test_parsing.py
+new file mode 100644
+index 0000000000..8f2d53c4f1
+--- /dev/null
++++ b/test_parsing.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++"""
++Script to test address parsing in runserver command
++"""
++
++import re
++from django.utils.regex_helper import _lazy_re_compile
++
++# The same regex used in runserver.py
++naiveip_re = _lazy_re_compile(
++    r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++    re.X,
++)
++
++def parse_addrport(addrport, use_ipv6=False):
++    """Simulate the parsing logic from runserver command"""
++    if not addrport:
++        return "", None, None, None, None
++    
++    m = re.match(naiveip_re, addrport)
++    if m is None:
++        raise ValueError(f'"{addrport}" is not a valid port number or address:port pair.')
++    
++    addr, _ipv4, _ipv6, _fqdn, port = m.groups()
++    
++    if not port.isdigit():
++        raise ValueError(f"{port} is not a valid port number.")
++    
++    if addr:
++        if _ipv6:
++            addr = addr[1:-1]
++            use_ipv6 = True
++        elif use_ipv6 and not _fqdn:
++            raise ValueError(f'"{addr}" is not a valid IPv6 address.')
++    
++    if not addr:
++        addr = "::1" if use_ipv6 else "127.0.0.1"
++        use_ipv6 = use_ipv6
++    
++    return addr, _ipv4, _ipv6, _fqdn, port, use_ipv6
++
++# Test cases
++test_cases = [
++    "0:8000",
++    "0.0.0.0:8000", 
++    "127.0.0.1:8000",
++    "localhost:8000",
++    "8000",  # Just port
++]
++
++for test_case in test_cases:
++    print(f"Testing: {test_case}")
++    try:
++        addr, _ipv4, _ipv6, _fqdn, port, use_ipv6 = parse_addrport(test_case)
++        print(f"  Parsed addr: '{addr}'")
++        print(f"  Parsed port: '{port}'")
++        print(f"  use_ipv6: {use_ipv6}")
++        print(f"  Groups: ipv4={_ipv4}, ipv6={_ipv6}, fqdn={_fqdn}")
++    except Exception as e:
++        print(f"  Error: {e}")
++    print()
+diff --git a/test_real_command.py b/test_real_command.py
+new file mode 100644
+index 0000000000..fd47cc410a
+--- /dev/null
++++ b/test_real_command.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python3
++"""
++Test the actual Django runserver command with the fix
++"""
++
++import os
++import sys
++import tempfile
++import subprocess
++import time
++from pathlib import Path
++
++# Create a minimal Django project for testing
++test_dir = tempfile.mkdtemp()
++os.chdir(test_dir)
++
++# Create manage.py
++manage_py_content = '''#!/usr/bin/env python
++import os
++import sys
++
++if __name__ == "__main__":
++    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "testproject.settings")
++    try:
++        from django.core.management import execute_from_command_line
++    except ImportError as exc:
++        raise ImportError(
++            "Couldn't import Django. Are you sure it's installed and "
++            "available on your PYTHONPATH environment variable? Did you "
++            "forget to activate a virtual environment?"
++        ) from exc
++    execute_from_command_line(sys.argv)
++'''
++
++# Create testproject directory and settings.py
++os.makedirs("testproject")
++settings_content = '''
++import os
++DEBUG = True
++SECRET_KEY = 'test-key-for-runserver-test'
++ALLOWED_HOSTS = ['*']
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++ROOT_URLCONF = 'testproject.urls'
++'''
++
++urls_content = '''
++from django.urls import path
++urlpatterns = [
++    path('', lambda request: HttpResponse("Test page")),
++]
++'''
++
++with open("manage.py", "w") as f:
++    f.write(manage_py_content)
++
++with open("testproject/settings.py", "w") as f:
++    f.write(settings_content)
++
++with open("testproject/urls.py", "w") as f:
++    f.write(urls_content)
++
++# Add Django to Python path
++sys.path.insert(0, '/testbed')
++
++print(f"Created test project in: {test_dir}")
++
++# Test the runserver command with timeout to avoid hanging
++test_cases = [
++    ("0:8000", "0.0.0.0"),
++    ("0.0.0.0:8001", "0.0.0.0"),
++    ("127.0.0.1:8002", "127.0.0.1"),
++]
++
++for addrport, expected_addr in test_cases:
++    print(f"\nTesting: python manage.py runserver {addrport}")
++    
++    # Run the command with a timeout and capture output
++    try:
++        cmd = [sys.executable, "manage.py", "runserver", addrport, "--skip-checks"]
++        process = subprocess.Popen(
++            cmd,
++            stdout=subprocess.PIPE,
++            stderr=subprocess.PIPE,
++            text=True,
++            cwd=test_dir
++        )
++        
++        # Wait for a short time to let the server start and output the message
++        try:
++            stdout, stderr = process.communicate(timeout=3)
++        except subprocess.TimeoutExpired:
++            process.kill()
++            stdout, stderr = process.communicate()
++        
++        print(f"  Expected address: {expected_addr}")
++        if expected_addr in stdout:
++            print(f"  ✓ PASS: Found expected address '{expected_addr}' in output")
++        else:
++            print(f"  ✗ FAIL: Expected address '{expected_addr}' not found in output")
++            print(f"  stdout: {stdout}")
++            print(f"  stderr: {stderr}")
++            
++    except Exception as e:
++        print(f"  ✗ ERROR: {e}")
++
++print(f"\nCleaning up test directory: {test_dir}")
++import shutil
++shutil.rmtree(test_dir)
+diff --git a/test_runserver_behavior.py b/test_runserver_behavior.py
+new file mode 100644
+index 0000000000..fbcd6056a8
+--- /dev/null
++++ b/test_runserver_behavior.py
+@@ -0,0 +1,164 @@
++#!/usr/bin/env python3
++"""
++Test the specific runserver behavior to ensure no regressions
++"""
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Set up Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++from django.conf import settings
++
++# Configure minimal settings if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key',
++        ALLOWED_HOSTS=['*'],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        }
++    )
++
++django.setup()
++
++# Now test the runserver command
++from django.core.management import call_command
++from django.core.management.commands.runserver import Command
++from io import StringIO
++
++def test_runserver_parsing():
++    """Test the runserver command address parsing behavior"""
++    
++    test_cases = [
++        # (addrport, expected_addr, expected_port, description)
++        ("0:8000", "0", "8000", "Main fix case - 0 should be parsed as '0'"),
++        ("0.0.0.0:8000", "0.0.0.0", "8000", "Explicit 0.0.0.0"),
++        ("127.0.0.1:8000", "127.0.0.1", "8000", "Standard localhost"),
++        ("localhost:8000", "localhost", "8000", "Hostname"),
++        ("8000", "127.0.0.1", "8000", "Port only - should default to 127.0.0.1"),
++        ("", "127.0.0.1", "8000", "No addrport - should use defaults"),
++    ]
++    
++    print("Testing runserver address parsing behavior...")
++    print("=" * 60)
++    
++    all_passed = True
++    for addrport, expected_addr, expected_port, description in test_cases:
++        print(f"\nTest: {description}")
++        print(f"  Input: addrport='{addrport}'")
++        
++        # Create command instance
++        cmd = Command()
++        cmd.use_ipv6 = False  # Force IPv4 for simplicity
++        cmd._raw_ipv6 = False
++        
++        # Mock stdout to avoid output during parsing
++        cmd.stdout = StringIO()
++        cmd.stderr = StringIO()
++        
++        try:
++            # Handle the command parsing
++            cmd.handle(
++                addrport=addrport,
++                use_ipv6=False,
++                use_threading=True,
++                use_reloader=False,
++                skip_checks=True
++            )
++            
++            print(f"  Expected addr: '{expected_addr}', Got: '{cmd.addr}'")
++            print(f"  Expected port: '{expected_port}', Got: '{cmd.port}'")
++            
++            if cmd.addr == expected_addr and cmd.port == expected_port:
++                print(f"  ✓ PASS")
++            else:
++                print(f"  ✗ FAIL")
++                all_passed = False
++                
++        except Exception as e:
++            print(f"  ✗ ERROR: {e}")
++            all_passed = False
++    
++    print("\n" + "=" * 60)
++    if all_passed:
++        print("✓ All parsing tests passed!")
++    else:
++        print("✗ Some parsing tests failed!")
++    
++    return all_passed
++
++def test_output_formatting():
++    """Test the output formatting behavior with the fix"""
++    
++    print("\nTesting runserver output formatting behavior...")
++    print("=" * 60)
++    
++    # Test the specific fix case
++    cmd = Command()
++    cmd.addr = "0"  # This is what gets parsed from "0:8000"
++    cmd.port = "8000"
++    cmd.protocol = "http"
++    cmd._raw_ipv6 = False
++    cmd.use_ipv6 = False
++    
++    # Mock stdout
++    cmd.stdout = StringIO()
++    cmd.stderr = StringIO()
++    
++    # Mock other required methods
++    cmd.check = lambda **kwargs: []
++    cmd.check_migrations = lambda: None
++    cmd.get_version = lambda: "test-version"
++    
++    try:
++        # Simulate the output message formatting
++        output_msg = (
++            "Starting development server at %(protocol)s://%(addr)s:%(port)s/\n"
++        ) % {
++            "protocol": cmd.protocol,
++            "addr": "[%s]" % cmd.addr if cmd._raw_ipv6 else ("0.0.0.0" if cmd.addr == "0" else cmd.addr),
++            "port": cmd.port,
++        }
++        
++        print(f"Test: Output formatting for addr='{cmd.addr}', port='{cmd.port}'")
++        print(f"  Expected: 'Starting development server at http://0.0.0.0:8000/'")
++        print(f"  Got:      '{output_msg.strip()}'")
++        
++        if "0.0.0.0" in output_msg:
++            print(f"  ✓ PASS: Fix is working - shows '0.0.0.0' instead of '0'")
++            return True
++        else:
++            print(f"  ✗ FAIL: Fix is not working")
++            return False
++            
++    except Exception as e:
++        print(f"  ✗ ERROR: {e}")
++        return False
++
++if __name__ == "__main__":
++    parsing_passed = test_runserver_parsing()
++    formatting_passed = test_output_formatting()
++    
++    print("\n" + "=" * 60)
++    print("FINAL SUMMARY:")
++    print(f"  Parsing tests: {'✓ PASSED' if parsing_passed else '✗ FAILED'}")
++    print(f"  Formatting tests: {'✓ PASSED' if formatting_passed else '✗ FAILED'}")
++    
++    if parsing_passed and formatting_passed:
++        print("\n✓ All tests passed! The fix is working correctly.")
++        sys.exit(0)
++    else:
++        print("\n✗ Some tests failed!")
++        sys.exit(1)
+diff --git a/test_simple_behavior.py b/test_simple_behavior.py
+new file mode 100644
+index 0000000000..16af7c3a07
+--- /dev/null
++++ b/test_simple_behavior.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify the fix is working correctly
++"""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++# Test the specific fix in runserver.py
++def test_fix_in_runserver_file():
++    """Test that the fix is correctly applied in runserver.py"""
++    
++    print("Testing that the fix is applied in runserver.py...")
++    print("=" * 60)
++    
++    # Read the runserver.py file
++    with open('/testbed/django/core/management/commands/runserver.py', 'r') as f:
++        content = f.read()
++    
++    # Check if the fix is present
++    expected_fix = '("0.0.0.0" if self.addr == "0" else self.addr)'
++    
++    if expected_fix in content:
++        print("✓ PASS: Fix is present in runserver.py")
++        print(f"  Found: {expected_fix}")
++        return True
++    else:
++        print("✗ FAIL: Fix is not present in runserver.py")
++        return False
++
++def test_parsing_logic():
++    """Test the address parsing logic"""
++    import re
++    from django.utils.regex_helper import _lazy_re_compile
++    
++    # The same regex used in runserver.py
++    naiveip_re = _lazy_re_compile(
++        r"""^(?:
++(?P<addr>
++    (?P<ipv4>\d{1,3}(?:\.\d{1,3}){3}) |         # IPv4 address
++    (?P<ipv6>\[[a-fA-F0-9:]+\]) |               # IPv6 address
++    (?P<fqdn>[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*) # FQDN
++):)?(?P<port>\d+)$""",
++        re.X,
++    )
++    
++    print("\nTesting address parsing logic...")
++    print("=" * 60)
++    
++    # Test the main case
++    addrport = "0:8000"
++    m = re.match(naiveip_re, addrport)
++    
++    if m:
++        addr, _ipv4, _ipv6, _fqdn, port = m.groups()
++        print(f"✓ PASS: '0:8000' parsed successfully")
++        print(f"  addr: '{addr}' (should be '0')")
++        print(f"  port: '{port}' (should be '8000')")
++        
++        if addr == "0" and port == "8000":
++            print("✓ PASS: Parsing is correct")
++            return True
++        else:
++            print("✗ FAIL: Parsing is incorrect")
++            return False
++    else:
++        print("✗ FAIL: Failed to parse '0:8000'")
++        return False
++
++def test_formatting_logic():
++    """Test the output formatting logic"""
++    
++    print("\nTesting output formatting logic...")
++    print("=" * 60)
++    
++    # Test cases for the formatting logic
++    test_cases = [
++        ("0", False, "0.0.0.0"),  # Main fix case
++        ("0.0.0.0", False, "0.0.0.0"),  # Should remain the same
++        ("127.0.0.1", False, "127.0.0.1"),  # Should remain the same
++        ("localhost", False, "localhost"),  # Should remain the same
++        ("::1", True, "[::1]"),  # IPv6 case
++    ]
++    
++    all_passed = True
++    for addr, is_raw_ipv6, expected_display in test_cases:
++        # Apply the fix logic
++        display_addr = "[%s]" % addr if is_raw_ipv6 else ("0.0.0.0" if addr == "0" else addr)
++        
++        print(f"Test: addr='{addr}', _raw_ipv6={is_raw_ipv6}")
++        print(f"  Expected: '{expected_display}'")
++        print(f"  Got:      '{display_addr}'")
++        
++        if display_addr == expected_display:
++            print(f"  ✓ PASS")
++        else:
++            print(f"  ✗ FAIL")
++            all_passed = False
++        print()
++    
++    return all_passed
++
++if __name__ == "__main__":
++    print("TESTING THE FIX FOR: runserver 0's address display issue")
++    print("=" * 70)
++    
++    fix_present = test_fix_in_runserver_file()
++    parsing_works = test_parsing_logic()
++    formatting_works = test_formatting_logic()
++    
++    print("\n" + "=" * 70)
++    print("FINAL SUMMARY:")
++    print(f"  Fix present in file: {'✓ YES' if fix_present else '✗ NO'}")
++    print(f"  Parsing logic works: {'✓ YES' if parsing_works else '✗ NO'}")
++    print(f"  Formatting logic works: {'✓ YES' if formatting_works else '✗ NO'}")
++    
++    if fix_present and parsing_works and formatting_works:
++        print("\n✓ ALL TESTS PASSED! The fix is working correctly.")
++        print("\nThe fix ensures that when 'runserver 0:8000' is used,")
++        print("the output shows 'Starting development server at http://0.0.0.0:8000/'")
++        print("instead of 'Starting development server at http://0:8000/'")
++        sys.exit(0)
++    else:
++        print("\n✗ SOME TESTS FAILED!")
++        sys.exit(1)

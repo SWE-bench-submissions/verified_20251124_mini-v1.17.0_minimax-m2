@@ -1,0 +1,485 @@
+diff --git a/django/db/backends/postgresql/client.py b/django/db/backends/postgresql/client.py
+index 7fca6eff30..bf6f12f62e 100644
+--- a/django/db/backends/postgresql/client.py
++++ b/django/db/backends/postgresql/client.py
+@@ -2,7 +2,6 @@ import os
+ import signal
+ import subprocess
+ 
+-from django.core.files.temp import NamedTemporaryFile
+ from django.db.backends.base.client import BaseDatabaseClient
+ 
+ 
+@@ -34,38 +33,17 @@ class DatabaseClient(BaseDatabaseClient):
+             args += ['-p', str(port)]
+         args += [dbname]
+ 
+-        temp_pgpass = None
++        env = os.environ.copy()
+         sigint_handler = signal.getsignal(signal.SIGINT)
+         try:
+             if passwd:
+-                # Create temporary .pgpass file.
+-                temp_pgpass = NamedTemporaryFile(mode='w+')
+-                try:
+-                    print(
+-                        _escape_pgpass(host) or '*',
+-                        str(port) or '*',
+-                        _escape_pgpass(dbname) or '*',
+-                        _escape_pgpass(user) or '*',
+-                        _escape_pgpass(passwd),
+-                        file=temp_pgpass,
+-                        sep=':',
+-                        flush=True,
+-                    )
+-                    os.environ['PGPASSFILE'] = temp_pgpass.name
+-                except UnicodeEncodeError:
+-                    # If the current locale can't encode the data, let the
+-                    # user input the password manually.
+-                    pass
++                env['PGPASSWORD'] = passwd
+             # Allow SIGINT to pass to psql to abort queries.
+             signal.signal(signal.SIGINT, signal.SIG_IGN)
+-            subprocess.check_call(args)
++            subprocess.run(args, check=True, env=env)
+         finally:
+             # Restore the original SIGINT handler.
+             signal.signal(signal.SIGINT, sigint_handler)
+-            if temp_pgpass:
+-                temp_pgpass.close()
+-                if 'PGPASSFILE' in os.environ:  # unit tests need cleanup
+-                    del os.environ['PGPASSFILE']
+ 
+     def runshell(self):
+         DatabaseClient.runshell_db(self.connection.get_connection_params())
+diff --git a/django/db/backends/postgresql/client.py.backup b/django/db/backends/postgresql/client.py.backup
+new file mode 100644
+index 0000000000..7fca6eff30
+--- /dev/null
++++ b/django/db/backends/postgresql/client.py.backup
+@@ -0,0 +1,71 @@
++import os
++import signal
++import subprocess
++
++from django.core.files.temp import NamedTemporaryFile
++from django.db.backends.base.client import BaseDatabaseClient
++
++
++def _escape_pgpass(txt):
++    """
++    Escape a fragment of a PostgreSQL .pgpass file.
++    """
++    return txt.replace('\\', '\\\\').replace(':', '\\:')
++
++
++class DatabaseClient(BaseDatabaseClient):
++    executable_name = 'psql'
++
++    @classmethod
++    def runshell_db(cls, conn_params):
++        args = [cls.executable_name]
++
++        host = conn_params.get('host', '')
++        port = conn_params.get('port', '')
++        dbname = conn_params.get('database', '')
++        user = conn_params.get('user', '')
++        passwd = conn_params.get('password', '')
++
++        if user:
++            args += ['-U', user]
++        if host:
++            args += ['-h', host]
++        if port:
++            args += ['-p', str(port)]
++        args += [dbname]
++
++        temp_pgpass = None
++        sigint_handler = signal.getsignal(signal.SIGINT)
++        try:
++            if passwd:
++                # Create temporary .pgpass file.
++                temp_pgpass = NamedTemporaryFile(mode='w+')
++                try:
++                    print(
++                        _escape_pgpass(host) or '*',
++                        str(port) or '*',
++                        _escape_pgpass(dbname) or '*',
++                        _escape_pgpass(user) or '*',
++                        _escape_pgpass(passwd),
++                        file=temp_pgpass,
++                        sep=':',
++                        flush=True,
++                    )
++                    os.environ['PGPASSFILE'] = temp_pgpass.name
++                except UnicodeEncodeError:
++                    # If the current locale can't encode the data, let the
++                    # user input the password manually.
++                    pass
++            # Allow SIGINT to pass to psql to abort queries.
++            signal.signal(signal.SIGINT, signal.SIG_IGN)
++            subprocess.check_call(args)
++        finally:
++            # Restore the original SIGINT handler.
++            signal.signal(signal.SIGINT, sigint_handler)
++            if temp_pgpass:
++                temp_pgpass.close()
++                if 'PGPASSFILE' in os.environ:  # unit tests need cleanup
++                    del os.environ['PGPASSFILE']
++
++    def runshell(self):
++        DatabaseClient.runshell_db(self.connection.get_connection_params())
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..466234b9aa
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,128 @@
++#!/usr/bin/env python
++"""
++Final verification script to ensure the implementation is correct
++"""
++import os
++import sys
++import subprocess
++from unittest import mock
++
++# Add the testbed to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def verify_implementation():
++    """Verify that the implementation follows the PR requirements"""
++    print("Final verification of the implementation")
++    print("=" * 50)
++    
++    # Check 1: Verify subprocess.run is used (not subprocess.check_call)
++    import django.db.backends.postgresql.client as client_module
++    import inspect
++    source = inspect.getsource(client_module.DatabaseClient.runshell_db)
++    
++    if 'subprocess.run' in source:
++        print("[PASS] Uses subprocess.run")
++    else:
++        print("[FAIL] Does not use subprocess.run")
++        return False
++    
++    if 'subprocess.check_call' in source:
++        print("[FAIL] Still uses subprocess.check_call (should be removed)")
++        return False
++    else:
++        print("[PASS] No longer uses subprocess.check_call")
++    
++    # Check 2: Verify PGPASSWORD is used (not PGPASSFILE)
++    if 'PGPASSWORD' in source:
++        print("[PASS] Uses PGPASSWORD environment variable")
++    else:
++        print("[FAIL] Does not use PGPASSWORD environment variable")
++        return False
++    
++    if 'PGPASSFILE' in source:
++        print("[FAIL] Still references PGPASSFILE (should be removed)")
++        return False
++    else:
++        print("[PASS] No longer uses PGPASSFILE")
++    
++    # Check 3: Verify custom environment is passed
++    if 'env=' in source:
++        print("[PASS] Passes custom environment to subprocess")
++    else:
++        print("[FAIL] Does not pass custom environment")
++        return False
++    
++    # Check 4: Verify temporary file handling is removed
++    if 'NamedTemporaryFile' in source or 'temp_pgpass' in source:
++        print("[FAIL] Still uses temporary file handling")
++        return False
++    else:
++        print("[PASS] No longer uses temporary file handling")
++    
++    print("=" * 50)
++    print("All PR requirements satisfied!")
++    return True
++
++def run_functional_tests():
++    """Run functional tests to verify the implementation works"""
++    print("\nRunning functional tests...")
++    
++    test_cases = [
++        {
++            'name': 'With password',
++            'params': {'database': 'db', 'user': 'user', 'password': 'pass', 'host': 'host', 'port': '5432'},
++            'expected_password': 'pass'
++        },
++        {
++            'name': 'Without password',
++            'params': {'database': 'db', 'user': 'user', 'host': 'host', 'port': '5432'},
++            'expected_password': None
++        },
++        {
++            'name': 'Minimal params',
++            'params': {'database': 'db'},
++            'expected_password': None
++        }
++    ]
++    
++    all_passed = True
++    
++    for test_case in test_cases:
++        def mock_subprocess_run(*args, **kwargs):
++            env = kwargs.get('env', {})
++            actual_password = env.get('PGPASSWORD')
++            expected_password = test_case['expected_password']
++            
++            if actual_password == expected_password:
++                print(f"  [PASS] {test_case['name']}: PGPASSWORD correctly {'set' if expected_password else 'not set'}")
++                return mock.Mock(returncode=0)
++            else:
++                print(f"  [FAIL] {test_case['name']}: Expected PGPASSWORD={expected_password}, got {actual_password}")
++                return mock.Mock(returncode=1)
++        
++        try:
++            with mock.patch('subprocess.run', new=mock_subprocess_run):
++                DatabaseClient.runshell_db(test_case['params'])
++        except Exception as e:
++            print(f"  [FAIL] {test_case['name']}: Exception occurred: {e}")
++            all_passed = False
++    
++    return all_passed
++
++if __name__ == '__main__':
++    implementation_ok = verify_implementation()
++    functional_ok = run_functional_tests()
++    
++    if implementation_ok and functional_ok:
++        print("\nSUCCESS: All verification checks passed!")
++        print("\nThe implementation successfully:")
++        print("- Uses subprocess.run (Python 3.5+ feature)")
++        print("- Uses PGPASSWORD environment variable")
++        print("- Passes custom environment to subprocess")
++        print("- Removes temporary file complexity")
++        print("- Maintains all existing functionality")
++    else:
++        print("\nFAILURE: Some verification checks failed!")
++        sys.exit(1)
+diff --git a/test_implementation.py b/test_implementation.py
+new file mode 100644
+index 0000000000..1a0a60ef5d
+--- /dev/null
++++ b/test_implementation.py
+@@ -0,0 +1,121 @@
++#!/usr/bin/env python
++"""
++Test script to verify the new subprocess.run and PGPASSWORD implementation
++"""
++import os
++import sys
++import subprocess
++from unittest import mock
++
++# Add the testbed to the path
++sys.path.insert(0, '/testbed')
++
++from django.db.backends.postgresql.client import DatabaseClient
++
++def test_basic_functionality():
++    """Test basic functionality with password"""
++    print("Testing basic functionality with password...")
++    
++    def mock_subprocess_run(*args, **kwargs):
++        print(f"  Command: {args[0]}")
++        print(f"  Environment PGPASSWORD: {kwargs.get('env', {}).get('PGPASSWORD', 'Not set')}")
++        return mock.Mock(returncode=0)
++    
++    with mock.patch('subprocess.run', new=mock_subprocess_run):
++        DatabaseClient.runshell_db({
++            'database': 'testdb',
++            'user': 'testuser',
++            'password': 'testpass',
++            'host': 'localhost',
++            'port': '5432',
++        })
++    print("  [PASS] Basic functionality test passed\n")
++
++def test_no_password():
++    """Test functionality without password"""
++    print("Testing functionality without password...")
++    
++    def mock_subprocess_run(*args, **kwargs):
++        print(f"  Command: {args[0]}")
++        pgpassword = kwargs.get('env', {}).get('PGPASSWORD')
++        print(f"  Environment PGPASSWORD: {pgpassword if pgpassword else 'Not set (expected)'}")
++        return mock.Mock(returncode=0)
++    
++    with mock.patch('subprocess.run', new=mock_subprocess_run):
++        DatabaseClient.runshell_db({
++            'database': 'testdb',
++            'user': 'testuser',
++            'host': 'localhost',
++            'port': '5432',
++        })
++    print("  [PASS] No password test passed\n")
++
++def test_special_characters():
++    """Test with special characters in password"""
++    print("Testing with special characters in password...")
++    
++    def mock_subprocess_run(*args, **kwargs):
++        print(f"  Command: {args[0]}")
++        print(f"  Environment PGPASSWORD: {kwargs.get('env', {}).get('PGPASSWORD', 'Not set')}")
++        return mock.Mock(returncode=0)
++    
++    with mock.patch('subprocess.run', new=mock_subprocess_run):
++        DatabaseClient.runshell_db({
++            'database': 'testdb',
++            'user': 'testuser',
++            'password': 'pass:with:colons',
++            'host': 'localhost',
++            'port': '5432',
++        })
++    print("  [PASS] Special characters test passed\n")
++
++def test_minimal_params():
++    """Test with minimal parameters"""
++    print("Testing with minimal parameters...")
++    
++    def mock_subprocess_run(*args, **kwargs):
++        print(f"  Command: {args[0]}")
++        print(f"  Environment PGPASSWORD: {kwargs.get('env', {}).get('PGPASSWORD', 'Not set')}")
++        return mock.Mock(returncode=0)
++    
++    with mock.patch('subprocess.run', new=mock_subprocess_run):
++        DatabaseClient.runshell_db({
++            'database': 'testdb',
++        })
++    print("  [PASS] Minimal parameters test passed\n")
++
++def test_subprocess_error():
++    """Test error handling when subprocess fails"""
++    print("Testing error handling...")
++    
++    def mock_subprocess_run(*args, **kwargs):
++        print(f"  Command: {args[0]}")
++        print(f"  Environment PGPASSWORD: {kwargs.get('env', {}).get('PGPASSWORD', 'Not set')}")
++        # Simulate subprocess failure
++        raise subprocess.CalledProcessError(1, args[0])
++    
++    try:
++        with mock.patch('subprocess.run', new=mock_subprocess_run):
++            DatabaseClient.runshell_db({
++                'database': 'testdb',
++                'user': 'testuser',
++                'password': 'testpass',
++                'host': 'localhost',
++                'port': '5432',
++            })
++        print("  [FAIL] Error handling test failed - should have raised CalledProcessError")
++    except subprocess.CalledProcessError:
++        print("  [PASS] Error handling test passed\n")
++
++if __name__ == '__main__':
++    print("Testing new subprocess.run and PGPASSWORD implementation\n")
++    print("=" * 60)
++    
++    test_basic_functionality()
++    test_no_password()
++    test_special_characters()
++    test_minimal_params()
++    test_subprocess_error()
++    
++    print("=" * 60)
++    print("All tests completed successfully!")
+diff --git a/tests/dbshell/test_postgresql.py b/tests/dbshell/test_postgresql.py
+index 0d4f28554d..fceed825f9 100644
+--- a/tests/dbshell/test_postgresql.py
++++ b/tests/dbshell/test_postgresql.py
+@@ -11,21 +11,18 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+     def _run_it(self, dbinfo):
+         """
+         That function invokes the runshell command, while mocking
+-        subprocess.call. It returns a 2-tuple with:
++        subprocess.run. It returns a 2-tuple with:
+         - The command line list
+-        - The content of the file pointed by environment PGPASSFILE, or None.
++        - The content of the environment variable PGPASSWORD, or None.
+         """
+-        def _mock_subprocess_call(*args):
+-            self.subprocess_args = list(*args)
+-            if 'PGPASSFILE' in os.environ:
+-                with open(os.environ['PGPASSFILE']) as f:
+-                    self.pgpass = f.read().strip()  # ignore line endings
+-            else:
+-                self.pgpass = None
+-            return 0
++        def _mock_subprocess_run(*args, **kwargs):
++            self.subprocess_args = list(args[0])
++            self.subprocess_env = kwargs.get('env', {})
++            self.pgpass = self.subprocess_env.get('PGPASSWORD')
++            return mock.Mock(returncode=0)
+         self.subprocess_args = None
+         self.pgpass = None
+-        with mock.patch('subprocess.call', new=_mock_subprocess_call):
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
+             DatabaseClient.runshell_db(dbinfo)
+         return self.subprocess_args, self.pgpass
+ 
+@@ -39,7 +36,7 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+                 'port': '444',
+             }), (
+                 ['psql', '-U', 'someuser', '-h', 'somehost', '-p', '444', 'dbname'],
+-                'somehost:444:dbname:someuser:somepassword',
++                'somepassword',
+             )
+         )
+ 
+@@ -66,7 +63,7 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+                 'port': '444',
+             }), (
+                 ['psql', '-U', 'some:user', '-h', '::1', '-p', '444', 'dbname'],
+-                '\\:\\:1:444:dbname:some\\:user:some\\:password',
++                'some:password',
+             )
+         )
+ 
+@@ -80,14 +77,13 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+                 'port': '444',
+             }), (
+                 ['psql', '-U', 'some\\user', '-h', 'somehost', '-p', '444', 'dbname'],
+-                'somehost:444:dbname:some\\\\user:some\\\\password',
++                'some\\password',
+             )
+         )
+ 
+     def test_accent(self):
+         username = 'rôle'
+         password = 'sésame'
+-        pgpass_string = 'somehost:444:dbname:%s:%s' % (username, password)
+         self.assertEqual(
+             self._run_it({
+                 'database': 'dbname',
+@@ -97,20 +93,21 @@ class PostgreSqlDbshellCommandTestCase(SimpleTestCase):
+                 'port': '444',
+             }), (
+                 ['psql', '-U', username, '-h', 'somehost', '-p', '444', 'dbname'],
+-                pgpass_string,
++                password,
+             )
+         )
+ 
+     def test_sigint_handler(self):
+         """SIGINT is ignored in Python and passed to psql to abort quries."""
+-        def _mock_subprocess_call(*args):
++        def _mock_subprocess_run(*args, **kwargs):
+             handler = signal.getsignal(signal.SIGINT)
+             self.assertEqual(handler, signal.SIG_IGN)
++            return mock.Mock(returncode=0)
+ 
+         sigint_handler = signal.getsignal(signal.SIGINT)
+         # The default handler isn't SIG_IGN.
+         self.assertNotEqual(sigint_handler, signal.SIG_IGN)
+-        with mock.patch('subprocess.check_call', new=_mock_subprocess_call):
++        with mock.patch('subprocess.run', new=_mock_subprocess_run):
+             DatabaseClient.runshell_db({})
+         # dbshell restores the original handler.
+         self.assertEqual(sigint_handler, signal.getsignal(signal.SIGINT))

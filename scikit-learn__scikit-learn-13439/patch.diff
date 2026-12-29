@@ -1,0 +1,347 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..6bafc7107
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,100 @@
++"""Final comprehensive test for Pipeline __len__ implementation"""
++from sklearn import svm
++from sklearn.datasets import samples_generator
++from sklearn.feature_selection import SelectKBest
++from sklearn.feature_selection import f_regression
++from sklearn.pipeline import Pipeline, make_pipeline
++
++def test_original_issue():
++    """Test the exact issue from the PR description"""
++    print("=== Testing Original Issue ===")
++    
++    # Exact code from PR description
++    X, y = samples_generator.make_classification(
++        n_informative=5, n_redundant=0, random_state=42)
++
++    anova_filter = SelectKBest(f_regression, k=5)
++    clf = svm.SVC(kernel='linear')
++    pipe = Pipeline([('anova', anova_filter), ('svc', clf)])
++
++    # This should work now
++    result = len(pipe)
++    print(f"len(pipe) = {result}")
++    assert result == 2, f"Expected 2, got {result}"
++    
++    # This should also work now (was failing before)
++    sub_pipe = pipe[:len(pipe)]
++    print(f"pipe[:len(pipe)] creates pipeline with {len(sub_pipe)} steps")
++    assert len(sub_pipe) == 2, f"Expected 2, got {len(sub_pipe)}"
++    
++    print("PASS: Original issue test passed!")
++
++def test_consistency():
++    """Test consistency with existing methods"""
++    print("\n=== Testing Consistency ===")
++    
++    X, y = samples_generator.make_classification(
++        n_informative=5, n_redundant=0, random_state=42)
++
++    anova_filter = SelectKBest(f_regression, k=5)
++    clf = svm.SVC(kernel='linear')
++    pipe = Pipeline([('anova', anova_filter), ('svc', clf)])
++    
++    # len(pipe) should equal len(pipe.steps)
++    assert len(pipe) == len(pipe.steps), "len(pipe) should equal len(pipe.steps)"
++    
++    # len(pipe) should equal number of items in pipe.named_steps
++    assert len(pipe) == len(pipe.named_steps), "len(pipe) should equal len(pipe.named_steps)"
++    
++    # Test with _iter method (excluding final estimator)
++    count = 0
++    for step_idx, name, transformer in pipe._iter(with_final=False):
++        count += 1
++    assert len(pipe) == count + 1, "len(pipe) should be count + 1 (excluding final)"
++    
++    print("PASS: Consistency tests passed!")
++
++def test_make_pipeline():
++    """Test with make_pipeline function"""
++    print("\n=== Testing make_pipeline ===")
++    
++    # Using make_pipeline instead of explicit Pipeline
++    pipe = make_pipeline(SelectKBest(f_regression, k=5), svm.SVC(kernel='linear'))
++    
++    # This should work even with auto-generated names
++    result = len(pipe)
++    print(f"len(make_pipeline(...)) = {result}")
++    assert result == 2, f"Expected 2, got {result}"
++    
++    # Test slicing with len()
++    sub_pipe = pipe[:len(pipe)]
++    assert len(sub_pipe) == len(pipe), "Sub-pipeline should have same length"
++    
++    print("PASS: make_pipeline tests passed!")
++
++def test_various_lengths():
++    """Test with various pipeline lengths"""
++    print("\n=== Testing Various Lengths ===")
++    
++    clf = svm.SVC(kernel='linear')
++    
++    # Test single step
++    pipe1 = Pipeline([('svc', clf)])
++    assert len(pipe1) == 1, f"Expected 1, got {len(pipe1)}"
++    
++    # Test 5 steps
++    filter1 = SelectKBest(f_regression, k=5)
++    filter2 = SelectKBest(f_regression, k=4)
++    filter3 = SelectKBest(f_regression, k=3)
++    filter4 = SelectKBest(f_regression, k=2)
++    pipe5 = Pipeline([('f1', filter1), ('f2', filter2), ('f3', filter3), ('f4', filter4), ('svc', clf)])
++    assert len(pipe5) == 5, f"Expected 5, got {len(pipe5)}"
++    
++    print("PASS: Various lengths tests passed!")
++
++if __name__ == "__main__":
++    test_original_issue()
++    test_consistency()
++    test_make_pipeline()
++    test_various_lengths()
++    print("\nSUCCESS: ALL TESTS PASSED! The __len__ implementation is working correctly.")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..752f012a6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++from sklearn import svm
++from sklearn.datasets import samples_generator
++from sklearn.feature_selection import SelectKBest
++from sklearn.feature_selection import f_regression
++from sklearn.pipeline import Pipeline
++
++# generate some data to play with
++X, y = samples_generator.make_classification(
++    n_informative=5, n_redundant=0, random_state=42)
++
++anova_filter = SelectKBest(f_regression, k=5)
++clf = svm.SVC(kernel='linear')
++pipe = Pipeline([('anova', anova_filter), ('svc', clf)])
++
++print("Pipeline steps:", pipe.steps)
++print("Number of steps:", len(pipe.steps))
++
++try:
++    print("Trying len(pipe)...")
++    print("len(pipe):", len(pipe))
++except Exception as e:
++    print("Error:", e)
++
++try:
++    print("Trying pipe[:len(pipe)]...")
++    sub_pipe = pipe[:len(pipe)]
++    print("Success! Sub-pipeline:", sub_pipe)
++except Exception as e:
++    print("Error:", e)
+diff --git a/sklearn/pipeline.py b/sklearn/pipeline.py
+index 7eaf9a46f..963a4586f 100644
+--- a/sklearn/pipeline.py
++++ b/sklearn/pipeline.py
+@@ -219,6 +219,11 @@ class Pipeline(_BaseComposition):
+             return self.named_steps[ind]
+         return est
+ 
++    def __len__(self):
++        """Return number of steps in the pipeline."""
++        return len(self.steps)
++
++
+     @property
+     def _estimator_type(self):
+         return self.steps[-1][1]._estimator_type
+diff --git a/test_len_functionality.py b/test_len_functionality.py
+new file mode 100644
+index 000000000..5a96650a8
+--- /dev/null
++++ b/test_len_functionality.py
+@@ -0,0 +1,39 @@
++"""Test the __len__ method for Pipeline"""
++from sklearn import svm
++from sklearn.datasets import samples_generator
++from sklearn.feature_selection import SelectKBest
++from sklearn.feature_selection import f_regression
++from sklearn.pipeline import Pipeline
++
++def test_pipeline_len():
++    """Test that Pipeline implements __len__ correctly"""
++    # Test case from the PR description
++    X, y = samples_generator.make_classification(
++        n_informative=5, n_redundant=0, random_state=42)
++
++    anova_filter = SelectKBest(f_regression, k=5)
++    clf = svm.SVC(kernel='linear')
++    pipe = Pipeline([('anova', anova_filter), ('svc', clf)])
++
++    # Test basic len() functionality
++    assert len(pipe) == 2
++    assert len(pipe) == len(pipe.steps)
++    
++    # Test the specific use case from the PR: pipe[:len(pipe)]
++    sub_pipe = pipe[:len(pipe)]
++    assert len(sub_pipe) == len(pipe)
++    assert isinstance(sub_pipe, Pipeline)
++    
++    # Test with different pipeline lengths
++    single_pipe = Pipeline([('svc', clf)])
++    assert len(single_pipe) == 1
++    
++    triple_pipe = Pipeline([('select1', anova_filter), 
++                           ('select2', SelectKBest(f_regression, k=3)), 
++                           ('svc', clf)])
++    assert len(triple_pipe) == 3
++    
++    print("All __len__ tests passed!")
++
++if __name__ == "__main__":
++    test_pipeline_len()
+diff --git a/test_len_implementation.py b/test_len_implementation.py
+new file mode 100644
+index 000000000..857411c4a
+--- /dev/null
++++ b/test_len_implementation.py
+@@ -0,0 +1,91 @@
++from sklearn import svm
++from sklearn.datasets import samples_generator
++from sklearn.feature_selection import SelectKBest
++from sklearn.feature_selection import f_regression
++from sklearn.pipeline import Pipeline
++
++# generate some data to play with
++X, y = samples_generator.make_classification(
++    n_informative=5, n_redundant=0, random_state=42)
++
++def test_basic_len():
++    """Test basic len() functionality"""
++    print("=== Test basic len() functionality ===")
++    
++    # Test with 2 steps
++    anova_filter = SelectKBest(f_regression, k=5)
++    clf = svm.SVC(kernel='linear')
++    pipe = Pipeline([('anova', anova_filter), ('svc', clf)])
++    
++    print(f"Pipeline with 2 steps: len(pipe) = {len(pipe)}")
++    assert len(pipe) == 2, f"Expected 2, got {len(pipe)}"
++    
++    # Test with 1 step
++    pipe_single = Pipeline([('svc', clf)])
++    print(f"Pipeline with 1 step: len(pipe_single) = {len(pipe_single)}")
++    assert len(pipe_single) == 1, f"Expected 1, got {len(pipe_single)}"
++    
++    # Test with 3 steps
++    pipe_triple = Pipeline([('select', SelectKBest(f_regression, k=3)), 
++                           ('select2', SelectKBest(f_regression, k=2)), 
++                           ('svc', clf)])
++    print(f"Pipeline with 3 steps: len(pipe_triple) = {len(pipe_triple)}")
++    assert len(pipe_triple) == 3, f"Expected 3, got {len(pipe_triple)}"
++    
++    print("PASS: Basic len() tests passed!")
++
++def test_indexing_with_len():
++    """Test indexing using len() in slices"""
++    print("\n=== Test indexing with len() ===")
++    
++    anova_filter = SelectKBest(f_regression, k=5)
++    clf = svm.SVC(kernel='linear')
++    pipe = Pipeline([('select', anova_filter), ('svc', clf)])
++    
++    # Test pipe[:len(pipe)]
++    sub_pipe_all = pipe[:len(pipe)]
++    print(f"pipe[:len(pipe)] creates pipeline with {len(sub_pipe_all)} steps")
++    assert len(sub_pipe_all) == len(pipe), "Sub-pipeline should have same length"
++    
++    # Test pipe[:len(pipe)-1]
++    sub_pipe_partial = pipe[:len(pipe)-1]
++    print(f"pipe[:len(pipe)-1] creates pipeline with {len(sub_pipe_partial)} steps")
++    assert len(sub_pipe_partial) == len(pipe)-1, "Sub-pipeline should be one step shorter"
++    
++    # Test negative indexing with len()
++    sub_pipe_last = pipe[-len(pipe):]
++    print(f"pipe[-len(pipe):] creates pipeline with {len(sub_pipe_last)} steps")
++    assert len(sub_pipe_last) == len(pipe), "Should get full pipeline"
++    
++    print("PASS: Indexing with len() tests passed!")
++
++def test_edge_cases():
++    """Test edge cases"""
++    print("\n=== Test edge cases ===")
++    
++    # Empty pipeline
++    try:
++        empty_pipe = Pipeline([])
++        print(f"Empty pipeline: len(empty_pipe) = {len(empty_pipe)}")
++        assert len(empty_pipe) == 0, "Empty pipeline should have length 0"
++        print("PASS: Empty pipeline test passed!")
++    except Exception as e:
++        print(f"Empty pipeline creation failed: {e}")
++    
++    # Test that len is consistent with .steps
++    clf = svm.SVC(kernel='linear')
++    filter1 = SelectKBest(f_regression, k=5)
++    pipe = Pipeline([('step1', filter1), ('step2', filter1), ('step3', clf)])
++    
++    len_from_method = len(pipe)
++    len_from_steps = len(pipe.steps)
++    print(f"len(pipe) = {len_from_method}, len(pipe.steps) = {len_from_steps}")
++    assert len_from_method == len_from_steps, "len(pipe) should equal len(pipe.steps)"
++    
++    print("PASS: Edge case tests passed!")
++
++if __name__ == "__main__":
++    test_basic_len()
++    test_indexing_with_len()
++    test_edge_cases()
++    print("\nSUCCESS: All tests passed!")
+diff --git a/verify_pr_fix.py b/verify_pr_fix.py
+new file mode 100644
+index 000000000..f79291637
+--- /dev/null
++++ b/verify_pr_fix.py
+@@ -0,0 +1,42 @@
++"""Verify that the PR issue is completely resolved"""
++from sklearn import svm
++from sklearn.datasets import samples_generator
++from sklearn.feature_selection import SelectKBest
++from sklearn.feature_selection import f_regression
++from sklearn.pipeline import Pipeline
++
++# Exact reproduction of the issue from PR description
++X, y = samples_generator.make_classification(
++    n_informative=5, n_redundant=0, random_state=42)
++
++anova_filter = SelectKBest(f_regression, k=5)
++clf = svm.SVC(kernel='linear')
++pipe = Pipeline([('anova', anova_filter), ('svc', clf)])
++
++print("Testing the exact code from PR description...")
++print("=" * 50)
++
++# This was failing before
++try:
++    length = len(pipe)
++    print(f"SUCCESS: len(pipe) = {length}")
++except Exception as e:
++    print(f"FAILED: len(pipe) raised error: {e}")
++    exit(1)
++
++# This was also failing before
++try:
++    sub_pipeline = pipe[:len(pipe)]
++    print(f"SUCCESS: pipe[:len(pipe)] works and creates pipeline with {len(sub_pipeline)} steps")
++except Exception as e:
++    print(f"FAILED: pipe[:len(pipe)] raised error: {e}")
++    exit(1)
++
++# Additional verification
++print(f"Pipeline has {len(pipe)} steps: {[name for name, _ in pipe.steps]}")
++print(f"Sub-pipeline has {len(sub_pipeline)} steps: {[name for name, _ in sub_pipeline.steps]}")
++
++print("\n" + "=" * 50)
++print("SUCCESS: PR ISSUE COMPLETELY RESOLVED!")
++print("Pipeline now properly implements __len__ method")
++print("and supports indexing with len() as expected.")

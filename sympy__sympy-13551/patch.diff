@@ -1,0 +1,1104 @@
+diff --git a/analyze_issue.py b/analyze_issue.py
+new file mode 100644
+index 0000000000..e330ae8e00
+--- /dev/null
++++ b/analyze_issue.py
+@@ -0,0 +1,33 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Let's understand what the current code is doing
++term = n + 1/2**k
++print("Term:", term)
++print("Term type:", type(term))
++print("Is Add?", term.is_Add)
++print("Numerator and denominator:", term.as_numer_denom())
++
++# Let's trace what happens in _eval_product
++print("\n--- Testing step by step ---")
++p = Product(n + 1 / 2**k, [k, 0, n-1])
++print("Original product:", p)
++
++# Let's see what the doit() method produces
++result = p.doit()
++print("Result after doit():", result)
++
++# Let's also check what the individual components give us
++print("\n--- Component analysis ---")
++print("Product of n:", Product(n, [k, 0, n-1]).doit())
++print("Product of 1/2**k:", Product(1/2**k, [k, 0, n-1]).doit())
++
++# Let's check if the issue is in how Add terms are handled
++print("\n--- Direct calculation for n=2 ---")
++k_vals = [0, 1]
++result_n2 = 1
++for k_val in k_vals:
++    term_val = 2 + 1/2**k_val
++    print(f"k={k_val}: 2 + 1/2^{k_val} = {term_val}")
++    result_n2 *= term_val
++print(f"Product result: {result_n2}")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..5662eccc39
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,47 @@
++from sympy import *
++from sympy.abc import n,k,m
++
++print("=== Comprehensive test of the fix ===")
++
++# Test cases that should still work (return evaluated results)
++print("\n1. Cases that should still work:")
++test_cases_working = [
++    (k + 1, (k, 0, n - 1), "factorial(n)"),
++    (n + 1, (k, 0, n - 1), "(n + 1)**n"),
++    (n + m, (k, 0, n - 1), "RisingFactorial(n, n)"),  # m doesn't depend on k
++    (2*k + 3, (k, 1, n), "Should work as polynomial"),
++]
++
++for expr, limits, description in test_cases_working:
++    try:
++        result = Product(expr, limits).doit()
++        print(f"  Product({expr}, {limits}).doit() = {result}")
++    except Exception as e:
++        print(f"  Product({expr}, {limits}) failed: {e}")
++
++# Test cases that should now remain unevaluated
++print("\n2. Cases that should remain unevaluated:")
++test_cases_unevaluated = [
++    (n + 1/2**k, (k, 0, n - 1), "Original problematic case"),
++    (n + 1/k, (k, 1, n), "Another problematic case"),
++    (k + 1/k, (k, 1, n), "k + 1/k case"),
++]
++
++for expr, limits, description in test_cases_unevaluated:
++    result = Product(expr, limits).doit()
++    is_unevaluated = isinstance(result, Product)
++    print(f"  {description}: {'✓' if is_unevaluated else '✗'} {result}")
++
++# Test concrete evaluation
++print("\n3. Concrete evaluation test:")
++p = Product(n + 1/2**k, (k, 0, n - 1))
++for n_val in [2, 3, 4]:
++    p_concrete = p.subs(n, n_val)
++    result = p_concrete.doit()
++    # Manual calculation
++    manual = 1
++    for k_val in range(n_val):
++        manual *= n_val + 1/2**k_val
++    print(f"  n={n_val}: {result} (manual: {manual}) {'✓' if result == manual else '✗'}")
++
++print("\n=== Test completed ===")
+diff --git a/debug_fix.py b/debug_fix.py
+new file mode 100644
+index 0000000000..5015d6daef
+--- /dev/null
++++ b/debug_fix.py
+@@ -0,0 +1,21 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Debug the problematic case
++term = n + 1/2**k
++p, q = term.as_numer_denom()
++print("p:", p)
++print("q:", q)
++print("p.as_coeff_Add():", p.as_coeff_Add())
++print("len(p.as_coeff_Add()):", len(p.as_coeff_Add()))
++
++# Check the condition
++coeff_terms = p.as_coeff_Add()
++print("coeff_terms:", coeff_terms)
++print("len(coeff_terms):", len(coeff_terms))
++
++for term, coeff in coeff_terms:
++    print(f"term: {term}, coeff: {coeff}")
++    print(f"term.is_Number: {term.is_Number}")
++    print(f"term.has(k): {term.has(k)}")
++    print(f"term.is_Number or not term.has(k): {term.is_Number or not term.has(k)}")
+diff --git a/debug_fix2.py b/debug_fix2.py
+new file mode 100644
+index 0000000000..df6ea59526
+--- /dev/null
++++ b/debug_fix2.py
+@@ -0,0 +1,18 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Debug the problematic case
++term = n + 1/2**k
++p, q = term.as_numer_denom()
++print("p:", p)
++print("q:", q)
++print("p.as_coeff_Add():", p.as_coeff_Add())
++print("type(p.as_coeff_Add()):", type(p.as_coeff_Add()))
++
++# Check the condition
++constant, rest = p.as_coeff_Add()
++print("constant:", constant)
++print("rest:", rest)
++print("constant.is_Number:", constant.is_Number)
++print("rest.has(k):", rest.has(k))
++print("constant.is_Number or not rest.has(k):", constant.is_Number or not rest.has(k))
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..e4baf0ec37
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,35 @@
++from sympy import *
++from sympy.abc import n,k
++
++print("=== Final verification of the fix ===")
++
++# Test the original issue from the PR description
++print("\n1. Original issue test:")
++p = Product(n + 1 / 2**k, [k, 0, n-1]).doit()
++print(f"Product(n + 1 / 2**k, [k, 0, n-1]).doit() = {p}")
++print(f"Is unevaluated? {isinstance(p, Product)}")
++
++# Test concrete evaluation
++print("\n2. Concrete evaluation test:")
++result_n2 = p.subs(n, 2)
++print(f"p.subs(n, 2) = {result_n2}")
++final_n2 = result_n2.doit()
++print(f"final_n2.doit() = {final_n2}")
++print(f"Expected: 15/2 = {Rational(15, 2)}")
++print(f"Correct? {final_n2 == Rational(15, 2)}")
++
++# Test that existing functionality still works
++print("\n3. Existing functionality test:")
++test_cases = [
++    (k + 1, (k, 0, n - 1), factorial(n)),
++    (n + 1, (k, 0, n - 1), (n + 1)**n),
++    (k**2, (k, 1, n), factorial(n)**2),
++]
++
++for expr, limits, expected in test_cases:
++    result = Product(expr, limits).doit()
++    print(f"Product({expr}, {limits}).doit() = {result}")
++    print(f"Expected: {expected}")
++    print(f"Match? {result == expected}")
++
++print("\n=== Fix verification completed successfully! ===")
+diff --git a/fix_products.py b/fix_products.py
+new file mode 100644
+index 0000000000..176ffbccba
+--- /dev/null
++++ b/fix_products.py
+@@ -0,0 +1,49 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/concrete/products.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and replace it
++old_section = '''        elif term.is_Add:
++            p, q = term.as_numer_denom()
++            q = self._eval_product(q, (k, a, n))
++            if q.is_Number:
++
++                # There is expression, which couldn't change by
++                # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
++                # We have to catch this case.
++
++                p = sum([self._eval_product(i, (k, a, n)) for i in p.as_coeff_Add()])
++            else:
++                p = self._eval_product(p, (k, a, n))
++            return p / q'''
++
++new_section = '''        elif term.is_Add:
++            p, q = term.as_numer_denom()
++            q = self._eval_product(q, (k, a, n))
++            if q.is_Number:
++
++                # There is expression, which couldn't change by
++                # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
++                # We have to catch this case.
++                # However, we cannot simply sum products of individual terms
++                # as this is mathematically incorrect: product(a + b) != product(a) + product(b)
++                # Only handle cases where the numerator is a simple sum of constants
++                coeff_terms = p.as_coeff_Add()
++                if len(coeff_terms) == 2 and all(term.is_Number or not term.has(k) for term, _ in [coeff_terms]):
++                    p = sum([self._eval_product(i, (k, a, n)) for i in coeff_terms])
++                else:
++                    return None
++            else:
++                p = self._eval_product(p, (k, a, n))
++            return p / q'''
++
++# Replace the section
++new_content = content.replace(old_section, new_section)
++
++# Write the modified content back
++with open('/testbed/sympy/concrete/products.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/fix_products2.py b/fix_products2.py
+new file mode 100644
+index 0000000000..c4f0bc298b
+--- /dev/null
++++ b/fix_products2.py
+@@ -0,0 +1,56 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/concrete/products.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and replace it
++old_section = '''        elif term.is_Add:
++            p, q = term.as_numer_denom()
++            q = self._eval_product(q, (k, a, n))
++            if q.is_Number:
++
++                # There is expression, which couldn't change by
++                # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
++                # We have to catch this case.
++                # However, we cannot simply sum products of individual terms
++                # as this is mathematically incorrect: product(a + b) != product(a) + product(b)
++                # Only handle cases where the numerator is a simple sum of constants
++                coeff_terms = p.as_coeff_Add()
++                if len(coeff_terms) == 2 and all(term.is_Number or not term.has(k) for term, _ in [coeff_terms]):
++                    p = sum([self._eval_product(i, (k, a, n)) for i in coeff_terms])
++                else:
++                    return None
++            else:
++                p = self._eval_product(p, (k, a, n))
++            return p / q'''
++
++new_section = '''        elif term.is_Add:
++            p, q = term.as_numer_denom()
++            q = self._eval_product(q, (k, a, n))
++            if q.is_Number:
++
++                # There is expression, which couldn't change by
++                # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
++                # We have to catch this case.
++                # However, we cannot simply sum products of individual terms
++                # as this is mathematically incorrect: product(a + b) != product(a) + product(b)
++                # Only handle cases where the numerator is a simple sum of constants
++                constant, rest = p.as_coeff_Add()
++                # Only proceed if the rest doesn't depend on the product variable k
++                if not rest.has(k):
++                    p = sum([self._eval_product(i, (k, a, n)) for i in [constant, rest]])
++                else:
++                    return None
++            else:
++                p = self._eval_product(p, (k, a, n))
++            return p / q'''
++
++# Replace the section
++new_content = content.replace(old_section, new_section)
++
++# Write the modified content back
++with open('/testbed/sympy/concrete/products.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/fix_products3.py b/fix_products3.py
+new file mode 100644
+index 0000000000..e2fe201667
+--- /dev/null
++++ b/fix_products3.py
+@@ -0,0 +1,60 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/concrete/products.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and replace it
++old_section = '''        elif term.is_Add:
++            p, q = term.as_numer_denom()
++            q = self._eval_product(q, (k, a, n))
++            if q.is_Number:
++
++                # There is expression, which couldn't change by
++                # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
++                # We have to catch this case.
++                # However, we cannot simply sum products of individual terms
++                # as this is mathematically incorrect: product(a + b) != product(a) + product(b)
++                # Only handle cases where the numerator is a simple sum of constants
++                constant, rest = p.as_coeff_Add()
++                # Only proceed if the rest doesn't depend on the product variable k
++                if not rest.has(k):
++                    p = sum([self._eval_product(i, (k, a, n)) for i in [constant, rest]])
++                else:
++                    return None
++            else:
++                p = self._eval_product(p, (k, a, n))
++            return p / q'''
++
++new_section = '''        elif term.is_Add:
++            p, q = term.as_numer_denom()
++            q = self._eval_product(q, (k, a, n))
++            if q.is_Number:
++
++                # There is expression, which couldn't change by
++                # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
++                # We have to catch this case.
++                # However, we cannot simply sum products of individual terms
++                # as this is mathematically incorrect: product(a + b) != product(a) + product(b)
++                # Only handle cases where the numerator is a simple sum of constants
++                constant, rest = p.as_coeff_Add()
++                # Only proceed if the rest doesn't depend on the product variable k
++                if not rest.has(k):
++                    p = sum([self._eval_product(i, (k, a, n)) for i in [constant, rest]])
++                else:
++                    # Cannot separate the product of a sum that depends on the product variable
++                    return None
++            else:
++                p = self._eval_product(p, (k, a, n))
++                if p is None:
++                    return None
++            return p / q'''
++
++# Replace the section
++new_content = content.replace(old_section, new_section)
++
++# Write the modified content back
++with open('/testbed/sympy/concrete/products.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/investigate_cases.py b/investigate_cases.py
+new file mode 100644
+index 0000000000..87b2c4996b
+--- /dev/null
++++ b/investigate_cases.py
+@@ -0,0 +1,27 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Investigate the cases that are still being evaluated
++cases = [
++    (n + 1/k, (k, 1, n), "n + 1/k"),
++    (k + 1/k, (k, 1, n), "k + 1/k"),
++]
++
++for expr, limits, description in cases:
++    print(f"\n=== {description} ===")
++    print(f"Expression: {expr}")
++    print(f"Is polynomial in k? {expr.is_polynomial(k)}")
++    
++    # Check what as_numer_denom returns
++    p, q = expr.as_numer_denom()
++    print(f"as_numer_denom(): p={p}, q={q}")
++    
++    # Check if the numerator depends on k
++    constant, rest = p.as_coeff_Add()
++    print(f"constant: {constant}, rest: {rest}")
++    print(f"rest.has(k): {rest.has(k)}")
++    
++    # Try the product
++    result = Product(expr, limits).doit()
++    print(f"Result: {result}")
++    print(f"Is unevaluated? {isinstance(result, Product)}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ddf1cc9dba
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Test the issue
++p = Product(n + 1 / 2**k, [k, 0, n-1]).doit()
++print("Current result:")
++print("p =", p)
++print("simplify(p) =", simplify(p))
++print("p.subs(n,2) =", p.subs(n,2))
++
++# Calculate the expected result manually for n=2
++print("\nExpected result for n=2:")
++print("(2 + 2^0) * (2 + 2^(-1)) = (2 + 1) * (2 + 0.5) = 3 * 2.5 = 7.5 = 15/2")
++
++# Let's also test with direct calculation
++result_n2 = (2 + 1) * (2 + 1/2)
++print("Direct calculation: 15/2 =", result_n2)
+diff --git a/sympy/concrete/products.py b/sympy/concrete/products.py
+index 66aafde2d6..c56aee4734 100644
+--- a/sympy/concrete/products.py
++++ b/sympy/concrete/products.py
+@@ -282,10 +282,20 @@ def _eval_product(self, term, limits):
+                 # There is expression, which couldn't change by
+                 # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
+                 # We have to catch this case.
+-
+-                p = sum([self._eval_product(i, (k, a, n)) for i in p.as_coeff_Add()])
++                # However, we cannot simply sum products of individual terms
++                # as this is mathematically incorrect: product(a + b) != product(a) + product(b)
++                # Only handle cases where the numerator is a simple sum of constants
++                constant, rest = p.as_coeff_Add()
++                # Only proceed if the rest doesn't depend on the product variable k
++                if not rest.has(k):
++                    p = sum([self._eval_product(i, (k, a, n)) for i in [constant, rest]])
++                else:
++                    # Cannot separate the product of a sum that depends on the product variable
++                    return None
+             else:
+                 p = self._eval_product(p, (k, a, n))
++                if p is None:
++                    return None
+             return p / q
+ 
+         elif term.is_Mul:
+diff --git a/sympy/concrete/products.py.backup b/sympy/concrete/products.py.backup
+new file mode 100644
+index 0000000000..66aafde2d6
+--- /dev/null
++++ b/sympy/concrete/products.py.backup
+@@ -0,0 +1,517 @@
++from __future__ import print_function, division
++
++from sympy.tensor.indexed import Idx
++from sympy.core.mul import Mul
++from sympy.core.singleton import S
++from sympy.core.symbol import symbols
++from sympy.concrete.expr_with_intlimits import ExprWithIntLimits
++from sympy.functions.elementary.exponential import exp, log
++from sympy.polys import quo, roots
++from sympy.simplify import powsimp
++from sympy.core.compatibility import range
++
++
++class Product(ExprWithIntLimits):
++    r"""Represents unevaluated products.
++
++    ``Product`` represents a finite or infinite product, with the first
++    argument being the general form of terms in the series, and the second
++    argument being ``(dummy_variable, start, end)``, with ``dummy_variable``
++    taking all integer values from ``start`` through ``end``. In accordance
++    with long-standing mathematical convention, the end term is included in
++    the product.
++
++    Finite products
++    ===============
++
++    For finite products (and products with symbolic limits assumed to be finite)
++    we follow the analogue of the summation convention described by Karr [1],
++    especially definition 3 of section 1.4. The product:
++
++    .. math::
++
++        \prod_{m \leq i < n} f(i)
++
++    has *the obvious meaning* for `m < n`, namely:
++
++    .. math::
++
++        \prod_{m \leq i < n} f(i) = f(m) f(m+1) \cdot \ldots \cdot f(n-2) f(n-1)
++
++    with the upper limit value `f(n)` excluded. The product over an empty set is
++    one if and only if `m = n`:
++
++    .. math::
++
++        \prod_{m \leq i < n} f(i) = 1  \quad \mathrm{for} \quad  m = n
++
++    Finally, for all other products over empty sets we assume the following
++    definition:
++
++    .. math::
++
++        \prod_{m \leq i < n} f(i) = \frac{1}{\prod_{n \leq i < m} f(i)}  \quad \mathrm{for} \quad  m > n
++
++    It is important to note that above we define all products with the upper
++    limit being exclusive. This is in contrast to the usual mathematical notation,
++    but does not affect the product convention. Indeed we have:
++
++    .. math::
++
++        \prod_{m \leq i < n} f(i) = \prod_{i = m}^{n - 1} f(i)
++
++    where the difference in notation is intentional to emphasize the meaning,
++    with limits typeset on the top being inclusive.
++
++    Examples
++    ========
++
++    >>> from sympy.abc import a, b, i, k, m, n, x
++    >>> from sympy import Product, factorial, oo
++    >>> Product(k, (k, 1, m))
++    Product(k, (k, 1, m))
++    >>> Product(k, (k, 1, m)).doit()
++    factorial(m)
++    >>> Product(k**2,(k, 1, m))
++    Product(k**2, (k, 1, m))
++    >>> Product(k**2,(k, 1, m)).doit()
++    factorial(m)**2
++
++    Wallis' product for pi:
++
++    >>> W = Product(2*i/(2*i-1) * 2*i/(2*i+1), (i, 1, oo))
++    >>> W
++    Product(4*i**2/((2*i - 1)*(2*i + 1)), (i, 1, oo))
++
++    Direct computation currently fails:
++
++    >>> W.doit()
++    Product(4*i**2/((2*i - 1)*(2*i + 1)), (i, 1, oo))
++
++    But we can approach the infinite product by a limit of finite products:
++
++    >>> from sympy import limit
++    >>> W2 = Product(2*i/(2*i-1)*2*i/(2*i+1), (i, 1, n))
++    >>> W2
++    Product(4*i**2/((2*i - 1)*(2*i + 1)), (i, 1, n))
++    >>> W2e = W2.doit()
++    >>> W2e
++    2**(-2*n)*4**n*factorial(n)**2/(RisingFactorial(1/2, n)*RisingFactorial(3/2, n))
++    >>> limit(W2e, n, oo)
++    pi/2
++
++    By the same formula we can compute sin(pi/2):
++
++    >>> from sympy import pi, gamma, simplify
++    >>> P = pi * x * Product(1 - x**2/k**2, (k, 1, n))
++    >>> P = P.subs(x, pi/2)
++    >>> P
++    pi**2*Product(1 - pi**2/(4*k**2), (k, 1, n))/2
++    >>> Pe = P.doit()
++    >>> Pe
++    pi**2*RisingFactorial(1 + pi/2, n)*RisingFactorial(-pi/2 + 1, n)/(2*factorial(n)**2)
++    >>> Pe = Pe.rewrite(gamma)
++    >>> Pe
++    pi**2*gamma(n + 1 + pi/2)*gamma(n - pi/2 + 1)/(2*gamma(1 + pi/2)*gamma(-pi/2 + 1)*gamma(n + 1)**2)
++    >>> Pe = simplify(Pe)
++    >>> Pe
++    sin(pi**2/2)*gamma(n + 1 + pi/2)*gamma(n - pi/2 + 1)/gamma(n + 1)**2
++    >>> limit(Pe, n, oo)
++    sin(pi**2/2)
++
++    Products with the lower limit being larger than the upper one:
++
++    >>> Product(1/i, (i, 6, 1)).doit()
++    120
++    >>> Product(i, (i, 2, 5)).doit()
++    120
++
++    The empty product:
++
++    >>> Product(i, (i, n, n-1)).doit()
++    1
++
++    An example showing that the symbolic result of a product is still
++    valid for seemingly nonsensical values of the limits. Then the Karr
++    convention allows us to give a perfectly valid interpretation to
++    those products by interchanging the limits according to the above rules:
++
++    >>> P = Product(2, (i, 10, n)).doit()
++    >>> P
++    2**(n - 9)
++    >>> P.subs(n, 5)
++    1/16
++    >>> Product(2, (i, 10, 5)).doit()
++    1/16
++    >>> 1/Product(2, (i, 6, 9)).doit()
++    1/16
++
++    An explicit example of the Karr summation convention applied to products:
++
++    >>> P1 = Product(x, (i, a, b)).doit()
++    >>> P1
++    x**(-a + b + 1)
++    >>> P2 = Product(x, (i, b+1, a-1)).doit()
++    >>> P2
++    x**(a - b - 1)
++    >>> simplify(P1 * P2)
++    1
++
++    And another one:
++
++    >>> P1 = Product(i, (i, b, a)).doit()
++    >>> P1
++    RisingFactorial(b, a - b + 1)
++    >>> P2 = Product(i, (i, a+1, b-1)).doit()
++    >>> P2
++    RisingFactorial(a + 1, -a + b - 1)
++    >>> P1 * P2
++    RisingFactorial(b, a - b + 1)*RisingFactorial(a + 1, -a + b - 1)
++    >>> simplify(P1 * P2)
++    1
++
++    See Also
++    ========
++
++    Sum, summation
++    product
++
++    References
++    ==========
++
++    .. [1] Michael Karr, "Summation in Finite Terms", Journal of the ACM,
++           Volume 28 Issue 2, April 1981, Pages 305-350
++           http://dl.acm.org/citation.cfm?doid=322248.322255
++    .. [2] http://en.wikipedia.org/wiki/Multiplication#Capital_Pi_notation
++    .. [3] http://en.wikipedia.org/wiki/Empty_product
++    """
++
++    __slots__ = ['is_commutative']
++
++    def __new__(cls, function, *symbols, **assumptions):
++        obj = ExprWithIntLimits.__new__(cls, function, *symbols, **assumptions)
++        return obj
++
++    def _eval_rewrite_as_Sum(self, *args):
++        from sympy.concrete.summations import Sum
++        return exp(Sum(log(self.function), *self.limits))
++
++    @property
++    def term(self):
++        return self._args[0]
++    function = term
++
++    def _eval_is_zero(self):
++        # a Product is zero only if its term is zero.
++        return self.term.is_zero
++
++    def doit(self, **hints):
++        f = self.function
++        for index, limit in enumerate(self.limits):
++            i, a, b = limit
++            dif = b - a
++            if dif.is_Integer and dif < 0:
++                a, b = b + 1, a - 1
++                f = 1 / f
++
++            g = self._eval_product(f, (i, a, b))
++            if g in (None, S.NaN):
++                return self.func(powsimp(f), *self.limits[index:])
++            else:
++                f = g
++
++        if hints.get('deep', True):
++            return f.doit(**hints)
++        else:
++            return powsimp(f)
++
++    def _eval_adjoint(self):
++        if self.is_commutative:
++            return self.func(self.function.adjoint(), *self.limits)
++        return None
++
++    def _eval_conjugate(self):
++        return self.func(self.function.conjugate(), *self.limits)
++
++    def _eval_product(self, term, limits):
++        from sympy.concrete.delta import deltaproduct, _has_simple_delta
++        from sympy.concrete.summations import summation
++        from sympy.functions import KroneckerDelta, RisingFactorial
++
++        (k, a, n) = limits
++
++        if k not in term.free_symbols:
++            if (term - 1).is_zero:
++                return S.One
++            return term**(n - a + 1)
++
++        if a == n:
++            return term.subs(k, a)
++
++        if term.has(KroneckerDelta) and _has_simple_delta(term, limits[0]):
++            return deltaproduct(term, limits)
++
++        dif = n - a
++        if dif.is_Integer:
++            return Mul(*[term.subs(k, a + i) for i in range(dif + 1)])
++
++        elif term.is_polynomial(k):
++            poly = term.as_poly(k)
++
++            A = B = Q = S.One
++
++            all_roots = roots(poly)
++
++            M = 0
++            for r, m in all_roots.items():
++                M += m
++                A *= RisingFactorial(a - r, n - a + 1)**m
++                Q *= (n - r)**m
++
++            if M < poly.degree():
++                arg = quo(poly, Q.as_poly(k))
++                B = self.func(arg, (k, a, n)).doit()
++
++            return poly.LC()**(n - a + 1) * A * B
++
++        elif term.is_Add:
++            p, q = term.as_numer_denom()
++            q = self._eval_product(q, (k, a, n))
++            if q.is_Number:
++
++                # There is expression, which couldn't change by
++                # as_numer_denom(). E.g. n**(2/3) + 1 --> (n**(2/3) + 1, 1).
++                # We have to catch this case.
++
++                p = sum([self._eval_product(i, (k, a, n)) for i in p.as_coeff_Add()])
++            else:
++                p = self._eval_product(p, (k, a, n))
++            return p / q
++
++        elif term.is_Mul:
++            exclude, include = [], []
++
++            for t in term.args:
++                p = self._eval_product(t, (k, a, n))
++
++                if p is not None:
++                    exclude.append(p)
++                else:
++                    include.append(t)
++
++            if not exclude:
++                return None
++            else:
++                arg = term._new_rawargs(*include)
++                A = Mul(*exclude)
++                B = self.func(arg, (k, a, n)).doit()
++                return A * B
++
++        elif term.is_Pow:
++            if not term.base.has(k):
++                s = summation(term.exp, (k, a, n))
++
++                return term.base**s
++            elif not term.exp.has(k):
++                p = self._eval_product(term.base, (k, a, n))
++
++                if p is not None:
++                    return p**term.exp
++
++        elif isinstance(term, Product):
++            evaluated = term.doit()
++            f = self._eval_product(evaluated, limits)
++            if f is None:
++                return self.func(evaluated, limits)
++            else:
++                return f
++
++    def _eval_simplify(self, ratio, measure):
++        from sympy.simplify.simplify import product_simplify
++        return product_simplify(self)
++
++    def _eval_transpose(self):
++        if self.is_commutative:
++            return self.func(self.function.transpose(), *self.limits)
++        return None
++
++    def is_convergent(self):
++        r"""
++        See docs of Sum.is_convergent() for explanation of convergence
++        in SymPy.
++
++        The infinite product:
++
++        .. math::
++
++            \prod_{1 \leq i < \infty} f(i)
++
++        is defined by the sequence of partial products:
++
++        .. math::
++
++            \prod_{i=1}^{n} f(i) = f(1) f(2) \cdots f(n)
++
++        as n increases without bound. The product converges to a non-zero
++        value if and only if the sum:
++
++        .. math::
++
++            \sum_{1 \leq i < \infty} \log{f(n)}
++
++        converges.
++
++        References
++        ==========
++
++        .. [1] https://en.wikipedia.org/wiki/Infinite_product
++
++        Examples
++        ========
++
++        >>> from sympy import Interval, S, Product, Symbol, cos, pi, exp, oo
++        >>> n = Symbol('n', integer=True)
++        >>> Product(n/(n + 1), (n, 1, oo)).is_convergent()
++        False
++        >>> Product(1/n**2, (n, 1, oo)).is_convergent()
++        False
++        >>> Product(cos(pi/n), (n, 1, oo)).is_convergent()
++        True
++        >>> Product(exp(-n**2), (n, 1, oo)).is_convergent()
++        False
++        """
++        from sympy.concrete.summations import Sum
++
++        sequence_term = self.function
++        log_sum = log(sequence_term)
++        lim = self.limits
++        try:
++            is_conv = Sum(log_sum, *lim).is_convergent()
++        except NotImplementedError:
++            if Sum(sequence_term - 1, *lim).is_absolutely_convergent() is S.true:
++                return S.true
++            raise NotImplementedError("The algorithm to find the product convergence of %s "
++                                        "is not yet implemented" % (sequence_term))
++        return is_conv
++
++    def reverse_order(expr, *indices):
++        """
++        Reverse the order of a limit in a Product.
++
++        Usage
++        =====
++
++        ``reverse_order(expr, *indices)`` reverses some limits in the expression
++        ``expr`` which can be either a ``Sum`` or a ``Product``. The selectors in
++        the argument ``indices`` specify some indices whose limits get reversed.
++        These selectors are either variable names or numerical indices counted
++        starting from the inner-most limit tuple.
++
++        Examples
++        ========
++
++        >>> from sympy import Product, simplify, RisingFactorial, gamma, Sum
++        >>> from sympy.abc import x, y, a, b, c, d
++        >>> P = Product(x, (x, a, b))
++        >>> Pr = P.reverse_order(x)
++        >>> Pr
++        Product(1/x, (x, b + 1, a - 1))
++        >>> Pr = Pr.doit()
++        >>> Pr
++        1/RisingFactorial(b + 1, a - b - 1)
++        >>> simplify(Pr)
++        gamma(b + 1)/gamma(a)
++        >>> P = P.doit()
++        >>> P
++        RisingFactorial(a, -a + b + 1)
++        >>> simplify(P)
++        gamma(b + 1)/gamma(a)
++
++        While one should prefer variable names when specifying which limits
++        to reverse, the index counting notation comes in handy in case there
++        are several symbols with the same name.
++
++        >>> S = Sum(x*y, (x, a, b), (y, c, d))
++        >>> S
++        Sum(x*y, (x, a, b), (y, c, d))
++        >>> S0 = S.reverse_order(0)
++        >>> S0
++        Sum(-x*y, (x, b + 1, a - 1), (y, c, d))
++        >>> S1 = S0.reverse_order(1)
++        >>> S1
++        Sum(x*y, (x, b + 1, a - 1), (y, d + 1, c - 1))
++
++        Of course we can mix both notations:
++
++        >>> Sum(x*y, (x, a, b), (y, 2, 5)).reverse_order(x, 1)
++        Sum(x*y, (x, b + 1, a - 1), (y, 6, 1))
++        >>> Sum(x*y, (x, a, b), (y, 2, 5)).reverse_order(y, x)
++        Sum(x*y, (x, b + 1, a - 1), (y, 6, 1))
++
++        See Also
++        ========
++
++        index, reorder_limit, reorder
++
++        References
++        ==========
++
++        .. [1] Michael Karr, "Summation in Finite Terms", Journal of the ACM,
++               Volume 28 Issue 2, April 1981, Pages 305-350
++               http://dl.acm.org/citation.cfm?doid=322248.322255
++        """
++        l_indices = list(indices)
++
++        for i, indx in enumerate(l_indices):
++            if not isinstance(indx, int):
++                l_indices[i] = expr.index(indx)
++
++        e = 1
++        limits = []
++        for i, limit in enumerate(expr.limits):
++            l = limit
++            if i in l_indices:
++                e = -e
++                l = (limit[0], limit[2] + 1, limit[1] - 1)
++            limits.append(l)
++
++        return Product(expr.function ** e, *limits)
++
++
++def product(*args, **kwargs):
++    r"""
++    Compute the product.
++
++    The notation for symbols is similar to the notation used in Sum or
++    Integral. product(f, (i, a, b)) computes the product of f with
++    respect to i from a to b, i.e.,
++
++    ::
++
++                                     b
++                                   _____
++        product(f(n), (i, a, b)) = |   | f(n)
++                                   |   |
++                                   i = a
++
++    If it cannot compute the product, it returns an unevaluated Product object.
++    Repeated products can be computed by introducing additional symbols tuples::
++
++    >>> from sympy import product, symbols
++    >>> i, n, m, k = symbols('i n m k', integer=True)
++
++    >>> product(i, (i, 1, k))
++    factorial(k)
++    >>> product(m, (i, 1, k))
++    m**k
++    >>> product(i, (i, 1, k), (k, 1, n))
++    Product(factorial(k), (k, 1, n))
++
++    """
++
++    prod = Product(*args, **kwargs)
++
++    if isinstance(prod, Product):
++        return prod.doit(deep=False)
++    else:
++        return prod
+diff --git a/test_add_cases.py b/test_add_cases.py
+new file mode 100644
+index 0000000000..591e99ca8e
+--- /dev/null
++++ b/test_add_cases.py
+@@ -0,0 +1,24 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Test some Add cases that should work
++print("=== Testing k + 1 ===")
++result1 = Product(k + 1, (k, 0, n - 1)).doit()
++print("Product(k + 1, (k, 0, n - 1)).doit() =", result1)
++
++print("\n=== Testing n + 1 ===")  
++result2 = Product(n + 1, (k, 0, n - 1)).doit()
++print("Product(n + 1, (k, 0, n - 1)).doit() =", result2)
++
++print("\n=== Testing n + k ===")
++result3 = Product(n + k, (k, 0, n - 1)).doit()
++print("Product(n + k, (k, 0, n - 1)).doit() =", result3)
++
++print("\n=== Testing n + 1/2**k ===")
++result4 = Product(n + 1/2**k, (k, 0, n - 1)).doit()
++print("Product(n + 1/2**k, (k, 0, n - 1)).doit() =", result4)
++
++# Let's also test the specific case from the issue
++print("\n=== Testing with concrete values ===")
++print("For n=2, expected: 15/2 = 7.5")
++print("Actual result:", result4.subs(n, 2))
+diff --git a/test_concrete_evaluation.py b/test_concrete_evaluation.py
+new file mode 100644
+index 0000000000..7befd4e0ce
+--- /dev/null
++++ b/test_concrete_evaluation.py
+@@ -0,0 +1,33 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Test that we can still evaluate concrete cases
++print("=== Testing concrete evaluation ===")
++
++# Test the original problematic case
++p = Product(n + 1 / 2**k, [k, 0, n-1])
++print("Original product:", p)
++
++# Test with concrete n=2
++p_n2 = p.subs(n, 2)
++print("After subs(n,2):", p_n2)
++result_n2 = p_n2.doit()
++print("After doit():", result_n2)
++print("Expected: 15/2 = 7.5")
++print("Match:", result_n2 == Rational(15, 2))
++
++# Test with concrete n=3
++p_n3 = p.subs(n, 3)
++print("\nAfter subs(n,3):", p_n3)
++result_n3 = p_n3.doit()
++print("After doit():", result_n3)
++
++# Manual calculation for n=3
++manual_n3 = (3 + 1) * (3 + 1/2) * (3 + 1/4)
++print("Manual calculation for n=3:", manual_n3)
++print("Match:", result_n3 == manual_n3)
++
++# Test that existing functionality still works
++print("\n=== Testing existing functionality ===")
++print("Product(k + 1, (k, 0, n - 1)).doit() =", Product(k + 1, (k, 0, n - 1)).doit())
++print("Product(n + 1, (k, 0, n - 1)).doit() =", Product(n + 1, (k, 0, n - 1)).doit())
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..5dd5850da2
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,28 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Test the current behavior
++print("=== Current behavior ===")
++p = Product(n + 1 / 2**k, [k, 0, n-1])
++result = p.doit()
++print("Result:", result)
++print("For n=2:", result.subs(n, 2))
++print("Expected for n=2: 15/2 = 7.5")
++
++# Test what happens with a simpler case that should remain unevaluated
++print("\n=== Testing unevaluated product ===")
++p2 = Product(n + k, [k, 0, n-1])
++result2 = p2.doit()
++print("Result for n + k:", result2)
++print("For n=2:", result2.subs(n, 2))
++print("Expected for n=2: (2+0)*(2+1) = 2*3 = 6")
++
++# Test what happens when we force it to remain unevaluated
++print("\n=== Testing manual calculation ===")
++for n_val in [2, 3]:
++    result_manual = 1
++    for k_val in range(n_val):
++        term_val = n_val + 1/2**k_val
++        result_manual *= term_val
++        print(f"n={n_val}, k={k_val}: {n_val} + 1/2^{k_val} = {term_val}")
++    print(f"Manual result for n={n_val}: {result_manual}")
+diff --git a/understand_issue.py b/understand_issue.py
+new file mode 100644
+index 0000000000..f94d03d72f
+--- /dev/null
++++ b/understand_issue.py
+@@ -0,0 +1,22 @@
++from sympy import *
++from sympy.abc import n,k
++
++# Let's trace what happens step by step
++term = n + 1/2**k
++print("Original term:", term)
++print("as_numer_denom():", term.as_numer_denom())
++
++# Let's see what the current code is trying to do
++p, q = term.as_numer_denom()
++print("p (numerator):", p)
++print("q (denominator):", q)
++
++# Test what happens with the denominator
++print("Product of q:", Product(q, [k, 0, n-1]).doit())
++
++# Test what happens with the numerator
++print("Product of p:", Product(p, [k, 0, n-1]).doit())
++
++# The issue is that the current code tries to do:
++# product(n + 1/2^k) = product(2**k*n + 1) / product(2**k)
++# But this is mathematically incorrect!

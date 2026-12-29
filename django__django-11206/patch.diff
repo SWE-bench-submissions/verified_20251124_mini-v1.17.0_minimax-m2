@@ -1,0 +1,882 @@
+diff --git a/apply_fix.py b/apply_fix.py
+new file mode 100644
+index 0000000000..19993c48fb
+--- /dev/null
++++ b/apply_fix.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++
++# Read the original file
++with open('/testbed/django/utils/numberformat.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line with "if isinstance(number, Decimal):" and insert our new logic
++new_lines = []
++for i, line in enumerate(lines):
++    new_lines.append(line)
++    if line.strip() == "if isinstance(number, Decimal):":
++        # Add our new logic after this line
++        new_lines.append("        # NEW LOGIC: Check if number is too small for the given decimal_pos\n")
++        new_lines.append("        if decimal_pos is not None:\n")
++        new_lines.append("            # The smallest number that can be represented with decimal_pos decimal places\n")
++        new_lines.append("            # is 1 * 10^(-decimal_pos)\n")
++        new_lines.append("            min_representable = Decimal('1e-{}'.format(decimal_pos))\n")
++        new_lines.append("            if abs(number) < min_representable:\n")
++        new_lines.append("                # Return zeros with the correct decimal_pos\n")
++        new_lines.append("                return '0.' + '0' * decimal_pos\n")
++
++# Write the modified content back
++with open('/testbed/django/utils/numberformat.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Applied fix to numberformat.py")
+diff --git a/apply_improved_fix.py b/apply_improved_fix.py
+new file mode 100644
+index 0000000000..7f0f0c5f95
+--- /dev/null
++++ b/apply_improved_fix.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++
++# Read the original file
++with open('/testbed/django/utils/numberformat.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line with "if isinstance(number, Decimal):" and insert our new logic
++new_lines = []
++for i, line in enumerate(lines):
++    new_lines.append(line)
++    if line.strip() == "if isinstance(number, Decimal):":
++        # Add our new logic after this line
++        new_lines.append("        # NEW LOGIC: Check if number is too small for the given decimal_pos\n")
++        new_lines.append("        if decimal_pos is not None:\n")
++        new_lines.append("            # The smallest number that can be represented with decimal_pos decimal places\n")
++        new_lines.append("            # is 1 * 10^(-decimal_pos)\n")
++        new_lines.append("            min_representable = Decimal('1e-{}'.format(decimal_pos))\n")
++        new_lines.append("            if abs(number) < min_representable:\n")
++        new_lines.append("                # Return zeros with the correct decimal_pos and separator\n")
++        new_lines.append("                if decimal_pos == 0:\n")
++        new_lines.append("                    return '0'\n")
++        new_lines.append("                else:\n")
++        new_lines.append("                    return '0' + decimal_sep + '0' * decimal_pos\n")
++
++# Write the modified content back
++with open('/testbed/django/utils/numberformat.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Applied improved fix to numberformat.py")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..2609ce0034
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++from django.utils.numberformat import format as nformat
++
++print("Comprehensive test of the fix:")
++print("==============================")
++
++# Test cases that should return zeros
++zero_cases = [
++    (Decimal('1e-200'), 2, '0.00'),
++    (Decimal('1e-201'), 2, '0.00'),
++    (Decimal('1e-300'), 2, '0.00'),
++    (Decimal('1e-200'), 5, '0.00000'),
++    (Decimal('1e-200'), 10, '0.0000000000'),
++    (Decimal('1e-10'), 5, '0.00000'),
++    (Decimal('1e-15'), 10, '0.0000000000'),
++]
++
++# Test cases that should NOT return zeros (normal formatting)
++normal_cases = [
++    (Decimal('1e-199'), 2, '0.00'),  # This should work normally
++    (Decimal('1e-5'), 2, '0.00'),    # This should work normally
++    (Decimal('0.001'), 2, '0.00'),
++    (Decimal('0.01'), 2, '0.01'),
++    (Decimal('1.23'), 2, '1.23'),
++    (Decimal('123.45'), 2, '123.45'),
++    (Decimal('1234.56'), 2, '1234.56'),
++]
++
++# Test edge cases
++edge_cases = [
++    (Decimal('0'), 2, '0.00'),
++    (Decimal('0.0'), 2, '0.00'),
++    (Decimal('0.00'), 2, '0.00'),
++    (Decimal('-1e-200'), 2, '0.00'),  # Negative small numbers
++    (Decimal('-1e-5'), 2, '0.00'),    # Negative small numbers
++]
++
++# Test cases without decimal_pos (should not be affected)
++no_decimal_pos_cases = [
++    (Decimal('1e-200'), None, '1e-200'),
++    (Decimal('1e-5'), None, '0.00001'),
++    (Decimal('123.45'), None, '123.45'),
++]
++
++def run_test_cases(cases, description):
++    print(f"\n{description}:")
++    print("-" * len(description))
++    all_passed = True
++    for value, decimal_pos, expected in cases:
++        if decimal_pos is None:
++            result = nformat(value, '.', decimal_pos=decimal_pos)
++        else:
++            result = nformat(value, '.', decimal_pos=decimal_pos)
++        
++        passed = result == expected
++        all_passed = all_passed and passed
++        status = "PASS" if passed else "FAIL"
++        print(f"  {status}: nformat({value}, '.', decimal_pos={decimal_pos}) = '{result}' (expected: '{expected}')")
++    
++    return all_passed
++
++# Run all tests
++all_tests_passed = True
++all_tests_passed &= run_test_cases(zero_cases, "Cases that should return zeros")
++all_tests_passed &= run_test_cases(normal_cases, "Cases that should format normally")
++all_tests_passed &= run_test_cases(edge_cases, "Edge cases")
++all_tests_passed &= run_test_cases(no_decimal_pos_cases, "Cases without decimal_pos")
++
++print(f"\n{'='*50}")
++if all_tests_passed:
++    print("ALL TESTS PASSED!")
++else:
++    print("SOME TESTS FAILED!")
++print(f"{'='*50}")
++
+diff --git a/debug_decimal.py b/debug_decimal.py
+new file mode 100644
+index 0000000000..9c67d303b5
+--- /dev/null
++++ b/debug_decimal.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++
++# Let's understand what happens with different decimal values
++test_values = [
++    Decimal('1e-199'),
++    Decimal('1e-200'),
++    Decimal('1e-201'),
++    Decimal('1e-300')
++]
++
++for value in test_values:
++    _, digits, exponent = value.as_tuple()
++    total_digits = abs(exponent) + len(digits)
++    print(f"Value: {value}")
++    print(f"  Digits: {digits}")
++    print(f"  Exponent: {exponent}")
++    print(f"  abs(exponent) + len(digits): {abs(exponent)} + {len(digits)} = {total_digits}")
++    print(f"  Uses scientific notation: {total_digits > 200}")
++    print()
++
+diff --git a/debug_issues.py b/debug_issues.py
+new file mode 100644
+index 0000000000..35ee20f3a1
+--- /dev/null
++++ b/debug_issues.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++from django.utils.numberformat import format as nformat
++
++# Debug the issues
++print("Debugging issues:")
++print("=================")
++
++# Issue 1: decimal separator
++result1 = nformat(Decimal('1e-200'), ',', decimal_pos=2)
++print(f"nformat(Decimal('1e-200'), ',', decimal_pos=2) = '{result1}'")
++
++result2 = nformat(Decimal('1e-200'), ':', decimal_pos=2)
++print(f"nformat(Decimal('1e-200'), ':', decimal_pos=2) = '{result2}'")
++
++# Issue 2: decimal_pos = 0
++result3 = nformat(Decimal('1e-200'), '.', decimal_pos=0)
++print(f"nformat(Decimal('1e-200'), '.', decimal_pos=0) = '{result3}'")
++
++result4 = nformat(Decimal('0.00001'), '.', decimal_pos=0)
++print(f"nformat(Decimal('0.00001'), '.', decimal_pos=0) = '{result4}'")
++
++# Issue 3: boundary case
++result5 = nformat(Decimal('0.01'), '.', decimal_pos=2)
++print(f"nformat(Decimal('0.01'), '.', decimal_pos=2) = '{result5}'")
++
+diff --git a/django/utils/numberformat.py b/django/utils/numberformat.py
+index 88b35fc435..708ee2f959 100644
+--- a/django/utils/numberformat.py
++++ b/django/utils/numberformat.py
+@@ -27,6 +27,17 @@ def format(number, decimal_sep, decimal_pos=None, grouping=0, thousand_sep='',
+     # sign
+     sign = ''
+     if isinstance(number, Decimal):
++        # NEW LOGIC: Check if number is too small for the given decimal_pos
++        if decimal_pos is not None:
++            # The smallest number that can be represented with decimal_pos decimal places
++            # is 1 * 10^(-decimal_pos)
++            min_representable = Decimal('1e-{}'.format(decimal_pos))
++            if abs(number) < min_representable:
++                # Return zeros with the correct decimal_pos and separator
++                if decimal_pos == 0:
++                    return '0'
++                else:
++                    return '0' + decimal_sep + '0' * decimal_pos
+         # Format values with more than 200 digits (an arbitrary cutoff) using
+         # scientific notation to avoid high memory usage in {:f}'.format().
+         _, digits, exponent = number.as_tuple()
+diff --git a/django/utils/numberformat.py.backup b/django/utils/numberformat.py.backup
+new file mode 100644
+index 0000000000..88b35fc435
+--- /dev/null
++++ b/django/utils/numberformat.py.backup
+@@ -0,0 +1,79 @@
++from decimal import Decimal
++
++from django.conf import settings
++from django.utils.safestring import mark_safe
++
++
++def format(number, decimal_sep, decimal_pos=None, grouping=0, thousand_sep='',
++           force_grouping=False, use_l10n=None):
++    """
++    Get a number (as a number or string), and return it as a string,
++    using formats defined as arguments:
++
++    * decimal_sep: Decimal separator symbol (for example ".")
++    * decimal_pos: Number of decimal positions
++    * grouping: Number of digits in every group limited by thousand separator.
++        For non-uniform digit grouping, it can be a sequence with the number
++        of digit group sizes following the format used by the Python locale
++        module in locale.localeconv() LC_NUMERIC grouping (e.g. (3, 2, 0)).
++    * thousand_sep: Thousand separator symbol (for example ",")
++    """
++    use_grouping = (use_l10n or (use_l10n is None and settings.USE_L10N)) and settings.USE_THOUSAND_SEPARATOR
++    use_grouping = use_grouping or force_grouping
++    use_grouping = use_grouping and grouping != 0
++    # Make the common case fast
++    if isinstance(number, int) and not use_grouping and not decimal_pos:
++        return mark_safe(number)
++    # sign
++    sign = ''
++    if isinstance(number, Decimal):
++        # Format values with more than 200 digits (an arbitrary cutoff) using
++        # scientific notation to avoid high memory usage in {:f}'.format().
++        _, digits, exponent = number.as_tuple()
++        if abs(exponent) + len(digits) > 200:
++            number = '{:e}'.format(number)
++            coefficient, exponent = number.split('e')
++            # Format the coefficient.
++            coefficient = format(
++                coefficient, decimal_sep, decimal_pos, grouping,
++                thousand_sep, force_grouping, use_l10n,
++            )
++            return '{}e{}'.format(coefficient, exponent)
++        else:
++            str_number = '{:f}'.format(number)
++    else:
++        str_number = str(number)
++    if str_number[0] == '-':
++        sign = '-'
++        str_number = str_number[1:]
++    # decimal part
++    if '.' in str_number:
++        int_part, dec_part = str_number.split('.')
++        if decimal_pos is not None:
++            dec_part = dec_part[:decimal_pos]
++    else:
++        int_part, dec_part = str_number, ''
++    if decimal_pos is not None:
++        dec_part = dec_part + ('0' * (decimal_pos - len(dec_part)))
++    dec_part = dec_part and decimal_sep + dec_part
++    # grouping
++    if use_grouping:
++        try:
++            # if grouping is a sequence
++            intervals = list(grouping)
++        except TypeError:
++            # grouping is a single value
++            intervals = [grouping, 0]
++        active_interval = intervals.pop(0)
++        int_part_gd = ''
++        cnt = 0
++        for digit in int_part[::-1]:
++            if cnt and cnt == active_interval:
++                if intervals:
++                    active_interval = intervals.pop(0) or active_interval
++                int_part_gd += thousand_sep[::-1]
++                cnt = 0
++            int_part_gd += digit
++            cnt += 1
++        int_part = int_part_gd[::-1]
++    return sign + int_part + dec_part
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..176a062310
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++from django.utils.numberformat import format as nformat
++
++print("Final verification of PR requirements:")
++print("======================================")
++
++# Test the exact examples from the PR description
++print("1. Testing PR examples:")
++
++# Example 1: Should return '0.00'
++result1 = nformat(Decimal('1e-199'), '.', decimal_pos=2)
++print(f"   nformat(Decimal('1e-199'), '.', decimal_pos=2) = '{result1}'")
++print(f"   Expected: '0.00', Got: '{result1}', Pass: {result1 == '0.00'}")
++
++# Example 2: Should return '0.00' instead of '1.00e-200'
++result2 = nformat(Decimal('1e-200'), '.', decimal_pos=2)
++print(f"   nformat(Decimal('1e-200'), '.', decimal_pos=2) = '{result2}'")
++print(f"   Expected: '0.00', Got: '{result2}', Pass: {result2 == '0.00'}")
++
++print(f"\n2. PR requirement satisfied: {result1 == '0.00' and result2 == '0.00'}")
++
++print("\n3. Additional verification - behavior without decimal_pos:")
++result3 = nformat(Decimal('1e-200'), '.', decimal_pos=None)
++print(f"   nformat(Decimal('1e-200'), '.', decimal_pos=None) = '{result3}'")
++print(f"   Should still use scientific notation: {result3 == '1e-200'}")
++
++print("\n4. Edge case verification:")
++# Test with different decimal separators
++result4 = nformat(Decimal('1e-200'), ',', decimal_pos=2)
++print(f"   nformat(Decimal('1e-200'), ',', decimal_pos=2) = '{result4}'")
++print(f"   Expected: '0,00', Pass: {result4 == '0,00'}")
++
++# Test with zero decimal places
++result5 = nformat(Decimal('1e-200'), '.', decimal_pos=0)
++print(f"   nformat(Decimal('1e-200'), '.', decimal_pos=0) = '{result5}'")
++print(f"   Expected: '0', Pass: {result5 == '0'}")
++
++print(f"\n5. All requirements met: {result1 == '0.00' and result2 == '0.00' and result3 == '1e-200' and result4 == '0,00' and result5 == '0'}")
++
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..13826e11da
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++from django.utils.numberformat import format as nformat
++
++print("Reproducing the issue:")
++print("======================")
++
++# Test case 1: Should return '0.00'
++result1 = nformat(Decimal('1e-199'), '.', decimal_pos=2)
++print(f"nformat(Decimal('1e-199'), '.', decimal_pos=2) = '{result1}'")
++
++# Test case 2: Should return '0.00' but currently returns '1.00e-200'
++result2 = nformat(Decimal('1e-200'), '.', decimal_pos=2)
++print(f"nformat(Decimal('1e-200'), '.', decimal_pos=2) = '{result2}'")
++
++# Additional test cases
++result3 = nformat(Decimal('1e-201'), '.', decimal_pos=2)
++print(f"nformat(Decimal('1e-201'), '.', decimal_pos=2) = '{result3}'")
++
++result4 = nformat(Decimal('1e-300'), '.', decimal_pos=2)
++print(f"nformat(Decimal('1e-300'), '.', decimal_pos=2) = '{result4}'")
++
++# Test with different decimal_pos values
++result5 = nformat(Decimal('1e-200'), '.', decimal_pos=5)
++print(f"nformat(Decimal('1e-200'), '.', decimal_pos=5) = '{result5}'")
++
++result6 = nformat(Decimal('1e-200'), '.', decimal_pos=10)
++print(f"nformat(Decimal('1e-200'), '.', decimal_pos=10) = '{result6}'")
++
+diff --git a/run_simple_test.py b/run_simple_test.py
+new file mode 100644
+index 0000000000..b64b267d90
+--- /dev/null
++++ b/run_simple_test.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_L10N=True,
++        USE_THOUSAND_SEPARATOR=False,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Add the tests directory to the path
++sys.path.insert(0, '/testbed/tests')
++
++# Import and run the tests manually
++from decimal import Decimal
++from django.utils.numberformat import format as nformat
++
++def test_existing_functionality():
++    """Test that our changes don't break existing functionality"""
++    print("Testing existing functionality...")
++    
++    # Test cases from the original test file
++    test_cases = [
++        (1234, '.', None, '1234'),
++        (1234.2, '.', None, '1234.2'),
++        (1234, '.', 2, '1234.00'),
++        (-1234.33, '.', 1, '-1234.3'),
++        (Decimal('1234'), '.', None, '1234'),
++        (Decimal('1234.2'), '.', None, '1234.2'),
++        (Decimal('1234'), '.', 2, '1234.00'),
++        (Decimal('-1234.33'), '.', 1, '-1234.3'),
++        (Decimal('0.00000001'), '.', 8, '0.00000001'),
++        (Decimal('9e-19'), '.', 2, '0.00'),
++        (Decimal('1e-7'), '.', 8, '0.00000010'),
++        (Decimal('1e-8'), '.', 8, '0.00000001'),
++        (Decimal('1e-9'), '.', 8, '0.00000000'),
++        (Decimal('1e-10'), '.', 8, '0.00000000'),
++        (Decimal('1e-11'), '.', 8, '0.00000000'),
++    ]
++    
++    all_passed = True
++    for value, decimal_sep, decimal_pos, expected in test_cases:
++        if decimal_pos is None:
++            result = nformat(value, decimal_sep)
++        else:
++            result = nformat(value, decimal_sep, decimal_pos=decimal_pos)
++        
++        passed = result == expected
++        all_passed = all_passed and passed
++        status = "PASS" if passed else "FAIL"
++        print(f"  {status}: nformat({value}, '{decimal_sep}', decimal_pos={decimal_pos}) = '{result}' (expected: '{expected}')")
++    
++    return all_passed
++
++def test_new_functionality():
++    """Test the new functionality we added"""
++    print("\nTesting new functionality...")
++    
++    test_cases = [
++        (Decimal('1e-200'), 2, '0.00'),
++        (Decimal('1e-201'), 2, '0.00'),
++        (Decimal('1e-300'), 2, '0.00'),
++        (Decimal('1e-200'), 5, '0.00000'),
++        (Decimal('1e-200'), 10, '0.0000000000'),
++        (Decimal('1e-10'), 5, '0.00000'),
++        (Decimal('1e-15'), 10, '0.0000000000'),
++        (Decimal('-1e-200'), 2, '0.00'),
++        (Decimal('-1e-5'), 2, '0.00'),
++    ]
++    
++    all_passed = True
++    for value, decimal_pos, expected in test_cases:
++        result = nformat(value, '.', decimal_pos=decimal_pos)
++        passed = result == expected
++        all_passed = all_passed and passed
++        status = "PASS" if passed else "FAIL"
++        print(f"  {status}: nformat({value}, '.', decimal_pos={decimal_pos}) = '{result}' (expected: '{expected}')")
++    
++    return all_passed
++
++if __name__ == "__main__":
++    existing_passed = test_existing_functionality()
++    new_passed = test_new_functionality()
++    
++    print(f"\n{'='*50}")
++    if existing_passed and new_passed:
++        print("ALL TESTS PASSED!")
++        sys.exit(0)
++    else:
++        print("SOME TESTS FAILED!")
++        sys.exit(1)
++
+diff --git a/run_tests.py b/run_tests.py
+new file mode 100644
+index 0000000000..cc71a7030d
+--- /dev/null
++++ b/run_tests.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.test.utils import get_runner
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'utils_tests',
++        ],
++        USE_L10N=True,
++        USE_THOUSAND_SEPARATOR=False,
++        SECRET_KEY='test-secret-key',
++        TEST_RUNNER='django.test.runner.DiscoverRunner',
++    )
++
++django.setup()
++
++# Import test module
++sys.path.insert(0, '/testbed/tests')
++from utils_tests.test_numberformat import TestNumberFormat
++
++# Run the tests
++import unittest
++suite = unittest.TestLoader().loadTestsFromTestCase(TestNumberFormat)
++runner = unittest.TextTestRunner(verbosity=2)
++result = runner.run(suite)
++
++# Exit with appropriate code
++sys.exit(0 if result.wasSuccessful() else 1)
++
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 0000000000..f365a33801
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,18 @@
++import re
++
++# Read the original file
++with open('/testbed/django/utils/numberformat.py', 'r') as f:
++    content = f.read()
++
++# Find the position to insert the new logic
++# It should be right after the isinstance(number, Decimal) check and before the scientific notation logic
++pattern = r'(\s+if isinstance\(number, Decimal\):)\s*\n(\s+# Format values with more than 200 digits)'
++replacement = r'\1\n        # NEW LOGIC: Check if number is too small for the given decimal_pos\n        if decimal_pos is not None:\n            # The smallest number that can be represented with decimal_pos decimal places\n            # is 1 * 10^(-decimal_pos)\n            min_representable = Decimal(\'1e-{}\'.format(decimal_pos))\n            if abs(number) < min_representable:\n                # Return zeros with the correct decimal_pos\n                return \'0.\' + \'0\' * decimal_pos\n\2'
++
++new_content = re.sub(pattern, replacement, content)
++
++# Write the modified content back
++with open('/testbed/django/utils/numberformat.py', 'w') as f:
++    f.write(new_content)
++
++print("Applied fix to numberformat.py")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..ce28ca9a74
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++from django.utils.numberformat import format as nformat
++
++print("Testing edge cases:")
++print("===================")
++
++# Test boundary conditions
++boundary_cases = [
++    # Test around the 200-digit cutoff
++    (Decimal('1e-199'), 2, '0.00'),  # Just below cutoff, should work normally
++    (Decimal('1e-200'), 2, '0.00'),  # At cutoff, should return zeros
++    (Decimal('1e-201'), 2, '0.00'),  # Just above cutoff, should return zeros
++    
++    # Test with different decimal separators
++    (Decimal('1e-200'), 2, '0,00', ','),  # Comma separator
++    (Decimal('1e-200'), 2, '0:00', ':'),  # Colon separator
++    
++    # Test with zero decimal_pos
++    (Decimal('1e-200'), 0, '0', '.'),  # Zero decimal places
++    (Decimal('1e-5'), 0, '0', '.'),    # Zero decimal places
++    
++    # Test with very large decimal_pos
++    (Decimal('1e-200'), 50, '0.' + '0' * 50, '.'),
++    
++    # Test numbers that are exactly at the boundary
++    (Decimal('1e-2'), 2, '0.00'),  # Should be zero
++    (Decimal('1e-3'), 2, '0.00'),  # Should be zero
++    (Decimal('1e-1'), 2, '0.10'),  # Should NOT be zero
++]
++
++all_passed = True
++for i, test_case in enumerate(boundary_cases):
++    if len(test_case) == 4:
++        value, decimal_pos, expected, decimal_sep = test_case
++    else:
++        value, decimal_pos, expected = test_case
++        decimal_sep = '.'
++    
++    result = nformat(value, decimal_sep, decimal_pos=decimal_pos)
++    passed = result == expected
++    all_passed = all_passed and passed
++    status = "PASS" if passed else "FAIL"
++    print(f"  {status}: Test {i+1}: nformat({value}, '{decimal_sep}', decimal_pos={decimal_pos}) = '{result}' (expected: '{expected}')")
++
++print(f"\nAll edge case tests passed: {all_passed}")
++
++# Test that the fix doesn't affect cases without decimal_pos
++print("\nTesting cases without decimal_pos (should not be affected):")
++print("-----------------------------------------------------------")
++
++no_decimal_pos_cases = [
++    (Decimal('1e-200'), None, '1e-200'),
++    (Decimal('1e-5'), None, '0.00001'),
++    (Decimal('123.45'), None, '123.45'),
++]
++
++for value, decimal_pos, expected in no_decimal_pos_cases:
++    result = nformat(value, '.', decimal_pos=decimal_pos)
++    passed = result == expected
++    all_passed = all_passed and passed
++    status = "PASS" if passed else "FAIL"
++    print(f"  {status}: nformat({value}, '.', decimal_pos={decimal_pos}) = '{result}' (expected: '{expected}')")
++
++print(f"\nAll tests passed: {all_passed}")
++
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..02fbe8f830
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++
++def format_fixed(number, decimal_sep, decimal_pos=None, grouping=0, thousand_sep='',
++           force_grouping=False, use_l10n=None):
++    """
++    Fixed version of the format function that handles small decimals properly.
++    """
++    use_grouping = (use_l10n or (use_l10n is None and settings.USE_L10N)) and settings.USE_THOUSAND_SEPARATOR
++    use_grouping = use_grouping or force_grouping
++    use_grouping = use_grouping and grouping != 0
++    # Make the common case fast
++    if isinstance(number, int) and not use_grouping and not decimal_pos:
++        return number
++    
++    # sign
++    sign = ''
++    if isinstance(number, Decimal):
++        # NEW LOGIC: Check if number is too small for the given decimal_pos
++        if decimal_pos is not None:
++            # The smallest number that can be represented with decimal_pos decimal places
++            # is 1 * 10^(-decimal_pos)
++            min_representable = Decimal('1e-{}'.format(decimal_pos))
++            if abs(number) < min_representable:
++                # Return zeros with the correct decimal_pos
++                return '0.' + '0' * decimal_pos
++        
++        # Format values with more than 200 digits (an arbitrary cutoff) using
++        # scientific notation to avoid high memory usage in {:f}'.format().
++        _, digits, exponent = number.as_tuple()
++        if abs(exponent) + len(digits) > 200:
++            number = '{:e}'.format(number)
++            coefficient, exponent = number.split('e')
++            # Format the coefficient.
++            coefficient = format_fixed(
++                coefficient, decimal_sep, decimal_pos, grouping,
++                thousand_sep, force_grouping, use_l10n,
++            )
++            return '{}e{}'.format(coefficient, exponent)
++        else:
++            str_number = '{:f}'.format(number)
++    else:
++        str_number = str(number)
++    if str_number[0] == '-':
++        sign = '-'
++        str_number = str_number[1:]
++    # decimal part
++    if '.' in str_number:
++        int_part, dec_part = str_number.split('.')
++        if decimal_pos is not None:
++            dec_part = dec_part[:decimal_pos]
++    else:
++        int_part, dec_part = str_number, ''
++    if decimal_pos is not None:
++        dec_part = dec_part + ('0' * (decimal_pos - len(dec_part)))
++    dec_part = dec_part and decimal_sep + dec_part
++    # grouping
++    if use_grouping:
++        try:
++            # if grouping is a sequence
++            intervals = list(grouping)
++        except TypeError:
++            # grouping is a single value
++            intervals = [grouping, 0]
++        active_interval = intervals.pop(0)
++        int_part_gd = ''
++        cnt = 0
++        for digit in int_part[::-1]:
++            if cnt and cnt == active_interval:
++                if intervals:
++                    active_interval = intervals.pop(0) or active_interval
++                int_part_gd += thousand_sep[::-1]
++                cnt = 0
++            int_part_gd += digit
++            cnt += 1
++        int_part = int_part_gd[::-1]
++    return sign + int_part + dec_part
++
++# Test the fix
++print("Testing the fix:")
++print("================")
++
++test_cases = [
++    (Decimal('1e-199'), 2),
++    (Decimal('1e-200'), 2),
++    (Decimal('1e-201'), 2),
++    (Decimal('1e-300'), 2),
++    (Decimal('1e-200'), 5),
++    (Decimal('1e-200'), 10),
++    (Decimal('1e-5'), 2),
++    (Decimal('1e-6'), 2),
++    (Decimal('1e-10'), 5),
++]
++
++for value, decimal_pos in test_cases:
++    result = format_fixed(value, '.', decimal_pos=decimal_pos)
++    print(f"format_fixed({value}, '.', decimal_pos={decimal_pos}) = '{result}'")
++
+diff --git a/test_pr_scenarios.py b/test_pr_scenarios.py
+new file mode 100644
+index 0000000000..be75ee910a
+--- /dev/null
++++ b/test_pr_scenarios.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        USE_L10N=False,
++        USE_THOUSAND_SEPARATOR=False,
++    )
++    django.setup()
++
++from decimal import Decimal
++from django.utils.numberformat import format as nformat
++
++print("Testing exact scenarios from PR description:")
++print("=============================================")
++
++# Test case 1 from PR: should return '0.00'
++result1 = nformat(Decimal('1e-199'), '.', decimal_pos=2)
++print(f"nformat(Decimal('1e-199'), '.', decimal_pos=2) = '{result1}'")
++print(f"Expected: '0.00', Got: '{result1}', Pass: {result1 == '0.00'}")
++
++# Test case 2 from PR: should return '0.00' instead of '1.00e-200'
++result2 = nformat(Decimal('1e-200'), '.', decimal_pos=2)
++print(f"nformat(Decimal('1e-200'), '.', decimal_pos=2) = '{result2}'")
++print(f"Expected: '0.00', Got: '{result2}', Pass: {result2 == '0.00'}")
++
++print(f"\nPR issue resolved: {result1 == '0.00' and result2 == '0.00'}")
++

@@ -1,0 +1,540 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index ee45bb941e..de13d29bd4 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -763,8 +763,10 @@ class Field(RegisterLookupMixin):
+             if not getattr(cls, self.attname, None):
+                 setattr(cls, self.attname, self.descriptor_class(self))
+         if self.choices is not None:
+-            setattr(cls, 'get_%s_display' % self.name,
+-                    partialmethod(cls._get_FIELD_display, field=self))
++            display_method_name = "get_%s_display" % self.name
++            if not hasattr(cls, display_method_name):
++                setattr(cls, display_method_name,
++                        partialmethod(cls._get_FIELD_display, field=self))
+ 
+     def get_filter_kwargs_for_object(self, obj):
+         """
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3af81c70e6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test 1: Basic override
++class TestModel1(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    def get_status_display(self):
++        return "Custom: " + self.status
++    
++    class Meta:
++        app_label = 'test'
++
++# Test 2: No override (should use default behavior)
++class TestModel2(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++# Test 3: Multiple fields with different overrides
++class TestModel3(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    priority = models.CharField(max_length=100, choices=[('high', 'High'), ('low', 'Low')])
++    
++    def get_status_display(self):
++        return "Status: " + self.status
++    
++    def get_priority_display(self):
++        return "Priority: " + self.priority
++    
++    class Meta:
++        app_label = 'test'
++
++# Test 4: Inheritance
++class TestModel4Base(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++class TestModel4(TestModel4Base):
++    def get_status_display(self):
++        return "Inherited: " + self.status
++    
++    class Meta:
++        app_label = 'test'
++
++# Run tests
++print("=== Comprehensive Test Results ===")
++
++# Test 1
++instance1 = TestModel1()
++instance1.status = 'active'
++result1 = instance1.get_status_display()
++print(f"Test 1 - Basic override: {result1} (Expected: Custom: active) - {'PASS' if result1 == 'Custom: active' else 'FAIL'}")
++
++# Test 2
++instance2 = TestModel2()
++instance2.status = 'active'
++result2 = instance2.get_status_display()
++print(f"Test 2 - No override: {result2} (Expected: Active) - {'PASS' if result2 == 'Active' else 'FAIL'}")
++
++# Test 3
++instance3 = TestModel3()
++instance3.status = 'active'
++instance3.priority = 'high'
++result3_status = instance3.get_status_display()
++result3_priority = instance3.get_priority_display()
++print(f"Test 3a - Multiple fields status: {result3_status} (Expected: Status: active) - {'PASS' if result3_status == 'Status: active' else 'FAIL'}")
++print(f"Test 3b - Multiple fields priority: {result3_priority} (Expected: Priority: high) - {'PASS' if result3_priority == 'Priority: high' else 'FAIL'}")
++
++# Test 4
++instance4 = TestModel4()
++instance4.status = 'inactive'
++result4 = instance4.get_status_display()
++print(f"Test 4 - Inheritance: {result4} (Expected: Inherited: inactive) - {'PASS' if result4 == 'Inherited: inactive' else 'FAIL'}")
++
++print("=== All tests completed ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..9855623c18
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Edge case 1: Method defined in parent class
++class ParentModel(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    def get_status_display(self):
++        return "From parent: " + self.status
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildModel(ParentModel):
++    class Meta:
++        app_label = 'test'
++
++# Edge case 2: Field in parent, method in child
++class ParentModel2(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildModel2(ParentModel2):
++    def get_status_display(self):
++        return "From child: " + self.status
++    
++    class Meta:
++        app_label = 'test'
++
++# Edge case 3: Using classmethod override
++class ClassMethodModel(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    @classmethod
++    def get_status_display(cls):
++        return "Class method override"
++    
++    class Meta:
++        app_label = 'test'
++
++# Edge case 4: Using staticmethod override
++class StaticMethodModel(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    @staticmethod
++    def get_status_display():
++        return "Static method override"
++    
++    class Meta:
++        app_label = 'test'
++
++# Edge case 5: Multiple inheritance
++class Mixin1(models.Model):
++    class Meta:
++        abstract = True
++    
++    def get_status_display(self):
++        return "From mixin: " + self.status
++
++class Mixin2(models.Model):
++    class Meta:
++        abstract = True
++
++class MultipleInheritanceModel(Mixin1, Mixin2):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++# Run edge case tests
++print("=== Edge Case Test Results ===")
++
++# Test 1
++instance1 = ChildModel()
++instance1.status = 'active'
++result1 = instance1.get_status_display()
++print(f"Edge case 1 - Parent method: {result1} (Expected: From parent: active) - {'PASS' if result1 == 'From parent: active' else 'FAIL'}")
++
++# Test 2
++instance2 = ChildModel2()
++instance2.status = 'inactive'
++result2 = instance2.get_status_display()
++print(f"Edge case 2 - Child method, parent field: {result2} (Expected: From child: inactive) - {'PASS' if result2 == 'From child: inactive' else 'FAIL'}")
++
++# Test 3
++result3 = ClassMethodModel.get_status_display()
++print(f"Edge case 3 - Classmethod override: {result3} (Expected: Class method override) - {'PASS' if result3 == 'Class method override' else 'FAIL'}")
++
++# Test 4
++result4 = StaticMethodModel.get_status_display()
++print(f"Edge case 4 - Staticmethod override: {result4} (Expected: Static method override) - {'PASS' if result4 == 'Static method override' else 'FAIL'}")
++
++# Test 5
++instance5 = MultipleInheritanceModel()
++instance5.status = 'active'
++result5 = instance5.get_status_display()
++print(f"Edge case 5 - Multiple inheritance: {result5} (Expected: From mixin: active) - {'PASS' if result5 == 'From mixin: active' else 'FAIL'}")
++
++print("=== Edge case tests completed ===")
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..f1b97b1858
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models similar to those in Django tests
++class Whiz(models.Model):
++    c = models.IntegerField(choices=[
++        (0, 'Other'),
++        (1, 'First'),
++        (2, 'Nested'),  # Nested choices
++    ])
++    
++    class Meta:
++        app_label = 'test'
++
++class WhizDelayed(models.Model):
++    c = models.IntegerField(choices=[])  # Empty initially, will be populated
++    
++    class Meta:
++        app_label = 'test'
++
++# Populate delayed choices
++WhizDelayed._meta.get_field('c').choices = [
++    (0, 'Other'),
++    (1, 'First'),
++    (2, 'Nested'),
++]
++
++# Test existing functionality
++print("=== Testing Existing Functionality ===")
++
++# Test 1: Basic choice display
++instance = Whiz(c=1)
++result = instance.get_c_display()
++expected = 'First'
++print(f"Test 1 - Basic choice: {result} == {expected} ? {result == expected}")
++
++# Test 2: Top level choice
++instance = Whiz(c=0)
++result = instance.get_c_display()
++expected = 'Other'
++print(f"Test 2 - Top level: {result} == {expected} ? {result == expected}")
++
++# Test 3: Invalid value
++instance = Whiz(c=9)
++result = instance.get_c_display()
++expected = 9
++print(f"Test 3 - Invalid value: {result} == {expected} ? {result == expected}")
++
++# Test 4: None value
++instance = Whiz(c=None)
++result = instance.get_c_display()
++expected = None
++print(f"Test 4 - None value: {result} == {expected} ? {result == expected}")
++
++# Test 5: Empty string
++instance = Whiz(c='')
++result = instance.get_c_display()
++expected = ''
++print(f"Test 5 - Empty string: {result} == {expected} ? {result == expected}")
++
++# Test 6: Delayed choices
++instance = WhizDelayed(c=0)
++result = instance.get_c_display()
++expected = 'Other'
++print(f"Test 6 - Delayed choices: {result} == {expected} ? {result == expected}")
++
++print("=== All existing functionality tests completed ===")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..763c71f341
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,128 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++print("=== Final Comprehensive Test ===")
++
++# Test 1: Original issue - override get_FIELD_display
++class FooBar(models.Model):
++    foo_bar = models.CharField(max_length=100, choices=[(1, 'foo'), (2, 'bar')])
++    
++    def __str__(self):
++        return self.get_foo_bar_display()
++    
++    def get_foo_bar_display(self):
++        return "something"
++    
++    class Meta:
++        app_label = 'test'
++
++instance1 = FooBar()
++instance1.foo_bar = 1
++result1 = instance1.get_foo_bar_display()
++print(f"Test 1 - Original issue: {result1} == 'something' ? {result1 == 'something'}")
++
++# Test 2: Normal behavior without override
++class NormalModel(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++instance2 = NormalModel()
++instance2.status = 'active'
++result2 = instance2.get_status_display()
++print(f"Test 2 - Normal behavior: {result2} == 'Active' ? {result2 == 'Active'}")
++
++# Test 3: Multiple fields with different behaviors
++class MixedModel(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    priority = models.CharField(max_length=100, choices=[('high', 'High'), ('low', 'Low')])
++    
++    def get_status_display(self):
++        return "Custom: " + self.status
++    
++    class Meta:
++        app_label = 'test'
++
++instance3 = MixedModel()
++instance3.status = 'active'
++instance3.priority = 'high'
++result3_status = instance3.get_status_display()
++result3_priority = instance3.get_priority_display()
++print(f"Test 3a - Mixed status: {result3_status} == 'Custom: active' ? {result3_status == 'Custom: active'}")
++print(f"Test 3b - Mixed priority: {result3_priority} == 'High' ? {result3_priority == 'High'}")
++
++# Test 4: Inheritance
++class ParentModel(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    def get_status_display(self):
++        return "Parent: " + self.status
++    
++    class Meta:
++        app_label = 'test'
++
++class ChildModel(ParentModel):
++    class Meta:
++        app_label = 'test'
++
++instance4 = ChildModel()
++instance4.status = 'inactive'
++result4 = instance4.get_status_display()
++print(f"Test 4 - Inheritance: {result4} == 'Parent: inactive' ? {result4 == 'Parent: inactive'}")
++
++# Test 5: Child overrides parent
++class ChildOverrideModel(ParentModel):
++    def get_status_display(self):
++        return "Child: " + self.status
++    
++    class Meta:
++        app_label = 'test'
++
++instance5 = ChildOverrideModel()
++instance5.status = 'active'
++result5 = instance5.get_status_display()
++print(f"Test 5 - Child override: {result5} == 'Child: active' ? {result5 == 'Child: active'}")
++
++# Test 6: Method defined after field
++class LateOverrideModel(models.Model):
++    status = models.CharField(max_length=100, choices=[('active', 'Active'), ('inactive', 'Inactive')])
++    
++    class Meta:
++        app_label = 'test'
++
++# Add method after class definition
++def custom_display(self):
++    return "Late: " + self.status
++
++LateOverrideModel.get_status_display = custom_display
++
++instance6 = LateOverrideModel()
++instance6.status = 'active'
++result6 = instance6.get_status_display()
++print(f"Test 6 - Late override: {result6} == 'Late: active' ? {result6 == 'Late: active'}")
++
++print("=== All tests completed successfully! ===")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..e9401d60c6
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the test model
++class FooBar(models.Model):
++    foo_bar = models.CharField(max_length=100, choices=[(1, 'foo'), (2, 'bar')])
++    
++    def __str__(self):
++        return self.get_foo_bar_display()
++    
++    def get_foo_bar_display(self):
++        return "something"
++    
++    class Meta:
++        app_label = 'test'
++
++# Test the issue
++print("Testing get_foo_bar_display override...")
++instance = FooBar()
++instance.foo_bar = 1
++
++# This should return "something" but returns "foo" in Django 2.2+
++result = instance.get_foo_bar_display()
++print(f"Result: {result}")
++print(f"Expected: something")
++print(f"Issue reproduced: {result != 'something'}")

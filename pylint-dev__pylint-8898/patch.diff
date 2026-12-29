@@ -1,0 +1,1017 @@
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 000000000..9a5780a56
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,76 @@
++"""Comprehensive test to verify the fix works correctly."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from pylint.config.argument import _regexp_csv_transfomer, _split_regex_csv
++
++# Test the helper function specifically
++print("Testing _split_regex_csv function:")
++print("=" * 50)
++
++test_cases = [
++    ("(foo{1,3})", ["(foo{1,3})"], "Single regex with comma in quantifier"),
++    ("foo.*,bar.*", ["foo.*", "bar.*"], "Multiple regexes separated by comma"),
++    ("foo{1,3},bar{2,4}", ["foo{1,3}", "bar{2,4}"], "Multiple regexes with quantifiers"),
++    ("foo{1,3},bar{2,4},baz.*", ["foo{1,3}", "bar{2,4}", "baz.*"], "Three patterns with quantifiers"),
++    ("", [], "Empty string"),
++    ("   ", [], "Whitespace only"),
++    ("foo{1,3}", ["foo{1,3}"], "Single regex with quantifier"),
++    ('"foo,bar"', ['"foo,bar"'], "Quoted regex with comma"),
++    ('foo{1,3},"bar,baz"', ["foo{1,3}", '"bar,baz"'], "Mixed: quantifier and quoted comma"),
++]
++
++all_passed = True
++
++for test_input, expected, description in test_cases:
++    print(f"\nTest: {description}")
++    print(f"Input: '{test_input}'")
++    print(f"Expected: {expected}")
++    try:
++        result = _split_regex_csv(test_input)
++        print(f"Got: {result}")
++        if result == expected:
++            print("✓ PASS")
++        else:
++            print("✗ FAIL")
++            all_passed = False
++    except Exception as e:
++        print(f"✗ ERROR: {e}")
++        all_passed = False
++
++print("\n" + "=" * 60)
++print("Testing _regexp_csv_transfomer function:")
++
++# Test the main function
++for test_input, expected_patterns, description in test_cases:
++    print(f"\nTest: {description}")
++    print(f"Input: '{test_input}'")
++    try:
++        result = _regexp_csv_transfomer(test_input)
++        print(f"Success! {len(result)} patterns compiled:")
++        for i, pattern in enumerate(result):
++            print(f"  {i+1}. '{pattern.pattern}'")
++        
++        # Verify the patterns are valid
++        if len(result) != len(expected_patterns):
++            print(f"✗ FAIL: Expected {len(expected_patterns)} patterns, got {len(result)}")
++            all_passed = False
++        else:
++            for i, (pattern, expected) in enumerate(zip(result, expected_patterns)):
++                if pattern.pattern != expected:
++                    print(f"✗ FAIL: Pattern {i+1} expected '{expected}', got '{pattern.pattern}'")
++                    all_passed = False
++                    break
++            else:
++                print("✓ PASS")
++    except Exception as e:
++        print(f"✗ ERROR: {e}")
++        all_passed = False
++
++print("\n" + "=" * 60)
++if all_passed:
++    print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++else:
++    print("❌ SOME TESTS FAILED! Please check the implementation.")
++
++print(f"\nOverall result: {'SUCCESS' if all_passed else 'FAILURE'}")
+diff --git a/fix_argument.py b/fix_argument.py
+new file mode 100644
+index 000000000..d465a67fb
+--- /dev/null
++++ b/fix_argument.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python3
++"""Script to fix the argument.py file."""
++
++import re
++
++# Read the original file
++with open('/testbed/pylint/config/argument.py', 'r') as f:
++    content = f.read()
++
++# Find the location to insert the helper function (before _regexp_csv_transfomer)
++pattern = r'(\s+def _regexp_csv_transfomer\(value: str\))'
++match = re.search(pattern, content)
++if not match:
++    print("Could not find _regexp_csv_transfomer function")
++    exit(1)
++
++# The helper function to add
++helper_function = '''
++def _split_regex_csv(value: str) -> list[str]:
++    """Split comma-separated regex patterns, handling commas within quantifiers.
++    
++    This function splits on commas but ignores commas that are inside curly braces
++    which are used for quantifiers in regular expressions (e.g., {1,3}).
++    """
++    if not value.strip():
++        return []
++    
++    patterns = []
++    current_pattern = ""
++    brace_depth = 0
++    in_quotes = False
++    quote_char = None
++    i = 0
++    
++    while i < len(value):
++        char = value[i]
++        
++        # Handle quotes
++        if char in ('"', "'") and (i == 0 or value[i-1] != "\\"):
++            if not in_quotes:
++                in_quotes = True
++                quote_char = char
++            elif char == quote_char:
++                in_quotes = False
++                quote_char = None
++        
++        # Handle braces (only when not inside quotes)
++        if not in_quotes:
++            if char == "{":
++                brace_depth += 1
++            elif char == "}":
++                brace_depth = max(0, brace_depth - 1)
++        
++        # Handle comma separation
++        if char == "," and brace_depth == 0 and not in_quotes:
++            pattern = current_pattern.strip()
++            if pattern:
++                patterns.append(pattern)
++            current_pattern = ""
++        else:
++            current_pattern += char
++        
++        i += 1
++    
++    # Add the last pattern
++    pattern = current_pattern.strip()
++    if pattern:
++        patterns.append(pattern)
++    
++    return patterns
++
++'''
++
++# Insert the helper function before the _regexp_csv_transfomer function
++insert_position = match.start()
++new_content = content[:insert_position] + helper_function + content[insert_position:]
++
++# Now update the _regexp_csv_transfomer function to use the helper
++old_function = '''def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
++    """Transforms a comma separated list of regular expressions."""
++    patterns: list[Pattern[str]] = []
++    for pattern in _csv_transformer(value):
++        patterns.append(_regex_transformer(pattern))
++    return patterns'''
++
++new_function = '''def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
++    """Transforms a comma separated list of regular expressions.
++    
++    This function handles commas within regular expressions by not splitting
++    on commas that are inside curly braces (quantifiers) or quoted strings.
++    """
++    patterns: list[Pattern[str]] = []
++    
++    for pattern in _split_regex_csv(value):
++        if pattern:  # Skip empty patterns
++            patterns.append(_regex_transformer(pattern))
++    
++    return patterns'''
++
++new_content = new_content.replace(old_function, new_function)
++
++# Write the modified content back
++with open('/testbed/pylint/config/argument.py', 'w') as f:
++    f.write(new_content)
++
++print("Successfully modified argument.py")
+diff --git a/fix_argument2.py b/fix_argument2.py
+new file mode 100644
+index 000000000..289664bc2
+--- /dev/null
++++ b/fix_argument2.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++"""Script to fix the argument.py file with proper escaping."""
++
++# Read the original file
++with open('/testbed/pylint/config/argument.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the location to insert the helper function (before _regexp_csv_transfomer)
++for i, line in enumerate(lines):
++    if 'def _regexp_csv_transfomer(value: str)' in line:
++        insert_position = i
++        break
++
++# The helper function to add (properly formatted)
++helper_function = [
++    '\n',
++    'def _split_regex_csv(value: str) -> list[str]:\n',
++    '    """Split comma-separated regex patterns, handling commas within quantifiers.\n',
++    '    \n',
++    '    This function splits on commas but ignores commas that are inside curly braces\n',
++    '    which are used for quantifiers in regular expressions (e.g., {1,3}).\n',
++    '    """\n',
++    '    if not value.strip():\n',
++    '        return []\n',
++    '    \n',
++    '    patterns = []\n',
++    '    current_pattern = ""\n',
++    '    brace_depth = 0\n',
++    '    in_quotes = False\n',
++    '    quote_char = None\n',
++    '    i = 0\n',
++    '    \n',
++    '    while i < len(value):\n',
++    '        char = value[i]\n',
++    '        \n',
++    '        # Handle quotes\n',
++    '        if char in (\'"\', "\'") and (i == 0 or value[i-1] != "\\\\"):\n',
++    '            if not in_quotes:\n',
++    '                in_quotes = True\n',
++    '                quote_char = char\n',
++    '            elif char == quote_char:\n',
++    '                in_quotes = False\n',
++    '                quote_char = None\n',
++    '        \n',
++    '        # Handle braces (only when not inside quotes)\n',
++    '        if not in_quotes:\n',
++    '            if char == "{":\n',
++    '                brace_depth += 1\n',
++    '            elif char == "}":\n',
++    '                brace_depth = max(0, brace_depth - 1)\n',
++    '        \n',
++    '        # Handle comma separation\n',
++    '        if char == "," and brace_depth == 0 and not in_quotes:\n',
++    '            pattern = current_pattern.strip()\n',
++    '            if pattern:\n',
++    '                patterns.append(pattern)\n',
++    '            current_pattern = ""\n',
++    '        else:\n',
++    '            current_pattern += char\n',
++    '        \n',
++    '        i += 1\n',
++    '    \n',
++    '    # Add the last pattern\n',
++    '    pattern = current_pattern.strip()\n',
++    '    if pattern:\n',
++    '        patterns.append(pattern)\n',
++    '    \n',
++    '    return patterns\n',
++    '\n'
++]
++
++# Insert the helper function before the _regexp_csv_transfomer function
++new_lines = lines[:insert_position] + helper_function + lines[insert_position:]
++
++# Now update the _regexp_csv_transfomer function to use the helper
++for i, line in enumerate(new_lines):
++    if 'def _regexp_csv_transfomer(value: str)' in line:
++        # Find the end of the current function
++        j = i + 1
++        while j < len(new_lines) and (new_lines[j].startswith('    ') or new_lines[j].strip() == ''):
++            j += 1
++        
++        # Replace the function
++        new_function = [
++            'def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:\n',
++            '    """Transforms a comma separated list of regular expressions.\n',
++            '    \n',
++            '    This function handles commas within regular expressions by not splitting\n',
++            '    on commas that are inside curly braces (quantifiers) or quoted strings.\n',
++            '    """\n',
++            '    patterns: list[Pattern[str]] = []\n',
++            '    \n',
++            '    for pattern in _split_regex_csv(value):\n',
++            '        if pattern:  # Skip empty patterns\n',
++            '            patterns.append(_regex_transformer(pattern))\n',
++            '    \n',
++            '    return patterns\n',
++            '\n'
++        ]
++        
++        new_lines = new_lines[:i] + new_function + new_lines[j:]
++        break
++
++# Write the modified content back
++with open('/testbed/pylint/config/argument.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Successfully modified argument.py")
+diff --git a/pylint/config/argument.py b/pylint/config/argument.py
+index 30a5fd175..3a1f61d30 100644
+--- a/pylint/config/argument.py
++++ b/pylint/config/argument.py
+@@ -109,13 +109,74 @@ def _regex_transformer(value: str) -> Pattern[str]:
+     except re.error as e:
+         msg = f"Error in provided regular expression: {value} beginning at index {e.pos}: {e.msg}"
+         raise argparse.ArgumentTypeError(msg) from e
++def _split_regex_csv(value: str) -> list[str]:
++    """Split comma-separated regex patterns, handling commas within quantifiers.
++    
++    This function splits on commas but ignores commas that are inside curly braces
++    which are used for quantifiers in regular expressions (e.g., {1,3}).
++    """
++    if not value.strip():
++        return []
++    
++    patterns = []
++    current_pattern = ""
++    brace_depth = 0
++    in_quotes = False
++    quote_char = None
++    i = 0
++    
++    while i < len(value):
++        char = value[i]
++        
++        # Handle quotes
++        if char in ('"', "'") and (i == 0 or value[i-1] != "\\"):
++            if not in_quotes:
++                in_quotes = True
++                quote_char = char
++            elif char == quote_char:
++                in_quotes = False
++                quote_char = None
++        
++        # Handle braces (only when not inside quotes)
++        if not in_quotes:
++            if char == "{":
++                brace_depth += 1
++            elif char == "}":
++                brace_depth = max(0, brace_depth - 1)
++        
++        # Handle comma separation
++        if char == "," and brace_depth == 0 and not in_quotes:
++            pattern = current_pattern.strip()
++            if pattern:
++                patterns.append(pattern)
++            current_pattern = ""
++        else:
++            current_pattern += char
++        
++        i += 1
++    
++    # Add the last pattern
++    pattern = current_pattern.strip()
++    if pattern:
++        patterns.append(pattern)
++    
++    return patterns
++
++
+ 
+ 
+ def _regexp_csv_transfomer(value: str) -> Sequence[Pattern[str]]:
+-    """Transforms a comma separated list of regular expressions."""
++    """Transforms a comma separated list of regular expressions.
++    
++    This function handles commas within regular expressions by not splitting
++    on commas that are inside curly braces (quantifiers) or quoted strings.
++    """
+     patterns: list[Pattern[str]] = []
+-    for pattern in _csv_transformer(value):
+-        patterns.append(_regex_transformer(pattern))
++    
++    for pattern in _split_regex_csv(value):
++        if pattern:  # Skip empty patterns
++            patterns.append(_regex_transformer(pattern))
++    
+     return patterns
+ 
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..3bd5763a4
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,38 @@
++"""Test the comprehensive fix for regex CSV issue."""
++import sys
++sys.path.insert(0, '/testbed')
++
++# Reload the module to get the updated function
++import importlib
++import pylint.config.argument
++importlib.reload(pylint.config.argument)
++
++from pylint.config.argument import _regexp_csv_transfomer, _split_regex_csv
++
++# Test cases
++test_cases = [
++    ("(foo{1,3})", "Single regex with comma in quantifier"),
++    ("foo.*,bar.*", "Multiple regexes separated by comma"),
++    ("test", "Single regex without comma"),
++    ("foo{1,3},bar{2,4}", "Multiple regexes with quantifiers"),
++    ("", "Empty string"),
++    ("   ", "Whitespace only"),
++    ("foo{1,3},bar{2,4},baz.*", "Three patterns with mixed quantifiers"),
++    ('"foo,bar"', "Quoted regex with comma"),
++    ('foo{1,3},"bar,baz"', "Mixed: quantifier and quoted comma"),
++]
++
++print("Testing the comprehensive fix:")
++print("=" * 60)
++
++for test_input, description in test_cases:
++    print(f"\nTest: {description}")
++    print(f"Input: '{test_input}'")
++    try:
++        result = _regexp_csv_transfomer(test_input)
++        print(f"Success! {len(result)} patterns compiled:")
++        for i, pattern in enumerate(result):
++            print(f"  {i+1}. '{pattern.pattern}'")
++    except Exception as e:
++        print(f"Error: {e}")
++    print("-" * 40)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..025775905
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,68 @@
++"""Test edge cases for the regex CSV fix."""
++import tempfile
++import os
++import sys
++
++# Create a temporary directory
++temp_dir = tempfile.mkdtemp()
++print(f"Created temp directory: {temp_dir}")
++
++# Test Python file
++test_content = '''
++def foo():
++    pass
++
++def bar():
++    pass
++
++def baz():
++    pass
++'''
++
++test_file = os.path.join(temp_dir, 'test.py')
++with open(test_file, 'w') as f:
++    f.write(test_content)
++
++# Test cases with different configurations
++test_configs = [
++    # Original issue
++    ('[BASIC]\nbad-names-rgxs = (foo{1,3})', "Original issue: single regex with quantifier"),
++    
++    # Multiple patterns with quantifiers
++    ('[BASIC]\nbad-names-rgxs = foo{1,3},bar{2,4}', "Multiple patterns with quantifiers"),
++    
++    # Mixed patterns
++    ('[BASIC]\nbad-names-rgxs = test.*,foo{1,3},bar', "Mixed: simple, quantifier, simple"),
++    
++    # Complex quantifiers
++    ('[BASIC]\nbad-names-rgxs = a{1,10},b{2,5},c{3,7}', "Multiple complex quantifiers"),
++    
++    # Empty config (should work)
++    ('[BASIC]\nbad-names-rgxs = ', "Empty regex list"),
++]
++
++os.chdir(temp_dir)
++sys.path.insert(0, '/testbed')
++
++for config_content, description in test_configs:
++    print(f"\n{'='*60}")
++    print(f"Test: {description}")
++    print(f"Config: {config_content}")
++    
++    config_file = os.path.join(temp_dir, 'pylintrc')
++    with open(config_file, 'w') as f:
++        f.write(config_content)
++    
++    try:
++        from pylint.lint import Run
++        Run([test_file], exit=False)
++        print("✓ SUCCESS: Configuration parsed without errors")
++    except Exception as e:
++        print(f"✗ ERROR: {e}")
++        import traceback
++        traceback.print_exc()
++
++# Clean up
++import shutil
++shutil.rmtree(temp_dir)
++print(f"\nCleaned up temp directory: {temp_dir}")
+diff --git a/test_final_fix.py b/test_final_fix.py
+new file mode 100644
+index 000000000..40006e2ea
+--- /dev/null
++++ b/test_final_fix.py
+@@ -0,0 +1,35 @@
++"""Test the final fix for regex CSV issue."""
++import sys
++sys.path.insert(0, '/testbed')
++
++# Reload the module to get the updated function
++import importlib
++import pylint.config.argument
++importlib.reload(pylint.config.argument)
++
++from pylint.config.argument import _regexp_csv_transfomer, _split_regex_csv
++
++# Test cases
++test_cases = [
++    ("(foo{1,3})", "Single regex with comma in quantifier"),
++    ("foo.*,bar.*", "Multiple regexes separated by comma"),
++    ("test", "Single regex without comma"),
++    ("foo{1,3},bar{2,4}", "Multiple regexes with quantifiers"),
++    ("", "Empty string"),
++    ("   ", "Whitespace only"),
++]
++
++print("Testing the final fix:")
++print("=" * 60)
++
++for test_input, description in test_cases:
++    print(f"\nTest: {description}")
++    print(f"Input: '{test_input}'")
++    try:
++        result = _regexp_csv_transfomer(test_input)
++        print(f"Success! {len(result)} patterns compiled:")
++        for i, pattern in enumerate(result):
++            print(f"  {i+1}. {pattern.pattern}")
++    except Exception as e:
++        print(f"Error: {e}")
++    print("-" * 40)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..5b451057c
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,36 @@
++"""Test script to verify the fix for regex CSV issue."""
++import sys
++sys.path.insert(0, '/testbed')
++
++# Reload the module to get the updated function
++import importlib
++import pylint.config.argument
++importlib.reload(pylint.config.argument)
++
++from pylint.config.argument import _regexp_csv_transfomer
++
++# Test cases
++test_cases = [
++    ("(foo{1,3})", "Single regex with comma in quantifier"),
++    ("foo.*,bar.*", "Multiple regexes separated by comma"),
++    ('"(foo{1,3})","bar.*"', "Quoted regexes with commas"),
++    ("test", "Single regex without comma"),
++    ('"foo,bar"', "Quoted regex with comma"),
++    ("", "Empty string"),
++    ("   ", "Whitespace only"),
++]
++
++print("Testing the fixed _regexp_csv_transfomer function:")
++print("=" * 60)
++
++for test_input, description in test_cases:
++    print(f"\nTest: {description}")
++    print(f"Input: '{test_input}'")
++    try:
++        result = _regexp_csv_transfomer(test_input)
++        print(f"Success! {len(result)} patterns compiled:")
++        for i, pattern in enumerate(result):
++            print(f"  {i+1}. {pattern.pattern}")
++    except Exception as e:
++        print(f"Error: {e}")
++    print("-" * 40)
+diff --git a/test_fix2.py b/test_fix2.py
+new file mode 100644
+index 000000000..02dd10086
+--- /dev/null
++++ b/test_fix2.py
+@@ -0,0 +1,50 @@
++"""Test script to verify the updated fix for regex CSV issue."""
++import sys
++sys.path.insert(0, '/testbed')
++
++# Reload the module to get the updated function
++import importlib
++import pylint.config.argument
++importlib.reload(pylint.config.argument)
++
++from pylint.config.argument import _regexp_csv_transfomer, _split_regex_csv
++
++# Test the helper function first
++print("Testing _split_regex_csv function:")
++print("=" * 50)
++
++test_cases = [
++    ("(foo{1,3})", "Single regex with comma in quantifier"),
++    ("foo.*,bar.*", "Multiple regexes separated by comma"),
++    ('"(foo{1,3})","bar.*"', "Quoted regexes with commas"),
++    ("test", "Single regex without comma"),
++    ('"foo,bar"', "Quoted regex with comma"),
++    ("", "Empty string"),
++    ("   ", "Whitespace only"),
++    ("foo{1,3},bar{2,4}", "Multiple regexes with quantifiers"),
++    ("foo{1,3}", "Single regex with quantifier"),
++]
++
++for test_input, description in test_cases:
++    print(f"\nTest: {description}")
++    print(f"Input: '{test_input}'")
++    try:
++        result = _split_regex_csv(test_input)
++        print(f"Split result: {result}")
++    except Exception as e:
++        print(f"Error: {e}")
++
++print("\n" + "=" * 60)
++print("Testing the fixed _regexp_csv_transfomer function:")
++
++for test_input, description in test_cases:
++    print(f"\nTest: {description}")
++    print(f"Input: '{test_input}'")
++    try:
++        result = _regexp_csv_transfomer(test_input)
++        print(f"Success! {len(result)} patterns compiled:")
++        for i, pattern in enumerate(result):
++            print(f"  {i+1}. {pattern.pattern}")
++    except Exception as e:
++        print(f"Error: {e}")
++    print("-" * 40)
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 000000000..9b62ec5e1
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,48 @@
++# Test script to reproduce the bad-names-rgxs issue
++import tempfile
++import os
++import sys
++
++# Create a temporary Python file to test
++test_content = '''
++def test_function():
++    pass
++'''
++
++# Create a temporary directory and files
++temp_dir = tempfile.mkdtemp()
++print(f"Created temp directory: {temp_dir}")
++
++# Write the test Python file
++test_file = os.path.join(temp_dir, 'test.py')
++with open(test_file, 'w') as f:
++    f.write(test_content)
++
++# Create a pylintrc file with the problematic regex
++config_content = '''[BASIC]
++bad-names-rgxs = (foo{1,3})
++'''
++
++config_file = os.path.join(temp_dir, 'pylintrc')
++with open(config_file, 'w') as f:
++    f.write(config_content)
++
++print(f"Test file: {test_file}")
++print(f"Config file: {config_file}")
++print(f"Config content: {config_content}")
++
++# Try to run pylint on the test file
++os.chdir(temp_dir)
++sys.path.insert(0, '/testbed')
++
++try:
++    from pylint.lint import Run
++    Run([test_file], exit=False)
++except Exception as e:
++    print(f"Error occurred: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Clean up
++import shutil
++shutil.rmtree(temp_dir)
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 000000000..f93174a08
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,50 @@
++"""Test the original issue scenario."""
++import tempfile
++import os
++import sys
++
++# Create a temporary Python file to test
++test_content = '''
++def test_function():
++    pass
++'''
++
++# Create a temporary directory and files
++temp_dir = tempfile.mkdtemp()
++print(f"Created temp directory: {temp_dir}")
++
++# Write the test Python file
++test_file = os.path.join(temp_dir, 'test.py')
++with open(test_file, 'w') as f:
++    f.write(test_content)
++
++# Create a pylintrc file with the problematic regex
++config_content = '''[BASIC]
++bad-names-rgxs = (foo{1,3})
++'''
++
++config_file = os.path.join(temp_dir, 'pylintrc')
++with open(config_file, 'w') as f:
++    f.write(config_content)
++
++print(f"Test file: {test_file}")
++print(f"Config file: {config_file}")
++print(f"Config content: {config_content}")
++
++# Try to run pylint on the test file
++os.chdir(temp_dir)
++sys.path.insert(0, '/testbed')
++
++try:
++    from pylint.lint import Run
++    print("Running pylint with the fixed configuration...")
++    Run([test_file], exit=False)
++    print("SUCCESS: Pylint ran without errors!")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Clean up
++import shutil
++shutil.rmtree(temp_dir)
+diff --git a/test_original_issue_fixed.py b/test_original_issue_fixed.py
+new file mode 100644
+index 000000000..483641f26
+--- /dev/null
++++ b/test_original_issue_fixed.py
+@@ -0,0 +1,50 @@
++"""Test the original issue scenario with the fix."""
++import tempfile
++import os
++import sys
++
++# Create a temporary Python file to test
++test_content = '''
++def test_function():
++    pass
++'''
++
++# Create a temporary directory and files
++temp_dir = tempfile.mkdtemp()
++print(f"Created temp directory: {temp_dir}")
++
++# Write the test Python file
++test_file = os.path.join(temp_dir, 'test.py')
++with open(test_file, 'w') as f:
++    f.write(test_content)
++
++# Create a pylintrc file with the problematic regex
++config_content = '''[BASIC]
++bad-names-rgxs = (foo{1,3})
++'''
++
++config_file = os.path.join(temp_dir, 'pylintrc')
++with open(config_file, 'w') as f:
++    f.write(config_content)
++
++print(f"Test file: {test_file}")
++print(f"Config file: {config_file}")
++print(f"Config content: {config_content}")
++
++# Try to run pylint on the test file
++os.chdir(temp_dir)
++sys.path.insert(0, '/testbed')
++
++try:
++    from pylint.lint import Run
++    print("Running pylint with the fixed configuration...")
++    Run([test_file], exit=False)
++    print("SUCCESS: Pylint ran without errors!")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Clean up
++import shutil
++shutil.rmtree(temp_dir)
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 000000000..3048c6da0
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,58 @@
++"""Test the exact scenario from the PR description."""
++import tempfile
++import os
++import sys
++
++# Create a temporary directory
++temp_dir = tempfile.mkdtemp()
++print(f"Testing PR scenario in: {temp_dir}")
++
++# Create the exact test file from PR description
++test_content = '''def test_function():
++    pass
++'''
++
++test_file = os.path.join(temp_dir, 'foo.py')  # Using foo.py as in PR
++with open(test_file, 'w') as f:
++    f.write(test_content)
++
++# Create the exact configuration from PR description
++config_content = '''[tool.pylint.basic]
++# capture group ensures that the part after the comma is an invalid regular
++# expression, causing pylint to crash
++bad-names-rgxs = "(foo{1,3})"
++'''
++
++config_file = os.path.join(temp_dir, 'pylintrc')
++with open(config_file, 'w') as f:
++    f.write(config_content)
++
++print(f"Test file: {test_file}")
++print(f"Config file: {config_file}")
++print(f"Configuration:\n{config_content}")
++
++# Test the scenario
++os.chdir(temp_dir)
++sys.path.insert(0, '/testbed')
++
++print("\n" + "="*60)
++print("TESTING THE EXACT PR SCENARIO")
++print("="*60)
++
++try:
++    from pylint.lint import Run
++    print("Running: pylint foo.py")
++    Run([test_file], exit=False)
++    print("\n✅ SUCCESS: Pylint ran without crashing!")
++    print("The original issue has been FIXED!")
++    
++except Exception as e:
++    print(f"\n❌ FAILURE: {e}")
++    print("The issue is NOT fixed.")
++    import traceback
++    traceback.print_exc()
++
++# Clean up
++import shutil
++shutil.rmtree(temp_dir)
++print(f"\nCleaned up: {temp_dir}")
+diff --git a/test_regex_csv_issue.py b/test_regex_csv_issue.py
+new file mode 100644
+index 000000000..37f62e1ae
+--- /dev/null
++++ b/test_regex_csv_issue.py
+@@ -0,0 +1,46 @@
++"""Test script to verify the regex CSV issue and fix."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from pylint.config.argument import _regexp_csv_transfomer, _csv_transformer
++import re
++
++# Test the current behavior
++test_input = "(foo{1,3})"
++print(f"Testing input: {test_input}")
++
++print("\nCurrent _csv_transformer behavior:")
++try:
++    result = _csv_transformer(test_input)
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nCurrent _regexp_csv_transfomer behavior:")
++try:
++    result = _regexp_csv_transfomer(test_input)
++    print(f"Result: {result}")
++    for pattern in result:
++        print(f"Compiled pattern: {pattern.pattern}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with multiple patterns
++test_input2 = "foo.*,bar.*"
++print(f"\n\nTesting input with multiple patterns: {test_input2}")
++
++print("\nCurrent _csv_transformer behavior:")
++try:
++    result = _csv_transformer(test_input2)
++    print(f"Result: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nCurrent _regexp_csv_transfomer behavior:")
++try:
++    result = _regexp_csv_transfomer(test_input2)
++    print(f"Result: {result}")
++    for pattern in result:
++        print(f"Compiled pattern: {pattern.pattern}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/tests/config/test_config.py b/tests/config/test_config.py
+index 83c8b072e..f067e8998 100644
+--- a/tests/config/test_config.py
++++ b/tests/config/test_config.py
+@@ -134,10 +134,20 @@ def test_regex_error(capsys: CaptureFixture) -> None:
+ def test_csv_regex_error(capsys: CaptureFixture) -> None:
+     """Check that we correctly error when an option is passed and one
+     of its comma-separated regular expressions values is an invalid regular expression.
++    
++    This test now verifies that valid regexes with commas (like quantifiers) work correctly,
++    while truly invalid regexes still produce errors.
+     """
++    # Test that the previously problematic regex now works (no SystemExit expected)
++    Run(
++        [str(EMPTY_MODULE), r"--bad-names-rgx=(foo{1,3})"],
++        exit=False,
++    )
++    
++    # Test that truly invalid regexes still produce errors
+     with pytest.raises(SystemExit):
+         Run(
+-            [str(EMPTY_MODULE), r"--bad-names-rgx=(foo{1,3})"],
++            [str(EMPTY_MODULE), r"--bad-names-rgx=(foo{1"],
+             exit=False,
+         )
+     output = capsys.readouterr()
+diff --git a/update_test.py b/update_test.py
+new file mode 100644
+index 000000000..9200d25c8
+--- /dev/null
++++ b/update_test.py
+@@ -0,0 +1,56 @@
++"""Update the test_csv_regex_error test to reflect the fix."""
++import re
++
++# Read the test file
++with open('/testbed/tests/config/test_config.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the test_csv_regex_error function
++old_test = '''def test_csv_regex_error(capsys: CaptureFixture) -> None:
++    """Check that we correctly error when an option is passed and one
++    of its comma-separated regular expressions values is an invalid regular expression.
++    """
++    with pytest.raises(SystemExit):
++        Run(
++            [str(EMPTY_MODULE), r"--bad-names-rgx=(foo{1,3})"],
++            exit=False,
++        )
++    output = capsys.readouterr()
++    assert (
++        r"Error in provided regular expression: (foo{1 beginning at index 0: missing ), unterminated subpattern"
++        in output.err
++    )'''
++
++new_test = '''def test_csv_regex_error(capsys: CaptureFixture) -> None:
++    """Check that we correctly error when an option is passed and one
++    of its comma-separated regular expressions values is an invalid regular expression.
++    
++    This test now verifies that valid regexes with commas (like quantifiers) work correctly,
++    while truly invalid regexes still produce errors.
++    """
++    # Test that the previously problematic regex now works (no SystemExit expected)
++    Run(
++        [str(EMPTY_MODULE), r"--bad-names-rgx=(foo{1,3})"],
++        exit=False,
++    )
++    
++    # Test that truly invalid regexes still produce errors
++    with pytest.raises(SystemExit):
++        Run(
++            [str(EMPTY_MODULE), r"--bad-names-rgx=(foo{1"],
++            exit=False,
++        )
++    output = capsys.readouterr()
++    assert (
++        r"Error in provided regular expression: (foo{1 beginning at index 0: missing ), unterminated subpattern"
++        in output.err
++    )'''
++
++# Replace the test
++new_content = content.replace(old_test, new_test)
++
++# Write back to file
++with open('/testbed/tests/config/test_config.py', 'w') as f:
++    f.write(new_content)
++
++print("Successfully updated test_csv_regex_error")

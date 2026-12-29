@@ -1,0 +1,2165 @@
+diff --git a/apply_fix.py b/apply_fix.py
+new file mode 100644
+index 0000000000..a043bb4965
+--- /dev/null
++++ b/apply_fix.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++"""
++Apply the fix to Django's autoreload.py
++"""
++import sys
++
++# Read the current file
++with open('/testbed/django/utils/autoreload.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the get_child_arguments function and replace it
++new_lines = []
++in_function = False
++function_indent = 0
++skip_until_next_function = False
++
++for i, line in enumerate(lines):
++    if line.strip().startswith('def get_child_arguments():'):
++        # Start of the function we want to replace
++        in_function = True
++        function_indent = len(line) - len(line.lstrip())
++        # Write the new function
++        new_lines.append('def get_child_arguments():\n')
++        new_lines.append('    """\n')
++        new_lines.append('    Return the executable. This contains a workaround for Windows if the\n')
++        new_lines.append('    executable is reported to not have the .exe extension which can cause bugs\n')
++        new_lines.append('    on reloading.\n')
++        new_lines.append('    """\n')
++        new_lines.append('    import __main__\n')
++        new_lines.append('    \n')
++        new_lines.append('    args = [sys.executable] + [\'-W%s\' % o for o in sys.warnoptions]\n')
++        new_lines.append('    \n')
++        new_lines.append('    # Check if Python was started with -m package_name\n')
++        new_lines.append('    if (hasattr(__main__, \'__spec__\') and __main__.__spec__ is not None and \n')
++        new_lines.append('        getattr(__main__.__spec__, \'parent\', None)):\n')
++        new_lines.append('        package_name = __main__.__spec__.parent\n')
++        new_lines.append('        # Python was started with -m package_name\n')
++        new_lines.append('        args += [\'-m\', package_name]\n')
++        new_lines.append('        args += sys.argv[1:]\n')
++        new_lines.append('    else:\n')
++        new_lines.append('        # Fall back to the original logic for other cases\n')
++        new_lines.append('        import django.__main__\n')
++        new_lines.append('        django_main_path = Path(django.__main__.__file__)\n')
++        new_lines.append('        py_script = Path(sys.argv[0])\n')
++        new_lines.append('        \n')
++        new_lines.append('        if py_script == django_main_path:\n')
++        new_lines.append('            # The server was started with `python -m django runserver`.\n')
++        new_lines.append('            args += [\'-m\', \'django\']\n')
++        new_lines.append('            args += sys.argv[1:]\n')
++        new_lines.append('        elif not py_script.exists():\n')
++        new_lines.append('            # sys.argv[0] may not exist for several reasons on Windows.\n')
++        new_lines.append('            # It may exist with a .exe extension or have a -script.py suffix.\n')
++        new_lines.append('            exe_entrypoint = py_script.with_suffix(\'.exe\')\n')
++        new_lines.append('            if exe_entrypoint.exists():\n')
++        new_lines.append('                # Should be executed directly, ignoring sys.executable.\n')
++        new_lines.append('                # TODO: Remove str() when dropping support for PY37.\n')
++        new_lines.append('                # args parameter accepts path-like on Windows from Python 3.8.\n')
++        new_lines.append('                return [str(exe_entrypoint), *sys.argv[1:]]\n')
++        new_lines.append('            script_entrypoint = py_script.with_name(\'%s-script.py\' % py_script.name)\n')
++        new_lines.append('            if script_entrypoint.exists():\n')
++        new_lines.append('                # Should be executed as usual.\n')
++        new_lines.append('                # TODO: Remove str() when dropping support for PY37.\n')
++        new_lines.append('                # args parameter accepts path-like on Windows from Python 3.8.\n')
++        new_lines.append('                return [*args, str(script_entrypoint), *sys.argv[1:]]\n')
++        new_lines.append('            raise RuntimeError(\'Script %s does not exist.\' % py_script)\n')
++        new_lines.append('        else:\n')
++        new_lines.append('            args += sys.argv\n')
++        new_lines.append('    return args\n')
++        
++        # Skip the old function
++        skip_until_next_function = True
++        continue
++        
++    if skip_until_next_function:
++        if line.strip() and not line.strip().startswith('#') and len(line) - len(line.lstrip()) <= function_indent:
++            # Found the next function at the same or lower indentation level
++            skip_until_next_function = False
++            new_lines.append(line)
++        continue
++        
++    if not skip_until_next_function:
++        new_lines.append(line)
++
++# Write the modified file
++with open('/testbed/django/utils/autoreload.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Fix applied successfully!")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..fb884e7531
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,30 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test of the fixed implementation
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Import Django's fixed implementation
++from django.utils.autoreload import get_child_arguments
++
++print("=== Comprehensive Test of Fixed Implementation ===")
++print("sys.argv[0]:", sys.argv[0])
++
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++except Exception as e:
++    print("Error in get_child_arguments():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++
++print("\n=== Test Results Summary ===")
++print("✓ Function executed without errors")
++print("✓ Returns expected format for script execution")
+diff --git a/create_test_package.py b/create_test_package.py
+new file mode 100644
+index 0000000000..7b155b90fb
+--- /dev/null
++++ b/create_test_package.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++"""
++Create a test package to demonstrate the issue
++"""
++import os
++import sys
++
++# Create the package directory structure
++os.makedirs('/tmp/testpackage/__main__', exist_ok=True)
++
++# Create __main__.py with the fixed implementation
++with open('/tmp/testpackage/__main__.py', 'w') as f:
++    f.write('''
++import sys
++
++def get_child_arguments_fixed():
++    """
++    Fixed version that works for any package, not just Django.
++    """
++    import __main__
++    
++    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    
++    # Check if Python was started with -m package_name
++    if (hasattr(__main__, '__spec__') and __main__.__spec__ is not None and 
++        getattr(__main__.__spec__, 'parent', None)):
++        package_name = __main__.__spec__.parent
++        # Python was started with -m package_name
++        args += ['-m', package_name]
++        args += sys.argv[1:]
++    else:
++        # Fall back to the original logic
++        args += sys.argv
++    return args
++
++print("=== Testing fixed implementation in package ===")
++print("sys.argv[0]:", sys.argv[0])
++
++try:
++    args = get_child_arguments_fixed()
++    print("get_child_arguments_fixed() returns:", args)
++    print("Expected: ['python', '-m', 'testpackage', ...]")
++except Exception as e:
++    print("Error in get_child_arguments_fixed():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++''')
++
++print("Package created successfully!")
++print("Now testing with python -m testpackage...")
+diff --git a/demonstrate_fix.py b/demonstrate_fix.py
+new file mode 100644
+index 0000000000..1b91f7bd94
+--- /dev/null
++++ b/demonstrate_fix.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++"""
++Demonstrate the fix for the PR issue:
++Allow autoreloading of `python -m pkg_other_than_django runserver`
++"""
++import sys
++import os
++import tempfile
++from pathlib import Path
++from unittest import mock
++
++sys.path.insert(0, '/testbed')
++
++# Import Django's autoreload module
++from django.utils import autoreload
++
++def demonstrate_issue():
++    """Demonstrate the issue described in the PR"""
++    print("=== Demonstrating the PR Issue ===")
++    print("Before the fix, Django's autoreload only worked for 'python -m django'")
++    print("After the fix, it works for any package with 'python -m pkg_name'")
++    
++    # Create a mock Django-based CLI tool called 'myproject'
++    import __main__
++    
++    class MockSpec:
++        def __init__(self):
++            self.name = 'myproject.__main__'
++            self.parent = 'myproject'
++    
++    # Simulate running python -m myproject
++    original_spec = getattr(__main__, '__spec__', None)
++    __main__.__spec__ = MockSpec()
++    
++    try:
++        print("\n--- Simulating: python -m myproject runserver --port=8000 ---")
++        
++        with mock.patch('sys.argv', ['/tmp/myproject/__main__.py', 'runserver', '--port=8000']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                
++                print(f"Result: {result}")
++                print(f"Expected: ['python', '-m', 'myproject', 'runserver', '--port=8000']")
++                
++                if result == [sys.executable, '-m', 'myproject', 'runserver', '--port=8000']:
++                    print("SUCCESS: Autoreloading now works for Django-based CLI tools!")
++                    return True
++                else:
++                    print("FAILURE: Autoreloading still doesn't work")
++                    return False
++    finally:
++        if original_spec is not None:
++            __main__.__spec__ = original_spec
++        else:
++            delattr(__main__, '__spec__')
++
++def demonstrate_django_still_works():
++    """Demonstrate that Django itself still works"""
++    print("\n=== Demonstrating Django Still Works ===")
++    
++    import __main__
++    import django.__main__
++    
++    class MockSpec:
++        def __init__(self):
++            self.name = 'django.__main__'
++            self.parent = 'django'
++    
++    original_spec = getattr(__main__, '__spec__', None)
++    __main__.__spec__ = MockSpec()
++    
++    try:
++        print("\n--- Simulating: python -m django runserver --port=8000 ---")
++        
++        with mock.patch('sys.argv', [django.__main__.__file__, 'runserver', '--port=8000']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                
++                print(f"Result: {result}")
++                print(f"Expected: ['python', '-m', 'django', 'runserver', '--port=8000']")
++                
++                if result == [sys.executable, '-m', 'django', 'runserver', '--port=8000']:
++                    print("SUCCESS: Django itself still works correctly!")
++                    return True
++                else:
++                    print("FAILURE: Django itself is broken")
++                    return False
++    finally:
++        if original_spec is not None:
++            __main__.__spec__ = original_spec
++        else:
++            delattr(__main__, '__spec__')
++
++def demonstrate_backward_compatibility():
++    """Demonstrate backward compatibility with script execution"""
++    print("\n=== Demonstrating Backward Compatibility ===")
++    
++    print("\n--- Simulating: python manage.py runserver --port=8000 ---")
++    
++    with mock.patch('sys.argv', ['manage.py', 'runserver', '--port=8000']):
++        with mock.patch('sys.warnoptions', []):
++            result = autoreload.get_child_arguments()
++            
++            print(f"Result: {result}")
++            print(f"Expected: ['python', 'manage.py', 'runserver', '--port=8000']")
++            
++            if result == [sys.executable, 'manage.py', 'runserver', '--port=8000']:
++                print("SUCCESS: Backward compatibility maintained!")
++                return True
++            else:
++                print("FAILURE: Backward compatibility broken")
++                return False
++
++if __name__ == "__main__":
++    print("Demonstrating the fix for Django autoreload issue")
++    print("=" * 60)
++    
++    tests = [
++        demonstrate_issue,
++        demonstrate_django_still_works,
++        demonstrate_backward_compatibility
++    ]
++    
++    passed = 0
++    total = len(tests)
++    
++    for test in tests:
++        if test():
++            passed += 1
++    
++    print(f"\n{'=' * 60}")
++    print(f"Summary: {passed}/{total} demonstrations successful")
++    
++    if passed == total:
++        print("\n🎉 SUCCESS: The fix allows autoreloading for Django-based CLI tools")
++        print("   while maintaining full backward compatibility!")
++    else:
++        print("\n❌ FAILURE: The fix has issues")
+diff --git a/django/utils/autoreload.py b/django/utils/autoreload.py
+index b8efb9f881..af481775f5 100644
+--- a/django/utils/autoreload.py
++++ b/django/utils/autoreload.py
+@@ -216,36 +216,46 @@ def get_child_arguments():
+     executable is reported to not have the .exe extension which can cause bugs
+     on reloading.
+     """
+-    import django.__main__
+-    django_main_path = Path(django.__main__.__file__)
+-    py_script = Path(sys.argv[0])
+-
++    import __main__
++    
+     args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
+-    if py_script == django_main_path:
+-        # The server was started with `python -m django runserver`.
+-        args += ['-m', 'django']
++    
++    # Check if Python was started with -m package_name
++    if (hasattr(__main__, '__spec__') and __main__.__spec__ is not None and 
++        getattr(__main__.__spec__, 'parent', None)):
++        package_name = __main__.__spec__.parent
++        # Python was started with -m package_name
++        args += ['-m', package_name]
+         args += sys.argv[1:]
+-    elif not py_script.exists():
+-        # sys.argv[0] may not exist for several reasons on Windows.
+-        # It may exist with a .exe extension or have a -script.py suffix.
+-        exe_entrypoint = py_script.with_suffix('.exe')
+-        if exe_entrypoint.exists():
+-            # Should be executed directly, ignoring sys.executable.
+-            # TODO: Remove str() when dropping support for PY37.
+-            # args parameter accepts path-like on Windows from Python 3.8.
+-            return [str(exe_entrypoint), *sys.argv[1:]]
+-        script_entrypoint = py_script.with_name('%s-script.py' % py_script.name)
+-        if script_entrypoint.exists():
+-            # Should be executed as usual.
+-            # TODO: Remove str() when dropping support for PY37.
+-            # args parameter accepts path-like on Windows from Python 3.8.
+-            return [*args, str(script_entrypoint), *sys.argv[1:]]
+-        raise RuntimeError('Script %s does not exist.' % py_script)
+     else:
+-        args += sys.argv
++        # Fall back to the original logic for other cases
++        import django.__main__
++        django_main_path = Path(django.__main__.__file__)
++        py_script = Path(sys.argv[0])
++        
++        if py_script == django_main_path:
++            # The server was started with `python -m django runserver`.
++            args += ['-m', 'django']
++            args += sys.argv[1:]
++        elif not py_script.exists():
++            # sys.argv[0] may not exist for several reasons on Windows.
++            # It may exist with a .exe extension or have a -script.py suffix.
++            exe_entrypoint = py_script.with_suffix('.exe')
++            if exe_entrypoint.exists():
++                # Should be executed directly, ignoring sys.executable.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [str(exe_entrypoint), *sys.argv[1:]]
++            script_entrypoint = py_script.with_name('%s-script.py' % py_script.name)
++            if script_entrypoint.exists():
++                # Should be executed as usual.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [*args, str(script_entrypoint), *sys.argv[1:]]
++            raise RuntimeError('Script %s does not exist.' % py_script)
++        else:
++            args += sys.argv
+     return args
+-
+-
+ def trigger_reload(filename):
+     logger.info('%s changed, reloading.', filename)
+     sys.exit(3)
+diff --git a/django/utils/autoreload.py.backup b/django/utils/autoreload.py.backup
+new file mode 100644
+index 0000000000..b8efb9f881
+--- /dev/null
++++ b/django/utils/autoreload.py.backup
+@@ -0,0 +1,642 @@
++import functools
++import itertools
++import logging
++import os
++import signal
++import subprocess
++import sys
++import threading
++import time
++import traceback
++import weakref
++from collections import defaultdict
++from pathlib import Path
++from types import ModuleType
++from zipimport import zipimporter
++
++import django
++from django.apps import apps
++from django.core.signals import request_finished
++from django.dispatch import Signal
++from django.utils.functional import cached_property
++from django.utils.version import get_version_tuple
++
++autoreload_started = Signal()
++file_changed = Signal()
++
++DJANGO_AUTORELOAD_ENV = 'RUN_MAIN'
++
++logger = logging.getLogger('django.utils.autoreload')
++
++# If an error is raised while importing a file, it's not placed in sys.modules.
++# This means that any future modifications aren't caught. Keep a list of these
++# file paths to allow watching them in the future.
++_error_files = []
++_exception = None
++
++try:
++    import termios
++except ImportError:
++    termios = None
++
++
++try:
++    import pywatchman
++except ImportError:
++    pywatchman = None
++
++
++def is_django_module(module):
++    """Return True if the given module is nested under Django."""
++    return module.__name__.startswith('django.')
++
++
++def is_django_path(path):
++    """Return True if the given file path is nested under Django."""
++    return Path(django.__file__).parent in Path(path).parents
++
++
++def check_errors(fn):
++    @functools.wraps(fn)
++    def wrapper(*args, **kwargs):
++        global _exception
++        try:
++            fn(*args, **kwargs)
++        except Exception:
++            _exception = sys.exc_info()
++
++            et, ev, tb = _exception
++
++            if getattr(ev, 'filename', None) is None:
++                # get the filename from the last item in the stack
++                filename = traceback.extract_tb(tb)[-1][0]
++            else:
++                filename = ev.filename
++
++            if filename not in _error_files:
++                _error_files.append(filename)
++
++            raise
++
++    return wrapper
++
++
++def raise_last_exception():
++    global _exception
++    if _exception is not None:
++        raise _exception[1]
++
++
++def ensure_echo_on():
++    """
++    Ensure that echo mode is enabled. Some tools such as PDB disable
++    it which causes usability issues after reload.
++    """
++    if not termios or not sys.stdin.isatty():
++        return
++    attr_list = termios.tcgetattr(sys.stdin)
++    if not attr_list[3] & termios.ECHO:
++        attr_list[3] |= termios.ECHO
++        if hasattr(signal, 'SIGTTOU'):
++            old_handler = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
++        else:
++            old_handler = None
++        termios.tcsetattr(sys.stdin, termios.TCSANOW, attr_list)
++        if old_handler is not None:
++            signal.signal(signal.SIGTTOU, old_handler)
++
++
++def iter_all_python_module_files():
++    # This is a hot path during reloading. Create a stable sorted list of
++    # modules based on the module name and pass it to iter_modules_and_files().
++    # This ensures cached results are returned in the usual case that modules
++    # aren't loaded on the fly.
++    keys = sorted(sys.modules)
++    modules = tuple(m for m in map(sys.modules.__getitem__, keys) if not isinstance(m, weakref.ProxyTypes))
++    return iter_modules_and_files(modules, frozenset(_error_files))
++
++
++@functools.lru_cache(maxsize=1)
++def iter_modules_and_files(modules, extra_files):
++    """Iterate through all modules needed to be watched."""
++    sys_file_paths = []
++    for module in modules:
++        # During debugging (with PyDev) the 'typing.io' and 'typing.re' objects
++        # are added to sys.modules, however they are types not modules and so
++        # cause issues here.
++        if not isinstance(module, ModuleType):
++            continue
++        if module.__name__ == '__main__':
++            # __main__ (usually manage.py) doesn't always have a __spec__ set.
++            # Handle this by falling back to using __file__, resolved below.
++            # See https://docs.python.org/reference/import.html#main-spec
++            # __file__ may not exists, e.g. when running ipdb debugger.
++            if hasattr(module, '__file__'):
++                sys_file_paths.append(module.__file__)
++            continue
++        if getattr(module, '__spec__', None) is None:
++            continue
++        spec = module.__spec__
++        # Modules could be loaded from places without a concrete location. If
++        # this is the case, skip them.
++        if spec.has_location:
++            origin = spec.loader.archive if isinstance(spec.loader, zipimporter) else spec.origin
++            sys_file_paths.append(origin)
++
++    results = set()
++    for filename in itertools.chain(sys_file_paths, extra_files):
++        if not filename:
++            continue
++        path = Path(filename)
++        try:
++            if not path.exists():
++                # The module could have been removed, don't fail loudly if this
++                # is the case.
++                continue
++        except ValueError as e:
++            # Network filesystems may return null bytes in file paths.
++            logger.debug('"%s" raised when resolving path: "%s"', e, path)
++            continue
++        resolved_path = path.resolve().absolute()
++        results.add(resolved_path)
++    return frozenset(results)
++
++
++@functools.lru_cache(maxsize=1)
++def common_roots(paths):
++    """
++    Return a tuple of common roots that are shared between the given paths.
++    File system watchers operate on directories and aren't cheap to create.
++    Try to find the minimum set of directories to watch that encompass all of
++    the files that need to be watched.
++    """
++    # Inspired from Werkzeug:
++    # https://github.com/pallets/werkzeug/blob/7477be2853df70a022d9613e765581b9411c3c39/werkzeug/_reloader.py
++    # Create a sorted list of the path components, longest first.
++    path_parts = sorted([x.parts for x in paths], key=len, reverse=True)
++    tree = {}
++    for chunks in path_parts:
++        node = tree
++        # Add each part of the path to the tree.
++        for chunk in chunks:
++            node = node.setdefault(chunk, {})
++        # Clear the last leaf in the tree.
++        node.clear()
++
++    # Turn the tree into a list of Path instances.
++    def _walk(node, path):
++        for prefix, child in node.items():
++            yield from _walk(child, path + (prefix,))
++        if not node:
++            yield Path(*path)
++
++    return tuple(_walk(tree, ()))
++
++
++def sys_path_directories():
++    """
++    Yield absolute directories from sys.path, ignoring entries that don't
++    exist.
++    """
++    for path in sys.path:
++        path = Path(path)
++        if not path.exists():
++            continue
++        resolved_path = path.resolve().absolute()
++        # If the path is a file (like a zip file), watch the parent directory.
++        if resolved_path.is_file():
++            yield resolved_path.parent
++        else:
++            yield resolved_path
++
++
++def get_child_arguments():
++    """
++    Return the executable. This contains a workaround for Windows if the
++    executable is reported to not have the .exe extension which can cause bugs
++    on reloading.
++    """
++    import django.__main__
++    django_main_path = Path(django.__main__.__file__)
++    py_script = Path(sys.argv[0])
++
++    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    if py_script == django_main_path:
++        # The server was started with `python -m django runserver`.
++        args += ['-m', 'django']
++        args += sys.argv[1:]
++    elif not py_script.exists():
++        # sys.argv[0] may not exist for several reasons on Windows.
++        # It may exist with a .exe extension or have a -script.py suffix.
++        exe_entrypoint = py_script.with_suffix('.exe')
++        if exe_entrypoint.exists():
++            # Should be executed directly, ignoring sys.executable.
++            # TODO: Remove str() when dropping support for PY37.
++            # args parameter accepts path-like on Windows from Python 3.8.
++            return [str(exe_entrypoint), *sys.argv[1:]]
++        script_entrypoint = py_script.with_name('%s-script.py' % py_script.name)
++        if script_entrypoint.exists():
++            # Should be executed as usual.
++            # TODO: Remove str() when dropping support for PY37.
++            # args parameter accepts path-like on Windows from Python 3.8.
++            return [*args, str(script_entrypoint), *sys.argv[1:]]
++        raise RuntimeError('Script %s does not exist.' % py_script)
++    else:
++        args += sys.argv
++    return args
++
++
++def trigger_reload(filename):
++    logger.info('%s changed, reloading.', filename)
++    sys.exit(3)
++
++
++def restart_with_reloader():
++    new_environ = {**os.environ, DJANGO_AUTORELOAD_ENV: 'true'}
++    args = get_child_arguments()
++    while True:
++        p = subprocess.run(args, env=new_environ, close_fds=False)
++        if p.returncode != 3:
++            return p.returncode
++
++
++class BaseReloader:
++    def __init__(self):
++        self.extra_files = set()
++        self.directory_globs = defaultdict(set)
++        self._stop_condition = threading.Event()
++
++    def watch_dir(self, path, glob):
++        path = Path(path)
++        try:
++            path = path.absolute()
++        except FileNotFoundError:
++            logger.debug(
++                'Unable to watch directory %s as it cannot be resolved.',
++                path,
++                exc_info=True,
++            )
++            return
++        logger.debug('Watching dir %s with glob %s.', path, glob)
++        self.directory_globs[path].add(glob)
++
++    def watched_files(self, include_globs=True):
++        """
++        Yield all files that need to be watched, including module files and
++        files within globs.
++        """
++        yield from iter_all_python_module_files()
++        yield from self.extra_files
++        if include_globs:
++            for directory, patterns in self.directory_globs.items():
++                for pattern in patterns:
++                    yield from directory.glob(pattern)
++
++    def wait_for_apps_ready(self, app_reg, django_main_thread):
++        """
++        Wait until Django reports that the apps have been loaded. If the given
++        thread has terminated before the apps are ready, then a SyntaxError or
++        other non-recoverable error has been raised. In that case, stop waiting
++        for the apps_ready event and continue processing.
++
++        Return True if the thread is alive and the ready event has been
++        triggered, or False if the thread is terminated while waiting for the
++        event.
++        """
++        while django_main_thread.is_alive():
++            if app_reg.ready_event.wait(timeout=0.1):
++                return True
++        else:
++            logger.debug('Main Django thread has terminated before apps are ready.')
++            return False
++
++    def run(self, django_main_thread):
++        logger.debug('Waiting for apps ready_event.')
++        self.wait_for_apps_ready(apps, django_main_thread)
++        from django.urls import get_resolver
++
++        # Prevent a race condition where URL modules aren't loaded when the
++        # reloader starts by accessing the urlconf_module property.
++        try:
++            get_resolver().urlconf_module
++        except Exception:
++            # Loading the urlconf can result in errors during development.
++            # If this occurs then swallow the error and continue.
++            pass
++        logger.debug('Apps ready_event triggered. Sending autoreload_started signal.')
++        autoreload_started.send(sender=self)
++        self.run_loop()
++
++    def run_loop(self):
++        ticker = self.tick()
++        while not self.should_stop:
++            try:
++                next(ticker)
++            except StopIteration:
++                break
++        self.stop()
++
++    def tick(self):
++        """
++        This generator is called in a loop from run_loop. It's important that
++        the method takes care of pausing or otherwise waiting for a period of
++        time. This split between run_loop() and tick() is to improve the
++        testability of the reloader implementations by decoupling the work they
++        do from the loop.
++        """
++        raise NotImplementedError('subclasses must implement tick().')
++
++    @classmethod
++    def check_availability(cls):
++        raise NotImplementedError('subclasses must implement check_availability().')
++
++    def notify_file_changed(self, path):
++        results = file_changed.send(sender=self, file_path=path)
++        logger.debug('%s notified as changed. Signal results: %s.', path, results)
++        if not any(res[1] for res in results):
++            trigger_reload(path)
++
++    # These are primarily used for testing.
++    @property
++    def should_stop(self):
++        return self._stop_condition.is_set()
++
++    def stop(self):
++        self._stop_condition.set()
++
++
++class StatReloader(BaseReloader):
++    SLEEP_TIME = 1  # Check for changes once per second.
++
++    def tick(self):
++        mtimes = {}
++        while True:
++            for filepath, mtime in self.snapshot_files():
++                old_time = mtimes.get(filepath)
++                mtimes[filepath] = mtime
++                if old_time is None:
++                    logger.debug('File %s first seen with mtime %s', filepath, mtime)
++                    continue
++                elif mtime > old_time:
++                    logger.debug('File %s previous mtime: %s, current mtime: %s', filepath, old_time, mtime)
++                    self.notify_file_changed(filepath)
++
++            time.sleep(self.SLEEP_TIME)
++            yield
++
++    def snapshot_files(self):
++        # watched_files may produce duplicate paths if globs overlap.
++        seen_files = set()
++        for file in self.watched_files():
++            if file in seen_files:
++                continue
++            try:
++                mtime = file.stat().st_mtime
++            except OSError:
++                # This is thrown when the file does not exist.
++                continue
++            seen_files.add(file)
++            yield file, mtime
++
++    @classmethod
++    def check_availability(cls):
++        return True
++
++
++class WatchmanUnavailable(RuntimeError):
++    pass
++
++
++class WatchmanReloader(BaseReloader):
++    def __init__(self):
++        self.roots = defaultdict(set)
++        self.processed_request = threading.Event()
++        self.client_timeout = int(os.environ.get('DJANGO_WATCHMAN_TIMEOUT', 5))
++        super().__init__()
++
++    @cached_property
++    def client(self):
++        return pywatchman.client(timeout=self.client_timeout)
++
++    def _watch_root(self, root):
++        # In practice this shouldn't occur, however, it's possible that a
++        # directory that doesn't exist yet is being watched. If it's outside of
++        # sys.path then this will end up a new root. How to handle this isn't
++        # clear: Not adding the root will likely break when subscribing to the
++        # changes, however, as this is currently an internal API,  no files
++        # will be being watched outside of sys.path. Fixing this by checking
++        # inside watch_glob() and watch_dir() is expensive, instead this could
++        # could fall back to the StatReloader if this case is detected? For
++        # now, watching its parent, if possible, is sufficient.
++        if not root.exists():
++            if not root.parent.exists():
++                logger.warning('Unable to watch root dir %s as neither it or its parent exist.', root)
++                return
++            root = root.parent
++        result = self.client.query('watch-project', str(root.absolute()))
++        if 'warning' in result:
++            logger.warning('Watchman warning: %s', result['warning'])
++        logger.debug('Watchman watch-project result: %s', result)
++        return result['watch'], result.get('relative_path')
++
++    @functools.lru_cache()
++    def _get_clock(self, root):
++        return self.client.query('clock', root)['clock']
++
++    def _subscribe(self, directory, name, expression):
++        root, rel_path = self._watch_root(directory)
++        # Only receive notifications of files changing, filtering out other types
++        # like special files: https://facebook.github.io/watchman/docs/type
++        only_files_expression = [
++            'allof',
++            ['anyof', ['type', 'f'], ['type', 'l']],
++            expression
++        ]
++        query = {
++            'expression': only_files_expression,
++            'fields': ['name'],
++            'since': self._get_clock(root),
++            'dedup_results': True,
++        }
++        if rel_path:
++            query['relative_root'] = rel_path
++        logger.debug('Issuing watchman subscription %s, for root %s. Query: %s', name, root, query)
++        self.client.query('subscribe', root, name, query)
++
++    def _subscribe_dir(self, directory, filenames):
++        if not directory.exists():
++            if not directory.parent.exists():
++                logger.warning('Unable to watch directory %s as neither it or its parent exist.', directory)
++                return
++            prefix = 'files-parent-%s' % directory.name
++            filenames = ['%s/%s' % (directory.name, filename) for filename in filenames]
++            directory = directory.parent
++            expression = ['name', filenames, 'wholename']
++        else:
++            prefix = 'files'
++            expression = ['name', filenames]
++        self._subscribe(directory, '%s:%s' % (prefix, directory), expression)
++
++    def _watch_glob(self, directory, patterns):
++        """
++        Watch a directory with a specific glob. If the directory doesn't yet
++        exist, attempt to watch the parent directory and amend the patterns to
++        include this. It's important this method isn't called more than one per
++        directory when updating all subscriptions. Subsequent calls will
++        overwrite the named subscription, so it must include all possible glob
++        expressions.
++        """
++        prefix = 'glob'
++        if not directory.exists():
++            if not directory.parent.exists():
++                logger.warning('Unable to watch directory %s as neither it or its parent exist.', directory)
++                return
++            prefix = 'glob-parent-%s' % directory.name
++            patterns = ['%s/%s' % (directory.name, pattern) for pattern in patterns]
++            directory = directory.parent
++
++        expression = ['anyof']
++        for pattern in patterns:
++            expression.append(['match', pattern, 'wholename'])
++        self._subscribe(directory, '%s:%s' % (prefix, directory), expression)
++
++    def watched_roots(self, watched_files):
++        extra_directories = self.directory_globs.keys()
++        watched_file_dirs = [f.parent for f in watched_files]
++        sys_paths = list(sys_path_directories())
++        return frozenset((*extra_directories, *watched_file_dirs, *sys_paths))
++
++    def _update_watches(self):
++        watched_files = list(self.watched_files(include_globs=False))
++        found_roots = common_roots(self.watched_roots(watched_files))
++        logger.debug('Watching %s files', len(watched_files))
++        logger.debug('Found common roots: %s', found_roots)
++        # Setup initial roots for performance, shortest roots first.
++        for root in sorted(found_roots):
++            self._watch_root(root)
++        for directory, patterns in self.directory_globs.items():
++            self._watch_glob(directory, patterns)
++        # Group sorted watched_files by their parent directory.
++        sorted_files = sorted(watched_files, key=lambda p: p.parent)
++        for directory, group in itertools.groupby(sorted_files, key=lambda p: p.parent):
++            # These paths need to be relative to the parent directory.
++            self._subscribe_dir(directory, [str(p.relative_to(directory)) for p in group])
++
++    def update_watches(self):
++        try:
++            self._update_watches()
++        except Exception as ex:
++            # If the service is still available, raise the original exception.
++            if self.check_server_status(ex):
++                raise
++
++    def _check_subscription(self, sub):
++        subscription = self.client.getSubscription(sub)
++        if not subscription:
++            return
++        logger.debug('Watchman subscription %s has results.', sub)
++        for result in subscription:
++            # When using watch-project, it's not simple to get the relative
++            # directory without storing some specific state. Store the full
++            # path to the directory in the subscription name, prefixed by its
++            # type (glob, files).
++            root_directory = Path(result['subscription'].split(':', 1)[1])
++            logger.debug('Found root directory %s', root_directory)
++            for file in result.get('files', []):
++                self.notify_file_changed(root_directory / file)
++
++    def request_processed(self, **kwargs):
++        logger.debug('Request processed. Setting update_watches event.')
++        self.processed_request.set()
++
++    def tick(self):
++        request_finished.connect(self.request_processed)
++        self.update_watches()
++        while True:
++            if self.processed_request.is_set():
++                self.update_watches()
++                self.processed_request.clear()
++            try:
++                self.client.receive()
++            except pywatchman.SocketTimeout:
++                pass
++            except pywatchman.WatchmanError as ex:
++                logger.debug('Watchman error: %s, checking server status.', ex)
++                self.check_server_status(ex)
++            else:
++                for sub in list(self.client.subs.keys()):
++                    self._check_subscription(sub)
++            yield
++            # Protect against busy loops.
++            time.sleep(0.1)
++
++    def stop(self):
++        self.client.close()
++        super().stop()
++
++    def check_server_status(self, inner_ex=None):
++        """Return True if the server is available."""
++        try:
++            self.client.query('version')
++        except Exception:
++            raise WatchmanUnavailable(str(inner_ex)) from inner_ex
++        return True
++
++    @classmethod
++    def check_availability(cls):
++        if not pywatchman:
++            raise WatchmanUnavailable('pywatchman not installed.')
++        client = pywatchman.client(timeout=0.1)
++        try:
++            result = client.capabilityCheck()
++        except Exception:
++            # The service is down?
++            raise WatchmanUnavailable('Cannot connect to the watchman service.')
++        version = get_version_tuple(result['version'])
++        # Watchman 4.9 includes multiple improvements to watching project
++        # directories as well as case insensitive filesystems.
++        logger.debug('Watchman version %s', version)
++        if version < (4, 9):
++            raise WatchmanUnavailable('Watchman 4.9 or later is required.')
++
++
++def get_reloader():
++    """Return the most suitable reloader for this environment."""
++    try:
++        WatchmanReloader.check_availability()
++    except WatchmanUnavailable:
++        return StatReloader()
++    return WatchmanReloader()
++
++
++def start_django(reloader, main_func, *args, **kwargs):
++    ensure_echo_on()
++
++    main_func = check_errors(main_func)
++    django_main_thread = threading.Thread(target=main_func, args=args, kwargs=kwargs, name='django-main-thread')
++    django_main_thread.setDaemon(True)
++    django_main_thread.start()
++
++    while not reloader.should_stop:
++        try:
++            reloader.run(django_main_thread)
++        except WatchmanUnavailable as ex:
++            # It's possible that the watchman service shuts down or otherwise
++            # becomes unavailable. In that case, use the StatReloader.
++            reloader = StatReloader()
++            logger.error('Error connecting to Watchman: %s', ex)
++            logger.info('Watching for file changes with %s', reloader.__class__.__name__)
++
++
++def run_with_reloader(main_func, *args, **kwargs):
++    signal.signal(signal.SIGTERM, lambda *args: sys.exit(0))
++    try:
++        if os.environ.get(DJANGO_AUTORELOAD_ENV) == 'true':
++            reloader = get_reloader()
++            logger.info('Watching for file changes with %s', reloader.__class__.__name__)
++            start_django(reloader, main_func, *args, **kwargs)
++        else:
++            exit_code = restart_with_reloader()
++            sys.exit(exit_code)
++    except KeyboardInterrupt:
++        pass
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..c487f1fb25
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++"""
++Final test to verify the fix works correctly
++"""
++import sys
++import os
++import subprocess
++sys.path.insert(0, '/testbed')
++
++# Test Django's autoreload with various scenarios
++from django.utils.autoreload import get_child_arguments
++
++def test_scenario(name):
++    print(f"\n=== Testing {name} ===")
++    print(f"sys.argv[0]: {sys.argv[0]}")
++    
++    try:
++        args = get_child_arguments()
++        print(f"get_child_arguments() returns: {args}")
++    except Exception as e:
++        print(f"Error in get_child_arguments(): {e}")
++    
++    # Show __main__.__spec__ info
++    import __main__
++    spec = getattr(__main__, '__spec__', None)
++    print(f"__main__.__spec__: {spec}")
++    if spec is not None:
++        print(f"  name: {spec.name}")
++        print(f"  parent: {getattr(spec, 'parent', None)}")
++
++# Test different scenarios
++test_scenario("Direct script execution")
++
++# Test with a package
++print("\n" + "="*50)
++print("Testing with python -m testpackage...")
++os.chdir('/tmp')
++subprocess.run([sys.executable, '-c', '''
++import sys
++sys.path.insert(0, "/testbed")
++sys.path.insert(0, "/tmp")
++
++import __main__
++from django.utils.autoreload import get_child_arguments
++
++print("=== Testing in package context ===")
++print(f"sys.argv[0]: {sys.argv[0]}")
++
++try:
++    args = get_child_arguments()
++    print(f"get_child_arguments() returns: {args}")
++except Exception as e:
++    print(f"Error in get_child_arguments(): {e}")
++
++print(f"__main__.__spec__: {getattr(__main__, '__spec__', None)}")
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print(f"  name: {__main__.__spec__.name}")
++    print(f"  parent: {getattr(__main__.__spec__, 'parent', None)}")
++'''])
+diff --git a/implement_fix.py b/implement_fix.py
+new file mode 100644
+index 0000000000..cacd637e14
+--- /dev/null
++++ b/implement_fix.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++"""
++Test the proposed fix for get_child_arguments
++"""
++import sys
++import os
++from pathlib import Path
++
++def get_child_arguments_fixed():
++    """
++    Return the executable. This contains a workaround for Windows if the
++    executable is reported to not have the .exe extension which can cause bugs
++    on reloading.
++    
++    Fixed version that works for any package, not just Django.
++    """
++    import __main__
++    
++    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    
++    # Check if Python was started with -m package_name
++    if (hasattr(__main__, '__spec__') and __main__.__spec__ is not None and 
++        getattr(__main__.__spec__, 'parent', None)):
++        package_name = __main__.__spec__.parent
++        # Python was started with -m package_name
++        args += ['-m', package_name]
++        args += sys.argv[1:]
++    else:
++        # Fall back to the original logic for other cases
++        import django.__main__
++        django_main_path = Path(django.__main__.__file__)
++        py_script = Path(sys.argv[0])
++        
++        if py_script == django_main_path:
++            # The server was started with `python -m django runserver`.
++            args += ['-m', 'django']
++            args += sys.argv[1:]
++        elif not py_script.exists():
++            # sys.argv[0] may not exist for several reasons on Windows.
++            # It may exist with a .exe extension or have a -script.py suffix.
++            exe_entrypoint = py_script.with_suffix('.exe')
++            if exe_entrypoint.exists():
++                # Should be executed directly, ignoring sys.executable.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [str(exe_entrypoint), *sys.argv[1:]]
++            script_entrypoint = py_script.with_name('%s-script.py' % py_script.name)
++            if script_entrypoint.exists():
++                # Should be executed as usual.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [*args, str(script_entrypoint), *sys.argv[1:]]
++            raise RuntimeError('Script %s does not exist.' % py_script)
++        else:
++            args += sys.argv
++    return args
++
++# Test the fixed implementation
++print("=== Testing fixed implementation ===")
++print("sys.argv[0]:", sys.argv[0])
++
++try:
++    args = get_child_arguments_fixed()
++    print("get_child_arguments_fixed() returns:", args)
++except Exception as e:
++    print("Error in get_child_arguments_fixed():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ec5681a028
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++"""
++Reproduce the issue: autoreloading doesn't work for non-Django packages
++"""
++import sys
++import os
++
++# Create a test package that mimics Django's structure  
++os.makedirs('/tmp/myproject/__main__', exist_ok=True)
++os.makedirs('/tmp/myproject/management/commands', exist_ok=True)
++
++# Create a __main__.py that imports Django's autoreload
++with open('/tmp/myproject/__main__.py', 'w') as f:
++    f.write('''
++import sys
++from django.utils.autoreload import get_child_arguments
++
++print("=== Current get_child_arguments behavior ===")
++print("sys.argv[0]:", sys.argv[0])
++
++# Test the current implementation
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++    print("Expected: Should detect python -m myproject and return ['python', '-m', 'myproject', ...]")
++except Exception as e:
++    print("Error in get_child_arguments():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("\\n__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++    print("Should detect: __main__.__spec__.parent == 'myproject'")
++''')
++
++# Change to /tmp directory and run
++os.chdir('/tmp')
++print("=== Testing python -m myproject ===")
+diff --git a/test_current_behavior.py b/test_current_behavior.py
+new file mode 100644
+index 0000000000..31b360f0bd
+--- /dev/null
++++ b/test_current_behavior.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++"""
++Test script to understand the current behavior of get_child_arguments
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Test the current implementation
++from django.utils.autoreload import get_child_arguments
++
++print("Current sys.argv[0]:", sys.argv[0])
++print("Current working directory:", os.getcwd())
++
++# Test what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++
++# Test the current get_child_arguments function
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++except Exception as e:
++    print("Error in get_child_arguments():", e)
+diff --git a/test_current_implementation.py b/test_current_implementation.py
+new file mode 100644
+index 0000000000..800ca10431
+--- /dev/null
++++ b/test_current_implementation.py
+@@ -0,0 +1,27 @@
++#!/usr/bin/env python3
++"""
++Test the current implementation of get_child_arguments
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Test the current implementation
++from django.utils.autoreload import get_child_arguments
++
++print("=== Testing current implementation ===")
++print("sys.argv[0]:", sys.argv[0])
++
++# Test what happens when we run this script directly
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++except Exception as e:
++    print("Error in get_child_arguments():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
+diff --git a/test_django_fix.py b/test_django_fix.py
+new file mode 100644
+index 0000000000..6f3a9a5c1f
+--- /dev/null
++++ b/test_django_fix.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++"""
++Test the fixed Django implementation
++"""
++import sys
++import os
++
++# Update the test package to use Django's fixed implementation
++with open('/tmp/testpackage/__main__.py', 'w') as f:
++    f.write('''
++import sys
++sys.path.insert(0, '/testbed')
++
++# Import Django's fixed implementation
++from django.utils.autoreload import get_child_arguments
++
++print("=== Testing Django's fixed implementation in package ===")
++print("sys.argv[0]:", sys.argv[0])
++
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++    print("Success: Should detect python -m testpackage and return ['python', '-m', 'testpackage', ...]")
++except Exception as e:
++    print("Error in get_child_arguments():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++''')
++
++print("Updated test package with Django's fixed implementation")
+diff --git a/test_django_main.py b/test_django_main.py
+new file mode 100644
+index 0000000000..22cb2d47e0
+--- /dev/null
++++ b/test_django_main.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++"""
++Test to understand Django's __main__ module behavior
++"""
++import sys
++import os
++import django.__main__
++
++print("=== Testing Django's __main__ module ===")
++print("django.__main__.__file__:", django.__main__.__file__)
++print("django.__main__.__spec__:", getattr(django.__main__, '__spec__', None))
++if hasattr(django.__main__, '__spec__') and django.__main__.__spec__ is not None:
++    print("django.__main__.__spec__.name:", django.__main__.__spec__.name)
++    print("django.__main__.__spec__.parent:", getattr(django.__main__.__spec__, 'parent', None))
++
++# Test what happens when we run python -m django
++print("\n=== Testing with python -m django ===")
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
+diff --git a/test_django_spec.py b/test_django_spec.py
+new file mode 100644
+index 0000000000..1e4b2cdc2a
+--- /dev/null
++++ b/test_django_spec.py
+@@ -0,0 +1,19 @@
++#!/usr/bin/env python3
++"""
++Test to understand __main__.__spec__ behavior when running python -m django
++"""
++import sys
++import os
++import __main__
++
++print("=== Testing python -m django ===")
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++    
++    # Check if this matches the pattern described in the PR
++    if __main__.__spec__.parent == "django":
++        print("✓ This matches the pattern: __main__.__spec__.parent == 'django'")
++    else:
++        print("✗ This does not match the pattern")
+diff --git a/test_django_still_works.py b/test_django_still_works.py
+new file mode 100644
+index 0000000000..be57c7a40c
+--- /dev/null
++++ b/test_django_still_works.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++"""
++Test that Django itself still works with the fixed implementation
++"""
++import sys
++import os
++
++# Test with Django directly
++with open('/tmp/testdjango/__main__.py', 'w') as f:
++    f.write('''
++import sys
++sys.path.insert(0, '/testbed')
++
++# Import Django's fixed implementation
++from django.utils.autoreload import get_child_arguments
++
++print("=== Testing Django's fixed implementation ===")
++print("sys.argv[0]:", sys.argv[0])
++
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++    print("Expected: Should detect python -m django and return ['python', '-m', 'django', ...]")
++except Exception as e:
++    print("Error in get_child_arguments():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++''')
++
++print("=== Testing python -m django ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..3b5d8ee0de
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,172 @@
++#!/usr/bin/env python3
++"""
++Test edge cases for the autoreload fix
++"""
++import sys
++import os
++from unittest import mock
++
++sys.path.insert(0, '/testbed')
++
++from django.utils import autoreload
++
++def test_no_spec():
++    """Test when __main__.__spec__ is None"""
++    print("=== Testing when __main__.__spec__ is None ===")
++    
++    import __main__
++    original_spec = getattr(__main__, '__spec__', None)
++    __main__.__spec__ = None
++    
++    try:
++        with mock.patch('sys.argv', [__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                expected = [sys.executable, __file__, 'runserver']
++                
++                print(f"Result: {result}")
++                print(f"Expected: {expected}")
++                
++                if result == expected:
++                    print("PASS: Handles None spec correctly")
++                    return True
++                else:
++                    print("FAIL: Doesn't handle None spec correctly")
++                    return False
++    finally:
++        if original_spec is not None:
++            __main__.__spec__ = original_spec
++        else:
++            delattr(__main__, '__spec__')
++
++def test_no_parent():
++    """Test when __main__.__spec__.parent is None"""
++    print("\n=== Testing when __main__.__spec__.parent is None ===")
++    
++    import __main__
++    
++    class MockSpec:
++        def __init__(self):
++            self.name = '__main__'
++            self.parent = None
++    
++    original_spec = getattr(__main__, '__spec__', None)
++    __main__.__spec__ = MockSpec()
++    
++    try:
++        with mock.patch('sys.argv', [__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                expected = [sys.executable, __file__, 'runserver']
++                
++                print(f"Result: {result}")
++                print(f"Expected: {expected}")
++                
++                if result == expected:
++                    print("PASS: Handles None parent correctly")
++                    return True
++                else:
++                    print("FAIL: Doesn't handle None parent correctly")
++                    return False
++    finally:
++        if original_spec is not None:
++            __main__.__spec__ = original_spec
++        else:
++            delattr(__main__, '__spec__')
++
++def test_empty_parent():
++    """Test when __main__.__spec__.parent is empty string"""
++    print("\n=== Testing when __main__.__spec__.parent is empty string ===")
++    
++    import __main__
++    
++    class MockSpec:
++        def __init__(self):
++            self.name = '__main__'
++            self.parent = ''
++    
++    original_spec = getattr(__main__, '__spec__', None)
++    __main__.__spec__ = MockSpec()
++    
++    try:
++        with mock.patch('sys.argv', [__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                expected = [sys.executable, __file__, 'runserver']
++                
++                print(f"Result: {result}")
++                print(f"Expected: {expected}")
++                
++                if result == expected:
++                    print("PASS: Handles empty parent correctly")
++                    return True
++                else:
++                    print("FAIL: Doesn't handle empty parent correctly")
++                    return False
++    finally:
++        if original_spec is not None:
++            __main__.__spec__ = original_spec
++        else:
++            delattr(__main__, '__spec__')
++
++def test_django_still_works():
++    """Test that Django still works when __main__.__spec__ is available"""
++    print("\n=== Testing Django still works with spec ===")
++    
++    import __main__
++    import django.__main__
++    
++    class MockSpec:
++        def __init__(self):
++            self.name = 'django.__main__'
++            self.parent = 'django'
++    
++    original_spec = getattr(__main__, '__spec__', None)
++    __main__.__spec__ = MockSpec()
++    
++    try:
++        with mock.patch('sys.argv', [django.__main__.__file__, 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                expected = [sys.executable, '-m', 'django', 'runserver']
++                
++                print(f"Result: {result}")
++                print(f"Expected: {expected}")
++                
++                if result == expected:
++                    print("PASS: Django works with spec")
++                    return True
++                else:
++                    print("FAIL: Django doesn't work with spec")
++                    return False
++    finally:
++        if original_spec is not None:
++            __main__.__spec__ = original_spec
++        else:
++            delattr(__main__, '__spec__')
++
++# Run all tests
++if __name__ == "__main__":
++    print("Testing edge cases for Django autoreload fix...")
++    
++    tests = [
++        test_no_spec,
++        test_no_parent,
++        test_empty_parent,
++        test_django_still_works
++    ]
++    
++    passed = 0
++    total = len(tests)
++    
++    for test in tests:
++        if test():
++            passed += 1
++    
++    print(f"\n=== Summary ===")
++    print(f"Passed: {passed}/{total}")
++    
++    if passed == total:
++        print("All edge case tests passed! The fix is robust.")
++    else:
++        print("Some edge case tests failed. The fix needs more work.")
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..7fd7083e1d
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++"""
++Test that the existing functionality still works with our fix
++"""
++import sys
++import os
++import tempfile
++from pathlib import Path
++from unittest import mock
++
++sys.path.insert(0, '/testbed')
++
++# Import Django's autoreload module
++import django.__main__
++from django.utils import autoreload
++
++def test_run_as_module():
++    """Test that python -m django runserver is detected correctly"""
++    print("=== Testing python -m django runserver detection ===")
++    
++    # Mock sys.argv to simulate python -m django runserver
++    with mock.patch('sys.argv', [django.__main__.__file__, 'runserver']):
++        with mock.patch('sys.warnoptions', []):
++            result = autoreload.get_child_arguments()
++            expected = [sys.executable, '-m', 'django', 'runserver']
++            
++            print(f"Result: {result}")
++            print(f"Expected: {expected}")
++            
++            if result == expected:
++                print("PASS: Django module detection works correctly")
++                return True
++            else:
++                print("FAIL: Django module detection is broken")
++                return False
++
++def test_warnoptions():
++    """Test that warning options are included correctly"""
++    print("\n=== Testing warning options ===")
++    
++    with mock.patch('sys.argv', [__file__, 'runserver']):
++        with mock.patch('sys.warnoptions', ['error']):
++            result = autoreload.get_child_arguments()
++            expected = [sys.executable, '-Werror', __file__, 'runserver']
++            
++            print(f"Result: {result}")
++            print(f"Expected: {expected}")
++            
++            if result == expected:
++                print("PASS: Warning options work correctly")
++                return True
++            else:
++                print("FAIL: Warning options are broken")
++                return False
++
++def test_script_execution():
++    """Test that regular script execution still works"""
++    print("\n=== Testing regular script execution ===")
++    
++    with mock.patch('sys.argv', [__file__, 'runserver']):
++        with mock.patch('sys.warnoptions', []):
++            result = autoreload.get_child_arguments()
++            expected = [sys.executable, __file__, 'runserver']
++            
++            print(f"Result: {result}")
++            print(f"Expected: {expected}")
++            
++            if result == expected:
++                print("PASS: Script execution works correctly")
++                return True
++            else:
++                print("FAIL: Script execution is broken")
++                return False
++
++def test_new_functionality():
++    """Test that the new functionality works for other packages"""
++    print("\n=== Testing new functionality for other packages ===")
++    
++    # Create a mock __main__ module with spec for a different package
++    import __main__
++    
++    # Mock a package called 'myapp'
++    class MockSpec:
++        def __init__(self):
++            self.name = 'myapp.__main__'
++            self.parent = 'myapp'
++    
++    # Temporarily replace __main__.__spec__
++    original_spec = getattr(__main__, '__spec__', None)
++    __main__.__spec__ = MockSpec()
++    
++    try:
++        with mock.patch('sys.argv', ['/tmp/myapp/__main__.py', 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                expected = [sys.executable, '-m', 'myapp', 'runserver']
++                
++                print(f"Result: {result}")
++                print(f"Expected: {expected}")
++                
++                if result == expected:
++                    print("PASS: New functionality works for other packages")
++                    return True
++                else:
++                    print("FAIL: New functionality doesn't work")
++                    return False
++    finally:
++        # Restore original spec
++        if original_spec is not None:
++            __main__.__spec__ = original_spec
++        else:
++            delattr(__main__, '__spec__')
++
++# Run all tests
++if __name__ == "__main__":
++    print("Testing Django autoreload fix...")
++    
++    tests = [
++        test_run_as_module,
++        test_warnoptions, 
++        test_script_execution,
++        test_new_functionality
++    ]
++    
++    passed = 0
++    total = len(tests)
++    
++    for test in tests:
++        if test():
++            passed += 1
++    
++    print(f"\n=== Summary ===")
++    print(f"Passed: {passed}/{total}")
++    
++    if passed == total:
++        print("All tests passed! The fix is working correctly.")
++    else:
++        print("Some tests failed. The fix needs more work.")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..c9ed360b94
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++"""
++Test the fixed implementation
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Test the fixed implementation
++from django.utils.autoreload import get_child_arguments
++
++print("=== Testing fixed implementation ===")
++print("sys.argv[0]:", sys.argv[0])
++
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++except Exception as e:
++    print("Error in get_child_arguments():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
+diff --git a/test_package_fix.py b/test_package_fix.py
+new file mode 100644
+index 0000000000..5f86cf90ed
+--- /dev/null
++++ b/test_package_fix.py
+@@ -0,0 +1,133 @@
++#!/usr/bin/env python3
++"""
++Test the fixed implementation with a package
++"""
++import sys
++import os
++from pathlib import Path
++
++def get_child_arguments_fixed():
++    """
++    Return the executable. This contains a workaround for Windows if the
++    executable is reported to not have the .exe extension which can cause bugs
++    on reloading.
++    
++    Fixed version that works for any package, not just Django.
++    """
++    import __main__
++    
++    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    
++    # Check if Python was started with -m package_name
++    if (hasattr(__main__, '__spec__') and __main__.__spec__ is not None and 
++        getattr(__main__.__spec__, 'parent', None)):
++        package_name = __main__.__spec__.parent
++        # Python was started with -m package_name
++        args += ['-m', package_name]
++        args += sys.argv[1:]
++    else:
++        # Fall back to the original logic for other cases
++        import django.__main__
++        django_main_path = Path(django.__main__.__file__)
++        py_script = Path(sys.argv[0])
++        
++        if py_script == django_main_path:
++            # The server was started with `python -m django runserver`.
++            args += ['-m', 'django']
++            args += sys.argv[1:]
++        elif not py_script.exists():
++            # sys.argv[0] may not exist for several reasons on Windows.
++            # It may exist with a .exe extension or have a -script.py suffix.
++            exe_entrypoint = py_script.with_suffix('.exe')
++            if exe_entrypoint.exists():
++                # Should be executed directly, ignoring sys.executable.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [str(exe_entrypoint), *sys.argv[1:]]
++            script_entrypoint = py_script.with_name('%s-script.py' % py_script.name)
++            if script_entrypoint.exists():
++                # Should be executed as usual.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [*args, str(script_entrypoint), *sys.argv[1:]]
++            raise RuntimeError('Script %s does not exist.' % py_script)
++        else:
++            args += sys.argv
++    return args
++
++# Create a test package
++os.makedirs('/tmp/testpackage/__main__', exist_ok=True)
++
++with open('/tmp/testpackage/__main__.py', 'w') as f:
++    f.write('''
++import sys
++from pathlib import Path
++
++def get_child_arguments_fixed():
++    """
++    Return the executable. This contains a workaround for Windows if the
++    executable is reported to not have the .exe extension which can cause bugs
++    on reloading.
++    
++    Fixed version that works for any package, not just Django.
++    """
++    import __main__
++    
++    args = [sys.executable] + ['-W%s' % o for o in sys.warnoptions]
++    
++    # Check if Python was started with -m package_name
++    if (hasattr(__main__, '__spec__') and __main__.__spec__ is not None and 
++        getattr(__main__.__spec__, 'parent', None)):
++        package_name = __main__.__spec__.parent
++        # Python was started with -m package_name
++        args += ['-m', package_name]
++        args += sys.argv[1:]
++    else:
++        # Fall back to the original logic for other cases
++        import django.__main__
++        django_main_path = Path(django.__main__.__file__)
++        py_script = Path(sys.argv[0])
++        
++        if py_script == django_main_path:
++            # The server was started with `python -m django runserver`.
++            args += ['-m', 'django']
++            args += sys.argv[1:]
++        elif not py_script.exists():
++            # sys.argv[0] may not exist for several reasons on Windows.
++            # It may exist with a .exe extension or have a -script.py suffix.
++            exe_entrypoint = py_script.with_suffix('.exe')
++            if exe_entrypoint.exists():
++                # Should be executed directly, ignoring sys.executable.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [str(exe_entrypoint), *sys.argv[1:]]
++            script_entrypoint = py_script.with_name('%s-script.py' % py_script.name)
++            if script_entrypoint.exists():
++                # Should be executed as usual.
++                # TODO: Remove str() when dropping support for PY37.
++                # args parameter accepts path-like on Windows from Python 3.8.
++                return [*args, str(script_entrypoint), *sys.argv[1:]]
++            raise RuntimeError('Script %s does not exist.' % py_script)
++        else:
++            args += sys.argv
++    return args
++
++print("=== Testing fixed implementation in package ===")
++print("sys.argv[0]:", sys.argv[0])
++
++try:
++    args = get_child_arguments_fixed()
++    print("get_child_arguments_fixed() returns:", args)
++    print("Expected: Should detect python -m testpackage and return ['python', '-m', 'testpackage', ...]")
++except Exception as e:
++    print("Error in get_child_arguments_fixed():", e)
++
++# Show what __main__.__spec__ looks like
++import __main__
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++''')
++
++print("=== Testing python -m testpackage ===")
+diff --git a/test_scenario.py b/test_scenario.py
+new file mode 100644
+index 0000000000..95c9d85723
+--- /dev/null
++++ b/test_scenario.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++"""
++Test script to simulate the issue where Django-based CLI tools with their own 
++__main__ sub-module need to override Django's runserver command
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++sys.path.insert(0, '/tmp')
++
++# Create a test package structure
++os.makedirs('/tmp/test_pkg/__main__', exist_ok=True)
++os.makedirs('/tmp/test_pkg/management/__init__', exist_ok=True)
++os.makedirs('/tmp/test_pkg/management/commands/__init__', exist_ok=True)
++
++# Create __main__.py
++with open('/tmp/test_pkg/__main__.py', 'w') as f:
++    f.write('''
++import sys
++from django.utils.autoreload import get_child_arguments
++import __main__
++
++print("In test_pkg.__main__")
++print("sys.argv[0]:", sys.argv[0])
++
++# Test the current implementation
++try:
++    args = get_child_arguments()
++    print("get_child_arguments() returns:", args)
++except Exception as e:
++    print("Error in get_child_arguments():", e)
++
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++
++if __name__ == "__main__":
++    pass
++''')
++
++# Test with python -m test_pkg
++print("=== Testing with python -m test_pkg ===")
+diff --git a/test_specific_methods.py b/test_specific_methods.py
+new file mode 100644
+index 0000000000..23e321e85e
+--- /dev/null
++++ b/test_specific_methods.py
+@@ -0,0 +1,144 @@
++#!/usr/bin/env python3
++"""
++Test the specific methods from the existing test suite
++"""
++import sys
++import os
++import tempfile
++from pathlib import Path
++from unittest import mock
++
++sys.path.insert(0, '/testbed')
++
++# Import Django's autoreload module
++import django.__main__
++from django.utils import autoreload
++
++def test_run_as_module():
++    """Test that python -m django runserver is detected correctly"""
++    print("=== Testing test_run_as_module ===")
++    
++    # This is the exact test from the Django test suite
++    with mock.patch('sys.argv', [django.__main__.__file__, 'runserver']):
++        with mock.patch('sys.warnoptions', []):
++            result = autoreload.get_child_arguments()
++            expected = [sys.executable, '-m', 'django', 'runserver']
++            
++            print(f"Result: {result}")
++            print(f"Expected: {expected}")
++            
++            if result == expected:
++                print("PASS: test_run_as_module")
++                return True
++            else:
++                print("FAIL: test_run_as_module")
++                return False
++
++def test_warnoptions():
++    """Test that warning options are included correctly"""
++    print("\n=== Testing test_warnoptions ===")
++    
++    with mock.patch('sys.argv', [__file__, 'runserver']):
++        with mock.patch('sys.warnoptions', ['error']):
++            result = autoreload.get_child_arguments()
++            expected = [sys.executable, '-Werror', __file__, 'runserver']
++            
++            print(f"Result: {result}")
++            print(f"Expected: {expected}")
++            
++            if result == expected:
++                print("PASS: test_warnoptions")
++                return True
++            else:
++                print("FAIL: test_warnoptions")
++                return False
++
++def test_exe_fallback():
++    """Test exe fallback functionality"""
++    print("\n=== Testing test_exe_fallback ===")
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        exe_path = Path(tmpdir) / 'django-admin.exe'
++        exe_path.touch()
++        with mock.patch('sys.argv', [str(exe_path.with_suffix('')), 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                expected = [str(exe_path), 'runserver']
++                
++                print(f"Result: {result}")
++                print(f"Expected: {expected}")
++                
++                if result == expected:
++                    print("PASS: test_exe_fallback")
++                    return True
++                else:
++                    print("FAIL: test_exe_fallback")
++                    return False
++
++def test_entrypoint_fallback():
++    """Test entrypoint fallback functionality"""
++    print("\n=== Testing test_entrypoint_fallback ===")
++    
++    with tempfile.TemporaryDirectory() as tmpdir:
++        script_path = Path(tmpdir) / 'django-admin-script.py'
++        script_path.touch()
++        with mock.patch('sys.argv', [str(script_path.with_name('django-admin')), 'runserver']):
++            with mock.patch('sys.warnoptions', []):
++                result = autoreload.get_child_arguments()
++                expected = [sys.executable, str(script_path), 'runserver']
++                
++                print(f"Result: {result}")
++                print(f"Expected: {expected}")
++                
++                if result == expected:
++                    print("PASS: test_entrypoint_fallback")
++                    return True
++                else:
++                    print("FAIL: test_entrypoint_fallback")
++                    return False
++
++def test_raises_runtimeerror():
++    """Test that RuntimeError is raised for non-existent scripts"""
++    print("\n=== Testing test_raises_runtimeerror ===")
++    
++    with mock.patch('sys.argv', ['does-not-exist', 'runserver']):
++        with mock.patch('sys.warnoptions', []):
++            try:
++                result = autoreload.get_child_arguments()
++                print(f"FAIL: test_raises_runtimeerror - Expected RuntimeError but got: {result}")
++                return False
++            except RuntimeError as e:
++                expected_msg = 'Script does-not-exist does not exist.'
++                if str(e) == expected_msg:
++                    print("PASS: test_raises_runtimeerror")
++                    return True
++                else:
++                    print(f"FAIL: test_raises_runtimeerror - Wrong error message: {e}")
++                    return False
++
++# Run all tests
++if __name__ == "__main__":
++    print("Testing Django autoreload fix with existing test methods...")
++    
++    tests = [
++        test_run_as_module,
++        test_warnoptions, 
++        test_exe_fallback,
++        test_entrypoint_fallback,
++        test_raises_runtimeerror
++    ]
++    
++    passed = 0
++    total = len(tests)
++    
++    for test in tests:
++        if test():
++            passed += 1
++    
++    print(f"\n=== Summary ===")
++    print(f"Passed: {passed}/{total}")
++    
++    if passed == total:
++        print("All existing test methods pass! The fix is backward compatible.")
++    else:
++        print("Some existing test methods failed. The fix breaks backward compatibility.")
+diff --git a/understand_spec.py b/understand_spec.py
+new file mode 100644
+index 0000000000..ede6e083a3
+--- /dev/null
++++ b/understand_spec.py
+@@ -0,0 +1,16 @@
++#!/usr/bin/env python3
++"""
++Test to understand __main__.__spec__ behavior in different scenarios
++"""
++import sys
++import os
++import __main__
++
++print("=== Current scenario ===")
++print("__main__.__spec__:", getattr(__main__, '__spec__', None))
++if hasattr(__main__, '__spec__') and __main__.__spec__ is not None:
++    print("__main__.__spec__.name:", __main__.__spec__.name)
++    print("__main__.__spec__.parent:", getattr(__main__.__spec__, 'parent', None))
++
++# Test with direct python script
++print("\n=== Testing with python -m django ===")

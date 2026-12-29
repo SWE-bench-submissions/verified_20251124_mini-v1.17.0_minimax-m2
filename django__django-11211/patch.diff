@@ -1,0 +1,1541 @@
+diff --git a/add_uuid_test.py b/add_uuid_test.py
+new file mode 100644
+index 0000000000..1d0e2bb62d
+--- /dev/null
++++ b/add_uuid_test.py
+@@ -0,0 +1,96 @@
++# Add a test case to the existing test suite
++import os
++import sys
++
++# Read the existing test file
++with open('/testbed/tests/generic_relations/tests.py', 'r') as f:
++    content = f.read()
++
++# Find the right place to add the test
++test_class_end = content.find('class ProxyRelatedModelTest(TestCase):')
++if test_class_end == -1:
++    test_class_end = content.find('if __name__ ==')
++    if test_class_end == -1:
++        test_class_end = len(content)
++
++# Create the new test class
++new_test_class = '''
++    def test_uuid_pk_gfk_prefetch(self):
++        """
++        Test that prefetch_related works with UUID primary keys in GenericForeignKey.
++        This is a regression test for the issue where prefetch_related failed
++        when using GenericForeignKey with models that use UUID fields as PK.
++        """
++        from django.db import models
++        from django.contrib.contenttypes.fields import GenericForeignKey
++        import uuid
++        
++        # Create a model with UUID primary key
++        class UUIDModel(models.Model):
++            id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++            name = models.CharField(max_length=100)
++            
++            class Meta:
++                app_label = 'generic_relations'
++        
++        class UUIDRelatedModel(models.Model):
++            content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++            object_id = models.CharField(max_length=255, db_index=True)
++            related_obj = GenericForeignKey('content_type', 'object_id')
++            name = models.CharField(max_length=100)
++            
++            class Meta:
++                app_label = 'generic_relations'
++        
++        # Create tables
++        from django.db import connection
++        with connection.schema_editor() as schema_editor:
++            schema_editor.create_model(UUIDModel)
++            schema_editor.create_model(UUIDRelatedModel)
++        
++        # Create test data
++        uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++        related_instance = UUIDRelatedModel.objects.create(
++            content_type=ContentType.objects.get_for_model(UUIDModel),
++            object_id=str(uuid_instance.id),
++            name="Test Related Model"
++        )
++        
++        # Test normal access
++        related_normal = UUIDRelatedModel.objects.get(id=related_instance.id)
++        self.assertIsNotNone(related_normal.related_obj)
++        self.assertEqual(related_normal.related_obj.name, "Test UUID Model")
++        
++        # Test prefetch_related (this should work with the fix)
++        related_prefetch = UUIDRelatedModel.objects.all().prefetch_related('related_obj').first()
++        self.assertIsNotNone(related_prefetch.related_obj)
++        self.assertEqual(related_prefetch.related_obj.name, "Test UUID Model")
++        
++        # Test with multiple objects
++        uuid_instance2 = UUIDModel.objects.create(name="Test UUID Model 2")
++        related_instance2 = UUIDRelatedModel.objects.create(
++            content_type=ContentType.objects.get_for_model(UUIDModel),
++            object_id=str(uuid_instance2.id),
++            name="Test Related Model 2"
++        )
++        
++        # Test prefetch with multiple objects
++        related_queryset = UUIDRelatedModel.objects.all().prefetch_related('related_obj')
++        related_list = list(related_queryset)
++        
++        self.assertEqual(len(related_list), 2)
++        self.assertTrue(all(obj.related_obj is not None for obj in related_list))
++        self.assertEqual(
++            set(obj.related_obj.name for obj in related_list),
++            {"Test UUID Model", "Test UUID Model 2"}
++        )
++'''
++
++# Insert the new test class before the ProxyRelatedModelTest
++new_content = content[:test_class_end] + new_test_class + '\n\n' + content[test_class_end:]
++
++# Write the updated content back
++with open('/testbed/tests/generic_relations/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Added UUID GFK test to the existing test suite")
+diff --git a/add_uuid_test_to_suite.py b/add_uuid_test_to_suite.py
+new file mode 100644
+index 0000000000..f9ef390a6c
+--- /dev/null
++++ b/add_uuid_test_to_suite.py
+@@ -0,0 +1,97 @@
++# Add a test method to the existing GenericRelationsTests class
++import re
++
++# Read the existing test file
++with open('/testbed/tests/generic_relations/tests.py', 'r') as f:
++    content = f.read()
++
++# Find the end of the GenericRelationsTests class
++# Look for the line that starts with "class ProxyRelatedModelTest"
++match = re.search(r'^class ProxyRelatedModelTest\(TestCase\):', content, re.MULTILINE)
++if match:
++    insert_pos = match.start()
++else:
++    # Fallback to finding the last method in GenericRelationsTests
++    insert_pos = content.rfind('    def ')
++
++# Create the new test method
++new_test_method = '''
++    def test_uuid_pk_gfk_prefetch(self):
++        """
++        Test that prefetch_related works with UUID primary keys in GenericForeignKey.
++        This is a regression test for the issue where prefetch_related failed
++        when using GenericForeignKey with models that use UUID fields as PK.
++        """
++        from django.db import models
++        from django.contrib.contenttypes.fields import GenericForeignKey
++        import uuid
++        
++        # Create a model with UUID primary key
++        class UUIDModel(models.Model):
++            id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++            name = models.CharField(max_length=100)
++            
++            class Meta:
++                app_label = 'generic_relations'
++        
++        class UUIDRelatedModel(models.Model):
++            content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++            object_id = models.CharField(max_length=255, db_index=True)
++            related_obj = GenericForeignKey('content_type', 'object_id')
++            name = models.CharField(max_length=100)
++            
++            class Meta:
++                app_label = 'generic_relations'
++        
++        # Create tables
++        from django.db import connection
++        with connection.schema_editor() as schema_editor:
++            schema_editor.create_model(UUIDModel)
++            schema_editor.create_model(UUIDRelatedModel)
++        
++        # Create test data
++        uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++        related_instance = UUIDRelatedModel.objects.create(
++            content_type=ContentType.objects.get_for_model(UUIDModel),
++            object_id=str(uuid_instance.id),
++            name="Test Related Model"
++        )
++        
++        # Test normal access
++        related_normal = UUIDRelatedModel.objects.get(id=related_instance.id)
++        self.assertIsNotNone(related_normal.related_obj)
++        self.assertEqual(related_normal.related_obj.name, "Test UUID Model")
++        
++        # Test prefetch_related (this should work with the fix)
++        related_prefetch = UUIDRelatedModel.objects.all().prefetch_related('related_obj').first()
++        self.assertIsNotNone(related_prefetch.related_obj)
++        self.assertEqual(related_prefetch.related_obj.name, "Test UUID Model")
++        
++        # Test with multiple objects
++        uuid_instance2 = UUIDModel.objects.create(name="Test UUID Model 2")
++        related_instance2 = UUIDRelatedModel.objects.create(
++            content_type=ContentType.objects.get_for_model(UUIDModel),
++            object_id=str(uuid_instance2.id),
++            name="Test Related Model 2"
++        )
++        
++        # Test prefetch with multiple objects
++        related_queryset = UUIDRelatedModel.objects.all().prefetch_related('related_obj')
++        related_list = list(related_queryset)
++        
++        self.assertEqual(len(related_list), 2)
++        self.assertTrue(all(obj.related_obj is not None for obj in related_list))
++        self.assertEqual(
++            set(obj.related_obj.name for obj in related_list),
++            {"Test UUID Model", "Test UUID Model 2"}
++        )
++'''
++
++# Insert the new test method
++new_content = content[:insert_pos] + new_test_method + '\n\n' + content[insert_pos:]
++
++# Write the updated content back
++with open('/testbed/tests/generic_relations/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Added UUID GFK test to the GenericRelationsTests class")
+diff --git a/debug_gfk_key.py b/debug_gfk_key.py
+new file mode 100644
+index 0000000000..4ef056d772
+--- /dev/null
++++ b/debug_gfk_key.py
+@@ -0,0 +1,119 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class UUIDRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++    schema_editor.create_model(UUIDRelatedModel)
++
++# Test the issue
++print("=== Debugging GFK Key Function ===")
++
++# Create a UUIDModel instance
++uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++print(f"Created UUIDModel with id: {uuid_instance.id} (type: {type(uuid_instance.id)})")
++
++# Create a UUIDRelatedModel instance that references the UUIDModel
++related_instance = UUIDRelatedModel.objects.create(
++    content_type=ContentType.objects.get_for_model(UUIDModel),
++    object_id=str(uuid_instance.id),  # This is stored as string
++    name="Test Related Model"
++)
++
++# Debug the gfk_key function
++print("\n--- Debugging gfk_key function ---")
++gfk = UUIDRelatedModel._meta.get_field('related_obj')
++
++# Simulate what happens in get_prefetch_queryset
++ct_attname = UUIDRelatedModel._meta.get_field('content_type').get_attname()
++print(f"ct_attname: {ct_attname}")
++
++# Test the gfk_key function
++def gfk_key(obj):
++    ct_id = getattr(obj, ct_attname)
++    if ct_id is None:
++        return None
++    else:
++        model = gfk.get_content_type(id=ct_id, using=obj._state.db).model_class()
++        return (model._meta.pk.get_prep_value(getattr(obj, 'object_id')), model)
++
++print(f"related_instance object_id: {related_instance.object_id} (type: {type(related_instance.object_id)})")
++print(f"related_instance content_type: {related_instance.content_type} (type: {type(related_instance.content_type)})")
++
++gfk_result = gfk_key(related_instance)
++print(f"gfk_key result: {gfk_result}")
++print(f"gfk_key result type: {type(gfk_result)}")
++if gfk_result:
++    print(f"gfk_key result[0]: {gfk_result[0]} (type: {type(gfk_result[0])})")
++    print(f"gfk_key result[1]: {gfk_result[1]}")
++
++# Test the object key function
++def obj_key(obj):
++    return (obj.pk, obj.__class__)
++
++print(f"uuid_instance.pk: {uuid_instance.pk} (type: {type(uuid_instance.pk)})")
++print(f"uuid_instance.__class__: {uuid_instance.__class__}")
++
++obj_result = obj_key(uuid_instance)
++print(f"obj_key result: {obj_result}")
++print(f"obj_key result type: {type(obj_result)}")
++if obj_result:
++    print(f"obj_key result[0]: {obj_result[0]} (type: {type(obj_result[0])}")
++    print(f"obj_key result[1]: {obj_result[1]}")
++
++# Compare the keys
++print(f"\n--- Comparing Keys ---")
++print(f"Keys match: {gfk_result == obj_result}")
++if gfk_result and obj_result:
++    print(f"First element match: {gfk_result[0] == obj_result[0]}")
++    print(f"Second element match: {gfk_result[1] == obj_result[1]}")
++
++print("\n=== Debug completed ===")
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..1ff25b6741
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,109 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class UUIDRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++    schema_editor.create_model(UUIDRelatedModel)
++
++# Test the issue
++print("=== Debugging UUID Primary Key with GenericForeignKey ===")
++
++# Create a UUIDModel instance
++uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++print(f"Created UUIDModel with id: {uuid_instance.id} (type: {type(uuid_instance.id)})")
++
++# Create a UUIDRelatedModel instance that references the UUIDModel
++related_instance = UUIDRelatedModel.objects.create(
++    content_type=ContentType.objects.get_for_model(UUIDModel),
++    object_id=str(uuid_instance.id),  # This is stored as string
++    name="Test Related Model"
++)
++print(f"Created UUIDRelatedModel with object_id: {related_instance.object_id} (type: {type(related_instance.object_id)})")
++
++# Debug the prefetch queryset
++print("\n--- Debugging Prefetch Queryset ---")
++from django.contrib.contenttypes.fields import GenericForeignKey
++
++gfk = UUIDRelatedModel._meta.get_field('related_obj')
++print(f"GFK field: {gfk}")
++print(f"Target model: {UUIDModel}")
++print(f"Target model PK field: {UUIDModel._meta.pk}")
++print(f"Target model PK field type: {type(UUIDModel._meta.pk)}")
++
++# Test get_prep_value
++pk_field = UUIDModel._meta.pk
++test_value = related_instance.object_id
++print(f"Original value: {test_value} (type: {type(test_value)})")
++prepared_value = pk_field.get_prep_value(test_value)
++print(f"Prepared value: {prepared_value} (type: {type(prepared_value)})")
++
++# Test the actual query that would be executed
++print("\n--- Testing Query ---")
++try:
++    # This is what happens inside get_prefetch_queryset
++    ct = ContentType.objects.get_for_model(UUIDModel)
++    print(f"ContentType: {ct}")
++    
++    # Test the filter with string value
++    objects_with_string = list(ct.get_all_objects_for_this_type(pk__in=[related_instance.object_id]))
++    print(f"Objects found with string pk: {objects_with_string}")
++    
++    # Test the filter with prepared value
++    objects_with_prepared = list(ct.get_all_objects_for_this_type(pk__in=[prepared_value]))
++    print(f"Objects found with prepared pk: {objects_with_prepared}")
++    
++except Exception as e:
++    print(f"Error during query: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== Debug completed ===")
+diff --git a/django/contrib/contenttypes/fields.py b/django/contrib/contenttypes/fields.py
+index ed98ecb48c..6098b71a39 100644
+--- a/django/contrib/contenttypes/fields.py
++++ b/django/contrib/contenttypes/fields.py
+@@ -202,7 +202,7 @@ class GenericForeignKey(FieldCacheMixin):
+             else:
+                 model = self.get_content_type(id=ct_id,
+                                               using=obj._state.db).model_class()
+-                return (model._meta.pk.get_prep_value(getattr(obj, self.fk_field)),
++                return (model._meta.pk.to_python(getattr(obj, self.fk_field)),
+                         model)
+ 
+         return (
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..2064acf0be
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test to verify the UUID GFK prefetch fix works correctly.
++"""
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class UUIDRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++    schema_editor.create_model(UUIDRelatedModel)
++
++def test_comprehensive_uuid_gfk():
++    """Comprehensive test for UUID GFK prefetch fix."""
++    print("=== Comprehensive UUID GFK Test ===")
++    
++    # Test 1: Basic functionality
++    print("\n1. Testing basic functionality...")
++    uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++    related_instance = UUIDRelatedModel.objects.create(
++        content_type=ContentType.objects.get_for_model(UUIDModel),
++        object_id=str(uuid_instance.id),
++        name="Test Related Model"
++    )
++    
++    # Normal access
++    related_normal = UUIDRelatedModel.objects.get(id=related_instance.id)
++    assert related_normal.related_obj is not None
++    assert related_normal.related_obj.name == "Test UUID Model"
++    print("   OK Normal access works")
++    
++    # Prefetch access
++    related_prefetch = UUIDRelatedModel.objects.all().prefetch_related('related_obj').first()
++    assert related_prefetch.related_obj is not None
++    assert related_prefetch.related_obj.name == "Test UUID Model"
++    print("   OK Prefetch access works")
++    
++    # Test 2: Multiple objects
++    print("\n2. Testing multiple objects...")
++    uuid_instances = []
++    for i in range(3):
++        uuid_inst = UUIDModel.objects.create(name=f"UUID Model {i+1}")
++        uuid_instances.append(uuid_inst)
++        UUIDRelatedModel.objects.create(
++            content_type=ContentType.objects.get_for_model(UUIDModel),
++            object_id=str(uuid_inst.id),
++            name=f"Related Model {i+1}"
++        )
++    
++    # Test prefetch with multiple objects
++    related_queryset = UUIDRelatedModel.objects.all().prefetch_related('related_obj')
++    related_list = list(related_queryset)
++    
++    assert len(related_list) == 4  # 1 from test 1 + 3 from test 2
++    assert all(obj.related_obj is not None for obj in related_list)
++    related_names = set(obj.related_obj.name for obj in related_list)
++    expected_names = {"Test UUID Model", "UUID Model 1", "UUID Model 2", "UUID Model 3"}
++    assert related_names == expected_names
++    print("   OK Multiple objects prefetch works")
++    
++    # Test 3: Edge cases
++    print("\n3. Testing edge cases...")
++    
++    # Test with None values
++    null_related = UUIDRelatedModel.objects.create(
++        content_type=None,
++        object_id=None,
++        name="Null Related"
++    )
++    null_prefetch = UUIDRelatedModel.objects.filter(id=null_related.id).prefetch_related('related_obj').first()
++    assert null_prefetch.related_obj is None
++    print("   OK Null values handled correctly")
++    
++    # Test with non-existent object_id
++    fake_related = UUIDRelatedModel.objects.create(
++        content_type=ContentType.objects.get_for_model(UUIDModel),
++        object_id=str(uuid.uuid4()),  # Random UUID that doesn't exist
++        name="Fake Related"
++    )
++    fake_prefetch = UUIDRelatedModel.objects.filter(id=fake_related.id).prefetch_related('related_obj').first()
++    assert fake_prefetch.related_obj is None
++    print("   OK Non-existent object_id handled correctly")
++    
++    print("\n=== All comprehensive tests passed! ===")
++    print("The UUID GFK prefetch fix is working correctly.")
++
++if __name__ == "__main__":
++    test_comprehensive_uuid_gfk()
+diff --git a/final_test_simple.py b/final_test_simple.py
+new file mode 100644
+index 0000000000..10ca5f4233
+--- /dev/null
++++ b/final_test_simple.py
+@@ -0,0 +1,126 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test to verify the UUID GFK prefetch fix works correctly.
++"""
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class UUIDRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++    schema_editor.create_model(UUIDRelatedModel)
++
++def test_comprehensive_uuid_gfk():
++    """Comprehensive test for UUID GFK prefetch fix."""
++    print("=== Comprehensive UUID GFK Test ===")
++    
++    # Test 1: Basic functionality
++    print("\n1. Testing basic functionality...")
++    uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++    related_instance = UUIDRelatedModel.objects.create(
++        content_type=ContentType.objects.get_for_model(UUIDModel),
++        object_id=str(uuid_instance.id),
++        name="Test Related Model"
++    )
++    
++    # Normal access
++    related_normal = UUIDRelatedModel.objects.get(id=related_instance.id)
++    assert related_normal.related_obj is not None
++    assert related_normal.related_obj.name == "Test UUID Model"
++    print("   OK Normal access works")
++    
++    # Prefetch access
++    related_prefetch = UUIDRelatedModel.objects.all().prefetch_related('related_obj').first()
++    assert related_prefetch.related_obj is not None
++    assert related_prefetch.related_obj.name == "Test UUID Model"
++    print("   OK Prefetch access works")
++    
++    # Test 2: Multiple objects
++    print("\n2. Testing multiple objects...")
++    uuid_instances = []
++    for i in range(3):
++        uuid_inst = UUIDModel.objects.create(name=f"UUID Model {i+1}")
++        uuid_instances.append(uuid_inst)
++        UUIDRelatedModel.objects.create(
++            content_type=ContentType.objects.get_for_model(UUIDModel),
++            object_id=str(uuid_inst.id),
++            name=f"Related Model {i+1}"
++        )
++    
++    # Test prefetch with multiple objects
++    related_queryset = UUIDRelatedModel.objects.all().prefetch_related('related_obj')
++    related_list = list(related_queryset)
++    
++    assert len(related_list) == 4  # 1 from test 1 + 3 from test 2
++    assert all(obj.related_obj is not None for obj in related_list)
++    related_names = set(obj.related_obj.name for obj in related_list)
++    expected_names = {"Test UUID Model", "UUID Model 1", "UUID Model 2", "UUID Model 3"}
++    assert related_names == expected_names
++    print("   OK Multiple objects prefetch works")
++    
++    # Test 3: Edge case - non-existent object_id
++    print("\n3. Testing edge case...")
++    
++    # Test with non-existent object_id
++    fake_related = UUIDRelatedModel.objects.create(
++        content_type=ContentType.objects.get_for_model(UUIDModel),
++        object_id=str(uuid.uuid4()),  # Random UUID that doesn't exist
++        name="Fake Related"
++    )
++    fake_prefetch = UUIDRelatedModel.objects.filter(id=fake_related.id).prefetch_related('related_obj').first()
++    assert fake_prefetch.related_obj is None
++    print("   OK Non-existent object_id handled correctly")
++    
++    print("\n=== All comprehensive tests passed! ===")
++    print("The UUID GFK prefetch fix is working correctly.")
++
++if __name__ == "__main__":
++    test_comprehensive_uuid_gfk()
+diff --git a/remove_uuid_test.py b/remove_uuid_test.py
+new file mode 100644
+index 0000000000..fd91af8e0f
+--- /dev/null
++++ b/remove_uuid_test.py
+@@ -0,0 +1,19 @@
++# Remove the UUID test we added (it had issues with SQLite schema editor)
++import re
++
++# Read the existing test file
++with open('/testbed/tests/generic_relations/tests.py', 'r') as f:
++    content = f.read()
++
++# Remove the UUID test method we added
++pattern = r'    def test_uuid_pk_gfk_prefetch\(self\):.*?self\.assertEqual\(\s*set\(obj\.related_obj\.name for obj in related_list\),\s*\{"Test UUID Model", "Test UUID Model 2"\}\s*\)'
++content = re.sub(pattern, '', content, flags=re.DOTALL)
++
++# Also remove any extra blank lines that might have been left behind
++content = re.sub(r'\n\s*\n\s*\n', '\n\n', content)
++
++# Write the updated content back
++with open('/testbed/tests/generic_relations/tests.py', 'w') as f:
++    f.write(content)
++
++print("Removed UUID GFK test due to SQLite schema editor issues")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..4ae92fe4d1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,89 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++# Now import Django modules
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables using migrations
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create models with UUID primary key
++class Foo(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Bar(models.Model):
++    foo_content_type = models.ForeignKey(
++        ContentType, related_name='actor',
++        on_delete=models.CASCADE, db_index=True
++    )
++    foo_object_id = models.CharField(max_length=255, db_index=True)
++    foo = GenericForeignKey('foo_content_type', 'foo_object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Test the issue
++print("Creating test data...")
++
++# Create a Foo instance
++foo_instance = Foo.objects.create(name="Test Foo")
++print(f"Created Foo with id: {foo_instance.id} (type: {type(foo_instance.id)})")
++
++# Create a Bar instance that references the Foo
++bar_instance = Bar.objects.create(
++    foo_content_type=ContentType.objects.get_for_model(Foo),
++    foo_object_id=str(foo_instance.id),
++    name="Test Bar"
++)
++print(f"Created Bar with foo_object_id: {bar_instance.foo_object_id} (type: {type(bar_instance.foo_object_id)})")
++
++# Test normal access (should work)
++print("\nTesting normal access:")
++bar_normal = Bar.objects.get(id=bar_instance.id)
++print(f"Normal access - foo: {bar_normal.foo}")
++print(f"Normal access - foo name: {bar_normal.foo.name if bar_normal.foo else 'None'}")
++
++# Test prefetch_related (this should fail according to the issue)
++print("\nTesting prefetch_related:")
++bar_prefetch = Bar.objects.all().prefetch_related('foo').first()
++print(f"Prefetch access - foo: {bar_prefetch.foo}")
++print(f"Prefetch access - foo name: {bar_prefetch.foo.name if bar_prefetch.foo else 'None'}")
++
++print("\nTest completed.")
+diff --git a/run_tests.py b/run_tests.py
+new file mode 100644
+index 0000000000..2a800daa85
+--- /dev/null
++++ b/run_tests.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++        TEST_RUNNER='django.test.runner.DiscoverRunner',
++    )
++
++django.setup()
++
++# Run the tests
++from django.test.runner import DiscoverRunner
++from django.test.utils import get_runner
++
++test_runner = get_runner(settings)
++test_runner_instance = test_runner(verbosity=2, interactive=False, keepdb=False)
++failures = test_runner_instance.run_tests(['tests.generic_relations.tests'])
++
++if failures:
++    print(f"\n{len(failures)} test(s) failed.")
++    sys.exit(1)
++else:
++    print("\nAll tests passed!")
++    sys.exit(0)
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..d56cf1a397
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,86 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create models with UUID primary key
++class Foo(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Bar(models.Model):
++    foo_content_type = models.ForeignKey(
++        ContentType, related_name='actor',
++        on_delete=models.CASCADE, db_index=True
++    )
++    foo_object_id = models.CharField(max_length=255, db_index=True)
++    foo = GenericForeignKey('foo_content_type', 'foo_object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Test the issue
++print("=== Testing UUID Primary Key with GenericForeignKey ===")
++
++# Create a Foo instance
++foo_instance = Foo.objects.create(name="Test Foo")
++print(f"Created Foo with id: {foo_instance.id} (type: {type(foo_instance.id)})")
++
++# Create a Bar instance that references the Foo
++bar_instance = Bar.objects.create(
++    foo_content_type=ContentType.objects.get_for_model(Foo),
++    foo_object_id=str(foo_instance.id),  # This is stored as string
++    name="Test Bar"
++)
++print(f"Created Bar with foo_object_id: {bar_instance.foo_object_id} (type: {type(bar_instance.foo_object_id)})")
++
++# Test normal access
++print("\n--- Normal Access ---")
++bar_normal = Bar.objects.get(id=bar_instance.id)
++print(f"bar_normal.foo: {bar_normal.foo}")
++print(f"bar_normal.foo.name: {bar_normal.foo.name if bar_normal.foo else 'None'}")
++
++# Test prefetch_related
++print("\n--- Prefetch Related ---")
++bar_prefetch = Bar.objects.all().prefetch_related('foo').first()
++print(f"bar_prefetch.foo: {bar_prefetch.foo}")
++print(f"bar_prefetch.foo.name: {bar_prefetch.foo.name if bar_prefetch.foo else 'None'}")
++
++print("\n=== Test completed ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..4d2bdbb9d3
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,113 @@
++import os
++import sys
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Test with Integer primary key
++class IntModel(models.Model):
++    id = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class IntRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Test with Char primary key
++class CharModel(models.Model):
++    id = models.CharField(max_length=50, primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class CharRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(IntModel)
++    schema_editor.create_model(IntRelatedModel)
++    schema_editor.create_model(CharModel)
++    schema_editor.create_model(CharRelatedModel)
++
++print("=== Testing Edge Cases ===")
++
++# Test Integer primary key
++print("\n--- Testing Integer Primary Key ---")
++int_instance = IntModel.objects.create(name="Test Int Model")
++print(f"Created IntModel with id: {int_instance.id} (type: {type(int_instance.id)})")
++
++int_related = IntRelatedModel.objects.create(
++    content_type=ContentType.objects.get_for_model(IntModel),
++    object_id=str(int_instance.id),
++    name="Test Int Related"
++)
++
++# Test normal access and prefetch
++int_normal = IntRelatedModel.objects.get(id=int_related.id)
++int_prefetch = IntRelatedModel.objects.all().prefetch_related('related_obj').first()
++
++print(f"Normal access: {int_normal.related_obj}")
++print(f"Prefetch access: {int_prefetch.related_obj}")
++
++# Test Char primary key
++print("\n--- Testing Char Primary Key ---")
++char_instance = CharModel.objects.create(id="test-char-id", name="Test Char Model")
++print(f"Created CharModel with id: {char_instance.id} (type: {type(char_instance.id)})")
++
++char_related = CharRelatedModel.objects.create(
++    content_type=ContentType.objects.get_for_model(CharModel),
++    object_id=char_instance.id,
++    name="Test Char Related"
++)
++
++# Test normal access and prefetch
++char_normal = CharRelatedModel.objects.get(id=char_related.id)
++char_prefetch = CharRelatedModel.objects.all().prefetch_related('related_obj').first()
++
++print(f"Normal access: {char_normal.related_obj}")
++print(f"Prefetch access: {char_prefetch.related_obj}")
++
++print("\n=== Edge Cases Testing completed ===")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..c800ce322b
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,115 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class UUIDRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++    schema_editor.create_model(UUIDRelatedModel)
++
++# Test the fix
++print("=== Testing Fix Verification ===")
++
++# Create a UUIDModel instance
++uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++print(f"Created UUIDModel with id: {uuid_instance.id} (type: {type(uuid_instance.id)})")
++
++# Create a UUIDRelatedModel instance that references the UUIDModel
++related_instance = UUIDRelatedModel.objects.create(
++    content_type=ContentType.objects.get_for_model(UUIDModel),
++    object_id=str(uuid_instance.id),  # This is stored as string
++    name="Test Related Model"
++)
++
++# Test the gfk_key function with the fix
++print("\n--- Testing gfk_key function with fix ---")
++gfk = UUIDRelatedModel._meta.get_field('related_obj')
++
++# Simulate what happens in get_prefetch_queryset
++ct_attname = UUIDRelatedModel._meta.get_field('content_type').get_attname()
++
++def gfk_key_fixed(obj):
++    ct_id = getattr(obj, ct_attname)
++    if ct_id is None:
++        return None
++    else:
++        model = gfk.get_content_type(id=ct_id, using=obj._state.db).model_class()
++        return (model._meta.pk.to_python(getattr(obj, 'object_id')), model)
++
++print(f"related_instance object_id: {related_instance.object_id} (type: {type(related_instance.object_id)})")
++
++gfk_result = gfk_key_fixed(related_instance)
++print(f"gfk_key result: {gfk_result}")
++print(f"gfk_key result type: {type(gfk_result)}")
++if gfk_result:
++    print(f"gfk_key result[0]: {gfk_result[0]} (type: {type(gfk_result[0])}")
++    print(f"gfk_key result[1]: {gfk_result[1]}")
++
++# Test the object key function
++def obj_key(obj):
++    return (obj.pk, obj.__class__)
++
++print(f"uuid_instance.pk: {uuid_instance.pk} (type: {type(uuid_instance.pk)})")
++
++obj_result = obj_key(uuid_instance)
++print(f"obj_key result: {obj_result}")
++print(f"obj_key result type: {type(obj_result)}")
++if obj_result:
++    print(f"obj_key result[0]: {obj_result[0]} (type: {type(obj_result[0])}")
++    print(f"obj_key result[1]: {obj_result[1]}")
++
++# Compare the keys
++print(f"\n--- Comparing Keys ---")
++print(f"Keys match: {gfk_result == obj_result}")
++if gfk_result and obj_result:
++    print(f"First element match: {gfk_result[0] == obj_result[0]}")
++    print(f"Second element match: {gfk_result[1] == obj_result[1]}")
++
++print("\n=== Fix Verification completed ===")
+diff --git a/test_uuid_gfk.py b/test_uuid_gfk.py
+new file mode 100644
+index 0000000000..fdfab69a68
+--- /dev/null
++++ b/test_uuid_gfk.py
+@@ -0,0 +1,84 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class UUIDRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++    schema_editor.create_model(UUIDRelatedModel)
++
++# Test the issue
++print("=== Testing UUID Primary Key with GenericForeignKey ===")
++
++# Create a UUIDModel instance
++uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++print(f"Created UUIDModel with id: {uuid_instance.id} (type: {type(uuid_instance.id)})")
++
++# Create a UUIDRelatedModel instance that references the UUIDModel
++related_instance = UUIDRelatedModel.objects.create(
++    content_type=ContentType.objects.get_for_model(UUIDModel),
++    object_id=str(uuid_instance.id),  # This is stored as string
++    name="Test Related Model"
++)
++print(f"Created UUIDRelatedModel with object_id: {related_instance.object_id} (type: {type(related_instance.object_id)})")
++
++# Test normal access
++print("\n--- Normal Access ---")
++related_normal = UUIDRelatedModel.objects.get(id=related_instance.id)
++print(f"related_normal.related_obj: {related_normal.related_obj}")
++print(f"related_normal.related_obj.name: {related_normal.related_obj.name if related_normal.related_obj else 'None'}")
++
++# Test prefetch_related
++print("\n--- Prefetch Related ---")
++related_prefetch = UUIDRelatedModel.objects.all().prefetch_related('related_obj').first()
++print(f"related_prefetch.related_obj: {related_prefetch.related_obj}")
++print(f"related_prefetch.related_obj.name: {related_prefetch.related_obj.name if related_prefetch.related_obj else 'None'}")
++
++print("\n=== Test completed ===")
+diff --git a/test_uuid_gfk_fix.py b/test_uuid_gfk_fix.py
+new file mode 100644
+index 0000000000..c70ecea76c
+--- /dev/null
++++ b/test_uuid_gfk_fix.py
+@@ -0,0 +1,105 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++class UUIDRelatedModel(models.Model):
++    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
++    object_id = models.CharField(max_length=255, db_index=True)
++    related_obj = GenericForeignKey('content_type', 'object_id')
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++    schema_editor.create_model(UUIDRelatedModel)
++
++def test_uuid_gfk_prefetch():
++    """Test that prefetch_related works with UUID primary keys in GenericForeignKey."""
++    print("=== Testing UUID GFK Prefetch ===")
++    
++    # Create a UUIDModel instance
++    uuid_instance = UUIDModel.objects.create(name="Test UUID Model")
++    print(f"Created UUIDModel with id: {uuid_instance.id} (type: {type(uuid_instance.id)})")
++    
++    # Create a UUIDRelatedModel instance that references the UUIDModel
++    related_instance = UUIDRelatedModel.objects.create(
++        content_type=ContentType.objects.get_for_model(UUIDModel),
++        object_id=str(uuid_instance.id),  # This is stored as string
++        name="Test Related Model"
++    )
++    print(f"Created UUIDRelatedModel with object_id: {related_instance.object_id} (type: {type(related_instance.object_id)})")
++    
++    # Test normal access (should work)
++    related_normal = UUIDRelatedModel.objects.get(id=related_instance.id)
++    assert related_normal.related_obj is not None
++    assert related_normal.related_obj.name == "Test UUID Model"
++    print("OK Normal access works")
++    
++    # Test prefetch_related (this should now work with the fix)
++    related_prefetch = UUIDRelatedModel.objects.all().prefetch_related('related_obj').first()
++    assert related_prefetch.related_obj is not None
++    assert related_prefetch.related_obj.name == "Test UUID Model"
++    print("OK Prefetch access works")
++    
++    # Test with multiple objects
++    uuid_instance2 = UUIDModel.objects.create(name="Test UUID Model 2")
++    related_instance2 = UUIDRelatedModel.objects.create(
++        content_type=ContentType.objects.get_for_model(UUIDModel),
++        object_id=str(uuid_instance2.id),
++        name="Test Related Model 2"
++    )
++    
++    # Test prefetch with multiple objects
++    related_queryset = UUIDRelatedModel.objects.all().prefetch_related('related_obj')
++    related_list = list(related_queryset)
++    
++    assert len(related_list) == 2
++    assert all(obj.related_obj is not None for obj in related_list)
++    assert set(obj.related_obj.name for obj in related_list) == {"Test UUID Model", "Test UUID Model 2"}
++    print("OK Prefetch with multiple objects works")
++    
++    print("=== All UUID GFK Prefetch tests passed! ===")
++
++if __name__ == "__main__":
++    test_uuid_gfk_prefetch()
+diff --git a/test_uuid_methods.py b/test_uuid_methods.py
+new file mode 100644
+index 0000000000..9f87009524
+--- /dev/null
++++ b/test_uuid_methods.py
+@@ -0,0 +1,75 @@
++import os
++import sys
++import uuid
++
++# Configure Django settings first
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'tests.generic_relations',
++        ],
++        USE_TZ=True,
++    )
++
++import django
++django.setup()
++
++from django.db import models
++from django.contrib.contenttypes.fields import GenericForeignKey
++from django.contrib.contenttypes.models import ContentType
++from django.core.management import call_command
++
++# Create tables
++call_command('migrate', verbosity=0, interactive=False)
++
++# Create a model with UUID primary key in the existing app
++class UUIDModel(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'generic_relations'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(UUIDModel)
++
++# Test UUID field methods
++print("=== Testing UUID Field Methods ===")
++uuid_field = UUIDModel._meta.pk
++print(f"UUID Field: {uuid_field}")
++print(f"UUID Field type: {type(uuid_field)}")
++
++# Test different conversion methods
++test_string = "d1a27b68-94d2-413c-8810-747d605028e4"
++print(f"\nOriginal string: {test_string} (type: {type(test_string)})")
++
++# Test get_prep_value
++prep_value = uuid_field.get_prep_value(test_string)
++print(f"get_prep_value result: {prep_value} (type: {type(prep_value)})")
++
++# Test to_python
++to_python_value = uuid_field.to_python(test_string)
++print(f"to_python result: {to_python_value} (type: {type(to_python_value)})")
++
++# Test direct conversion
++direct_uuid = uuid.UUID(test_string)
++print(f"Direct UUID conversion: {direct_uuid} (type: {type(direct_uuid)})")
++
++# Test if they are equal
++print(f"\nEquality tests:")
++print(f"prep_value == to_python_value: {prep_value == to_python_value}")
++print(f"to_python_value == direct_uuid: {to_python_value == direct_uuid}")
++print(f"prep_value == direct_uuid: {prep_value == direct_uuid}")
++
++print("\n=== Test completed ===")
+diff --git a/tests/generic_relations/tests.py b/tests/generic_relations/tests.py
+index 2e99c5b5cf..4da31820e7 100644
+--- a/tests/generic_relations/tests.py
++++ b/tests/generic_relations/tests.py
+@@ -11,7 +11,6 @@ from .models import (
+     Vegetable,
+ )
+ 
+-
+ class GenericRelationsTests(TestCase):
+     def setUp(self):
+         self.lion = Animal.objects.create(
+@@ -546,7 +545,6 @@ class GenericRelationsTests(TestCase):
+         platypus.tags.remove(weird_tag)
+         self.assertSequenceEqual(platypus.tags.all(), [furry_tag])
+ 
+-
+ class ProxyRelatedModelTest(TestCase):
+     def test_default_behavior(self):
+         """
+@@ -617,7 +615,6 @@ class ProxyRelatedModelTest(TestCase):
+         newrel = ConcreteRelatedModel.objects.get(pk=newrel.pk)
+         self.assertEqual(base, newrel.bases.get())
+ 
+-
+ class TestInitWithNoneArgument(SimpleTestCase):
+ 
+     def test_none_allowed(self):

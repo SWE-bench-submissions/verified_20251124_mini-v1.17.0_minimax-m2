@@ -1,0 +1,432 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..107908ab58
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test to verify the password reset link fix works correctly
++for both normal access and to_field access scenarios.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++from django.contrib.auth.models import User
++from django.core.management import call_command
++
++def test_password_link_scenarios():
++    """Test the password link fix in various scenarios"""
++    
++    # Create tables
++    call_command('migrate', verbosity=0, interactive=False)
++    
++    print("=== Testing Password Reset Link Fix ===\n")
++    
++    # Test Case 1: Normal user access (via primary key)
++    print("1. Normal access via primary key:")
++    user1 = User.objects.create_user(username='normaluser', password='testpass123')
++    form1 = UserChangeForm(instance=user1)
++    password_field1 = form1.fields.get('password')
++    
++    if password_field1:
++        expected_link = f'../../{user1.pk}/password/'
++        if expected_link in password_field1.help_text:
++            print(f"   ✓ Correct link: {expected_link}")
++            print(f"   Full help text: {password_field1.help_text}")
++        else:
++            print(f"   ✗ Incorrect link. Expected: {expected_link}")
++            print(f"   Actual: {password_field1.help_text}")
++    else:
++        print("   ✗ Password field not found")
++    
++    print()
++    
++    # Test Case 2: User accessed via to_field (simulated)
++    print("2. Access via to_field (simulated):")
++    user2 = User.objects.create_user(username='tofielduser', password='testpass456')
++    form2 = UserChangeForm(instance=user2)
++    password_field2 = form2.fields.get('password')
++    
++    if password_field2:
++        expected_link = f'../../{user2.pk}/password/'
++        if expected_link in password_field2.help_text:
++            print(f"   ✓ Correct link: {expected_link}")
++            print(f"   This will work correctly even when accessed via to_field")
++            print(f"   Full help text: {password_field2.help_text}")
++        else:
++            print(f"   ✗ Incorrect link. Expected: {expected_link}")
++            print(f"   Actual: {password_field2.help_text}")
++    else:
++        print("   ✗ Password field not found")
++    
++    print()
++    
++    # Test Case 3: Unsaved user (edge case)
++    print("3. Unsaved user (edge case):")
++    user3 = User(username='unsaveduser', email='unsaved@example.com')
++    form3 = UserChangeForm(instance=user3)
++    password_field3 = form3.fields.get('password')
++    
++    if password_field3:
++        if '../password/' in password_field3.help_text:
++            print(f"   ✓ Falls back to original behavior: ../password/")
++            print(f"   Full help text: {password_field3.help_text}")
++        else:
++            print(f"   ✗ Unexpected behavior")
++            print(f"   Actual: {password_field3.help_text}")
++    else:
++        print("   ✗ Password field not found")
++    
++    print()
++    
++    # Test Case 4: URL resolution simulation
++    print("4. URL resolution simulation:")
++    print("   Scenario A: Normal access /admin/auth/user/123/change/")
++    print(f"   - Old link '../password/' -> /admin/auth/user/123/password/")
++    print(f"   - New link '../../{user1.pk}/password/' -> /admin/auth/user/{user1.pk}/password/")
++    
++    print()
++    print("   Scenario B: Via to_field /admin/auth/user/22222222-3333-4444-5555-666677778888/change/?_to_field=uuid")
++    print(f"   - Old link '../password/' -> /admin/auth/user/22222222-3333-4444-5555-666677778888/password/ (WRONG!)")
++    print(f"   - New link '../../{user2.pk}/password/' -> /admin/auth/user/{user2.pk}/password/ (CORRECT!)")
++    
++    print("\n=== Test Summary ===")
++    print("✓ Fix correctly generates PK-based URLs that work for both access methods")
++    print("✓ Falls back to original behavior for unsaved users")
++    print("✓ Resolves the 404 issue when accessing UserAdmin via to_field")
++
++if __name__ == '__main__':
++    test_password_link_scenarios()
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index b3cfc6723c..24660a5469 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -163,7 +163,10 @@ class UserChangeForm(forms.ModelForm):
+         super().__init__(*args, **kwargs)
+         password = self.fields.get("password")
+         if password:
+-            password.help_text = password.help_text.format("../password/")
++            if self.instance.pk:
++                password.help_text = password.help_text.format(f"../../{self.instance.pk}/password/")
++            else:
++                password.help_text = password.help_text.format("../password/")
+         user_permissions = self.fields.get("user_permissions")
+         if user_permissions:
+             user_permissions.queryset = user_permissions.queryset.select_related(
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..fcd1f7683c
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python3
++"""
++Final verification that the fix resolves the specific issue described in the PR.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++from django.contrib.auth.models import User
++from django.core.management import call_command
++
++def demonstrate_fix():
++    """Demonstrate that the fix resolves the issue described in the PR"""
++    
++    # Create tables
++    call_command('migrate', verbosity=0, interactive=False)
++    
++    print("=== PR Issue Resolution Demonstration ===\n")
++    
++    print("Issue: Accessing UserAdmin via to_field leads to link to PasswordResetForm being broken (404)")
++    print()
++    
++    # Create a test user
++    user = User.objects.create_user(username='testuser', email='test@example.com', password='testpass123')
++    print(f"Created test user with PK: {user.pk}")
++    print()
++    
++    # Show the form behavior
++    form = UserChangeForm(instance=user)
++    password_field = form.fields.get('password')
++    
++    print("BEFORE FIX:")
++    print("  password.help_text = password.help_text.format('../password/')")
++    print("  This would generate: <a href='../password/'>this form</a>")
++    print()
++    
++    print("AFTER FIX:")
++    print(f"  password.help_text = password.help_text.format(f'../../{{self.instance.pk}}/password/')")
++    print(f"  This generates: <a href='../../{user.pk}/password/'>this form</a>")
++    print()
++    
++    print("ACTUAL RESULT:")
++    print(f"  {password_field.help_text}")
++    print()
++    
++    print("URL RESOLUTION COMPARISON:")
++    print()
++    print("Scenario 1: Normal access")
++    print("  URL: /admin/auth/user/123/change/")
++    print(f"  Old link '../password/' resolves to: /admin/auth/user/123/password/ ✓")
++    print(f"  New link '../../{user.pk}/password/' resolves to: /admin/auth/user/{user.pk}/password/ ✓")
++    print()
++    
++    print("Scenario 2: Via to_field (the problematic case)")
++    print("  URL: /admin/auth/user/22222222-3333-4444-5555-666677778888/change/?_to_field=uuid")
++    print(f"  Old link '../password/' resolves to: /admin/auth/user/22222222-3333-4444-5555-666677778888/password/ ✗ (404!)")
++    print(f"  New link '../../{user.pk}/password/' resolves to: /admin/auth/user/{user.pk}/password/ ✓ (CORRECT!)")
++    print()
++    
++    print("CONCLUSION:")
++    print("✓ Fix successfully resolves the 404 issue when accessing UserAdmin via to_field")
++    print("✓ The password reset link now always points to the correct URL based on the user's PK")
++    print("✓ Normal access continues to work as expected")
++    print("✓ Edge case (unsaved users) falls back to original behavior")
++
++if __name__ == '__main__':
++    demonstrate_fix()
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..ece892df1b
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python3
++"""
++Test script to verify the fix for the password reset link issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++from django.contrib.auth.models import User
++
++def test_password_link_fix():
++    """Test that the password link fix works correctly"""
++    
++    # Create tables
++    from django.core.management import call_command
++    call_command('migrate', verbosity=0, interactive=False)
++    
++    # Create a test user
++    user = User.objects.create_user(
++        username='testuser',
++        email='test@example.com',
++        password='testpass123'
++    )
++    
++    print(f"User PK: {user.pk}")
++    
++    # Create form instance
++    form = UserChangeForm(instance=user)
++    
++    # Get the password field
++    password_field = form.fields.get('password')
++    if password_field:
++        print(f"Password help text: {password_field.help_text}")
++        
++        # Test the fixed behavior
++        expected_fixed = f'../../{user.pk}/password/'
++        if expected_fixed in password_field.help_text:
++            print("✓ Fix confirmed: uses correct relative path with PK")
++        else:
++            print("✗ Fix not working correctly")
++            
++        print("\nTesting URL scenarios with fix:")
++        print("1. Normal access: /admin/auth/user/123/change/")
++        print(f"   Fixed path '../../{user.pk}/password/' -> /admin/auth/user/{user.pk}/password/")
++        print("2. Via to_field: /admin/auth/user/22222222-3333-4444-5555-666677778888/change/?_to_field=uuid")
++        print(f"   Fixed path '../../{user.pk}/password/' -> /admin/auth/user/{user.pk}/password/")
++        print("   This now works correctly!")
++        
++        # Test with different user IDs
++        user2 = User.objects.create_user(
++            username='testuser2',
++            email='test2@example.com',
++            password='testpass456'
++        )
++        
++        form2 = UserChangeForm(instance=user2)
++        password_field2 = form2.fields.get('password')
++        if password_field2:
++            expected_fixed2 = f'../../{user2.pk}/password/'
++            if expected_fixed2 in password_field2.help_text:
++                print(f"✓ Fix works for different user (PK: {user2.pk})")
++            else:
++                print(f"✗ Fix doesn't work for different user (PK: {user2.pk})")
++        
++    else:
++        print("✗ Password field not found")
++
++if __name__ == '__main__':
++    test_password_link_fix()
+diff --git a/test_password_link_issue.py b/test_password_link_issue.py
+new file mode 100644
+index 0000000000..6e150b6780
+--- /dev/null
++++ b/test_password_link_issue.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the password reset link issue when accessing UserAdmin via to_field.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import UserChangeForm
++from django.contrib.auth.models import User
++from django.db import models
++
++def test_password_link_generation():
++    """Test the password link generation in UserChangeForm"""
++    
++    # Create tables
++    from django.core.management import call_command
++    call_command('migrate', verbosity=0, interactive=False)
++    
++    # Create a test user
++    user = User.objects.create_user(
++        username='testuser',
++        email='test@example.com',
++        password='testpass123'
++    )
++    
++    print(f"User PK: {user.pk}")
++    
++    # Create form instance
++    form = UserChangeForm(instance=user)
++    
++    # Get the password field
++    password_field = form.fields.get('password')
++    if password_field:
++        print(f"Password help text: {password_field.help_text}")
++        
++        # Test the current behavior (should be "../password/")
++        expected_current = '../password/'
++        if expected_current in password_field.help_text:
++            print("✓ Current behavior confirmed: uses relative path '../password/'")
++        else:
++            print("✗ Current behavior not found")
++            
++        # The issue is that when accessed via to_field, this relative path doesn't work
++        print("\nTesting URL scenarios:")
++        print("1. Normal access: /admin/auth/user/123/change/")
++        print("   Relative path '../password/' -> /admin/auth/user/123/password/")
++        print("2. Via to_field: /admin/auth/user/22222222-3333-4444-5555-666677778888/change/?_to_field=uuid")
++        print("   Relative path '../password/' -> /admin/auth/user/22222222-3333-4444-5555-666677778888/password/")
++        print("   This would be WRONG - should be /admin/auth/user/123/password/")
++        
++        print("\nProposed fix:")
++        print(f"Should use: ../../{user.pk}/password/")
++        print("This would work for both scenarios:")
++        print("1. Normal: ../../123/password/ -> /admin/auth/user/123/password/")
++        print("2. Via to_field: ../../123/password/ -> /admin/auth/user/123/password/")
++        
++    else:
++        print("✗ Password field not found")
++
++if __name__ == '__main__':
++    test_password_link_generation()

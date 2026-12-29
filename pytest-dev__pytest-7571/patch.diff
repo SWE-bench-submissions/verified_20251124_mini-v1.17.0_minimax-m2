@@ -1,0 +1,383 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..6e2ad453c
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,70 @@
++"""Comprehensive test for the caplog fixture fix."""
++import logging
++import pytest
++
++def test_handler_level_restoration(caplog):
++    """Test that handler level is restored between tests."""
++    print(f"Initial handler level: {caplog.handler.level}")
++    caplog.set_level(42)
++    print(f"Handler level after set_level: {caplog.handler.level}")
++    assert caplog.handler.level == 42
++
++def test_handler_level_restored_in_next_test(caplog):
++    """Test that handler level was restored in the next test."""
++    print(f"Handler level in next test: {caplog.handler.level}")
++    # The handler level should be restored to its original value (0 for NOTSET)
++    assert caplog.handler.level == 0
++
++def test_logger_level_restoration(caplog):
++    """Test that logger levels are still restored correctly."""
++    import logging
++    logger = logging.getLogger("test_logger")
++    original_level = logger.level
++    print(f"Original logger level: {original_level}")
++    
++    caplog.set_level(logging.DEBUG, logger="test_logger")
++    print(f"Logger level after set_level: {logger.level}")
++    assert logger.level == logging.DEBUG
++
++def test_logger_level_restored_in_next_test(caplog):
++    """Test that logger level was restored in the next test."""
++    import logging
++    logger = logging.getLogger("test_logger")
++    print(f"Logger level in next test: {logger.level}")
++    # The logger level should be restored to its original value
++    assert logger.level == logging.NOTSET
++
++def test_multiple_set_level_calls(caplog):
++    """Test that multiple set_level calls work correctly."""
++    initial_handler_level = caplog.handler.level
++    print(f"Initial handler level: {initial_handler_level}")
++    
++    caplog.set_level(10)
++    print(f"Handler level after first set_level: {caplog.handler.level}")
++    assert caplog.handler.level == 10
++    
++    caplog.set_level(20)
++    print(f"Handler level after second set_level: {caplog.handler.level}")
++    assert caplog.handler.level == 20
++
++def test_multiple_set_level_restoration(caplog):
++    """Test that handler level is restored correctly after multiple set_level calls."""
++    print(f"Handler level after multiple set_level calls: {caplog.handler.level}")
++    # Should be restored to the original level, not the last set level
++    assert caplog.handler.level == 0
++
++def test_at_level_context_manager(caplog):
++    """Test that at_level context manager still works correctly."""
++    initial_handler_level = caplog.handler.level
++    print(f"Initial handler level: {initial_handler_level}")
++    
++    with caplog.at_level(30):
++        print(f"Handler level inside context: {caplog.handler.level}")
++        assert caplog.handler.level == 30
++    
++    print(f"Handler level after context: {caplog.handler.level}")
++    # Should be restored to original level
++    assert caplog.handler.level == initial_handler_level
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 000000000..73ececa4d
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,33 @@
++import logging
++import pytest
++
++def test_check_default_levels():
++    """Check what the default log levels are."""
++    print(f"Default root logger level: {logging.getLogger().level}")
++    
++    # Create a mock item for testing
++    class MockItem:
++        def __init__(self):
++            self._store = {}
++    
++    item = MockItem()
++    
++    # Create a handler and add it to the store
++    import _pytest.logging
++    handler = _pytest.logging.LogCaptureHandler()
++    item._store[_pytest.logging.caplog_handler_key] = handler
++    
++    caplog_fixture = _pytest.logging.LogCaptureFixture(item)
++    
++    print(f"Initial handler level: {handler.level}")
++    
++    # Test setting level
++    caplog_fixture.set_level(logging.INFO)
++    print(f"Handler level after set_level: {handler.level}")
++    
++    # Test finalizing
++    caplog_fixture._finalize()
++    print(f"Handler level after finalize: {handler.level}")
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/debug_test2.py b/debug_test2.py
+new file mode 100644
+index 000000000..626280167
+--- /dev/null
++++ b/debug_test2.py
+@@ -0,0 +1,17 @@
++import logging
++import pytest
++
++def test1(caplog):
++    print(f"Before set_level - root logger: {logging.getLogger().level}, handler: {caplog.handler.level}")
++    caplog.set_level(logging.INFO)
++    print(f"After set_level - root logger: {logging.getLogger().level}, handler: {caplog.handler.level}")
++    logging.info('log from test1')
++    assert 0  # Force failure
++
++def test2(caplog):
++    print(f"In test2 - root logger: {logging.getLogger().level}, handler: {caplog.handler.level}")
++    logging.info('log from test2')
++    assert 0  # Force failure
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 000000000..8f55c1859
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,31 @@
++"""Test edge cases for the caplog fixture fix."""
++import pytest
++
++def test_multiple_set_level_same_logger(caplog):
++    """Test that multiple set_level calls on same logger work correctly."""
++    initial_handler = caplog.handler.level
++    initial_logger = caplog._initial_logger_levels.get(None, 30)  # root logger
++    
++    # First set_level call
++    caplog.set_level(10)
++    assert caplog.handler.level == 10
++    assert caplog._initial_handler_level == initial_handler
++    
++    # Second set_level call should not overwrite the saved initial level
++    caplog.set_level(20)
++    assert caplog.handler.level == 20
++    assert caplog._initial_handler_level == initial_handler  # Should still be the original
++
++def test_no_set_level_calls(caplog):
++    """Test that tests without set_level calls work correctly."""
++    # This test should not call set_level at all
++    assert caplog._initial_handler_level is None
++    # Handler should maintain its default level
++
++def test_handler_level_restored_after_no_set_level(caplog):
++    """Test that handler level is not affected when no set_level was called."""
++    # This should pass because we didn't modify anything
++    assert True
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..5931354bd
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,11 @@
++"""Test the exact scenario from the PR description."""
++import pytest
++
++def test_foo(caplog):
++    caplog.set_level(42)
++
++def test_bar(caplog):
++    print(caplog.handler.level)
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..571c3db30
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,29 @@
++"""Final verification that the caplog fixture issue is completely resolved."""
++import pytest
++
++def test_original_issue_reproduction(caplog):
++    """Test the exact scenario from the PR description."""
++    caplog.set_level(42)
++
++def test_original_issue_verification(caplog):
++    """Verify that the handler level was restored (should print 0, not 42)."""
++    print(f"Handler level: {caplog.handler.level}")
++    assert caplog.handler.level == 0, f"Expected 0, got {caplog.handler.level}"
++
++def test_logger_level_still_works(caplog):
++    """Verify that logger level restoration still works."""
++    import logging
++    logger = logging.getLogger("test_logger")
++    original_level = logger.level
++    
++    caplog.set_level(logging.DEBUG, logger="test_logger")
++    assert logger.level == logging.DEBUG
++
++def test_logger_level_restored(caplog):
++    """Verify that logger level was restored."""
++    import logging
++    logger = logging.getLogger("test_logger")
++    assert logger.level == logging.NOTSET
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/fix_logging.py b/fix_logging.py
+new file mode 100644
+index 000000000..4904184cb
+--- /dev/null
++++ b/fix_logging.py
+@@ -0,0 +1,94 @@
++import re
++
++# Read the file
++with open('/testbed/src/_pytest/logging.py', 'r') as f:
++    content = f.read()
++
++# Fix 1: Add _initial_handler_level to __init__
++old_init = '''    def __init__(self, item: nodes.Node) -> None:
++        """Creates a new funcarg."""
++        self._item = item
++        # dict of log name -> log level
++        self._initial_logger_levels = {}  # type: Dict[Optional[str], int]'''
++
++new_init = '''    def __init__(self, item: nodes.Node) -> None:
++        """Creates a new funcarg."""
++        self._item = item
++        # dict of log name -> log level
++        self._initial_logger_levels = {}  # type: Dict[Optional[str], int]
++        # store initial handler level to restore later
++        self._initial_handler_level = None  # type: Optional[int]'''
++
++content = content.replace(old_init, new_init)
++
++# Fix 2: Update _finalize to restore handler level
++old_finalize = '''    def _finalize(self) -> None:
++        """Finalizes the fixture.
++
++        This restores the log levels changed by :meth:`set_level`.
++        """
++        # restore log levels
++        for logger_name, level in self._initial_logger_levels.items():
++            logger = logging.getLogger(logger_name)
++            logger.setLevel(level)'''
++
++new_finalize = '''    def _finalize(self) -> None:
++        """Finalizes the fixture.
++
++        This restores the log levels changed by :meth:`set_level`.
++        """
++        # restore log levels
++        for logger_name, level in self._initial_logger_levels.items():
++            logger = logging.getLogger(logger_name)
++            logger.setLevel(level)
++        # restore handler level
++        if self._initial_handler_level is not None:
++            self.handler.setLevel(self._initial_handler_level)'''
++
++content = content.replace(old_finalize, new_finalize)
++
++# Fix 3: Update set_level to save handler level
++old_set_level = '''    def set_level(self, level: Union[int, str], logger: Optional[str] = None) -> None:
++        """Sets the level for capturing of logs. The level will be restored to its previous value at the end of
++        the test.
++
++        :param int level: the logger to level.
++        :param str logger: the logger to update the level. If not given, the root logger level is updated.
++
++        .. versionchanged:: 3.4
++            The levels of the loggers changed by this function will be restored to their initial values at the
++            end of the test.
++        """
++        logger_obj = logging.getLogger(logger)
++        # save the original log-level to restore it during teardown
++        self._initial_logger_levels.setdefault(logger, logger_obj.level)
++        logger_obj.setLevel(level)
++        self.handler.setLevel(level)'''
++
++new_set_level = '''    def set_level(self, level: Union[int, str], logger: Optional[str] = None) -> None:
++        """Sets the level for capturing of logs. The level will be restored to its previous value at the end of
++        the test.
++
++        :param int level: the logger to level.
++        :param str logger: the logger to update the level. If not given, the root logger level is updated.
++
++        .. versionchanged:: 3.4
++            The levels of the loggers changed by this function will be restored to their initial values at the
++            end of the test.
++        """
++        logger_obj = logging.getLogger(logger)
++        # save the original log-level to restore it during teardown
++        self._initial_logger_levels.setdefault(logger, logger_obj.level)
++        logger_obj.setLevel(level)
++        # save the original handler level to restore it during teardown
++        if self._initial_handler_level is None:
++            self._initial_handler_level = self.handler.level
++        self.handler.setLevel(level)'''
++
++content = content.replace(old_set_level, new_set_level)
++
++# Write the file back
++with open('/testbed/src/_pytest/logging.py', 'w') as f:
++    f.write(content)
++
++print("Fixed the logging.py file")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..e636dd639
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++"""Test script to reproduce the caplog fixture issue."""
++import pytest
++
++def test_foo(caplog):
++    print("In test_foo, setting level to 42")
++    caplog.set_level(42)
++    print(f"Handler level after set_level: {caplog.handler.level}")
++
++def test_bar(caplog):
++    print(f"Handler level in test_bar: {caplog.handler.level}")
++    if caplog.handler.level == 42:
++        print("BUG: Handler level was not restored!")
++    else:
++        print("OK: Handler level was restored")
++
++if __name__ == "__main__":
++    pytest.main([__file__, "-v", "-s"])
+diff --git a/src/_pytest/logging.py b/src/_pytest/logging.py
+index 11031f2f2..afd44ca6b 100644
+--- a/src/_pytest/logging.py
++++ b/src/_pytest/logging.py
+@@ -346,6 +346,8 @@ class LogCaptureFixture:
+         self._item = item
+         # dict of log name -> log level
+         self._initial_logger_levels = {}  # type: Dict[Optional[str], int]
++        # store initial handler level to restore later
++        self._initial_handler_level = None  # type: Optional[int]
+ 
+     def _finalize(self) -> None:
+         """Finalizes the fixture.
+@@ -356,6 +358,9 @@ class LogCaptureFixture:
+         for logger_name, level in self._initial_logger_levels.items():
+             logger = logging.getLogger(logger_name)
+             logger.setLevel(level)
++        # restore handler level
++        if self._initial_handler_level is not None:
++            self.handler.setLevel(self._initial_handler_level)
+ 
+     @property
+     def handler(self) -> LogCaptureHandler:
+@@ -434,6 +439,9 @@ class LogCaptureFixture:
+         # save the original log-level to restore it during teardown
+         self._initial_logger_levels.setdefault(logger, logger_obj.level)
+         logger_obj.setLevel(level)
++        # save the original handler level to restore it during teardown
++        if self._initial_handler_level is None:
++            self._initial_handler_level = self.handler.level
+         self.handler.setLevel(level)
+ 
+     @contextmanager

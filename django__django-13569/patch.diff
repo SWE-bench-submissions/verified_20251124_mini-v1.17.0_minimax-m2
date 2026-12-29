@@ -1,0 +1,688 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 04e430a42e..143ca802b7 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -129,8 +129,10 @@ class SQLCompiler:
+             # Skip References to the select clause, as all expressions in the
+             # select clause are already part of the group by.
+             if not is_ref:
+-                expressions.extend(expr.get_group_by_cols())
+-        having_group_by = self.having.get_group_by_cols() if self.having else ()
++                expressions.extend([
++                    exp for exp in expr.get_group_by_cols()
++                    if not isinstance(exp, Random)
++                ])
+         for expr in having_group_by:
+             expressions.append(expr)
+         result = []
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..a4e10beb2a
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,51 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define models
++class Thing(models.Model):
++    class Meta:
++        app_label = 'test_app'
++
++class Related(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Thing)
++    schema_editor.create_model(Related)
++
++# Create test data
++t = Thing.objects.create()
++r1 = Related.objects.create(thing=t)
++r2 = Related.objects.create(thing=t)
++
++print("=== Testing the issue ===")
++print("Data created: 1 Thing, 2 Related objects")
++
++# Test the problematic query
++query = Thing.objects.annotate(rc=Count('related_set')).order_by('?').values('id', 'rc')
++print(f"Query: {query.query}")
++print(f"Result: {list(query)}")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..fe03f8b052
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,91 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Import existing Django test models
++from tests.aggregation.models import Author, Book
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author = Author.objects.create(name='Test Author', age=30)
++book1 = Book.objects.create(name='Book 1', pages=100, rating=4.5, price=10.00, contact=author, pubdate='2023-01-01')
++book2 = Book.objects.create(name='Book 2', pages=200, rating=4.0, price=15.00, contact=author, pubdate='2023-01-02')
++
++print("=== Testing SQL generation for order_by('?') with aggregation ===")
++
++print("\n=== Test Case 1: Normal aggregation (should work) ===")
++query1 = Author.objects.annotate(book_count=Count('book_set')).order_by('book_count').values('id', 'book_count')
++sql1 = str(query1.query)
++print(f"SQL: {sql1}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql1}")
++
++print("\n=== Test Case 2: Aggregation with order_by('?') (the fixed case) ===")
++query2 = Author.objects.annotate(book_count=Count('book_set')).order_by('?').values('id', 'book_count')
++sql2 = str(query2.query)
++print(f"SQL: {sql2}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql2}")
++
++print("\n=== Test Case 3: Aggregation with order_by('book_set') (should break grouping) ===")
++query3 = Author.objects.annotate(book_count=Count('book_set')).order_by('book_set').values('id', 'book_count')
++sql3 = str(query3.query)
++print(f"SQL: {sql3}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql3}")
++
++print("\n=== Results ===")
++print(f"Test Case 1 (order_by='book_count'): RANDOM in GROUP BY = {'RANDOM()' in sql1}")
++print(f"Test Case 2 (order_by='?'): RANDOM in GROUP BY = {'RANDOM()' in sql2}")
++print(f"Test Case 3 (order_by='book_set'): RANDOM in GROUP BY = {'RANDOM()' in sql3}")
++
++print("\n=== Expected behavior ===")
++print("Test Case 1: Should NOT have RANDOM in GROUP BY (✓)")
++print("Test Case 2: Should NOT have RANDOM in GROUP BY after fix (✓)")
++print("Test Case 3: May have book_set field in GROUP BY (expected)")
++
++if 'RANDOM()' not in sql2:
++    print("\n🎉 SUCCESS: The fix works! order_by('?') no longer adds RANDOM() to GROUP BY")
++else:
++    print("\n❌ FAILURE: The fix didn't work. RANDOM() is still in GROUP BY")
++
++# Test the actual execution
++print("\n=== Testing actual query execution ===")
++try:
++    result1 = list(query1)
++    print(f"Test Case 1 result: {result1}")
++except Exception as e:
++    print(f"Test Case 1 failed: {e}")
++
++try:
++    result2 = list(query2)
++    print(f"Test Case 2 result: {result2}")
++except Exception as e:
++    print(f"Test Case 2 failed: {e}")
++
++try:
++    result3 = list(query3)
++    print(f"Test Case 3 result: {result3}")
++except Exception as e:
++    print(f"Test Case 3 failed: {e}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..8b8a25dd07
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,72 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define models exactly as in the PR description
++class Thing(models.Model):
++    class Meta:
++        app_label = 'test_app'
++
++class Related(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Thing)
++    schema_editor.create_model(Related)
++
++# Create test data exactly as in the PR description
++t = Thing.objects.create()
++rs = [Related.objects.create(thing=t) for _ in range(2)]
++
++print("=== Testing the fix for order_by('?') breaking aggregation ===")
++print("Data created: 1 Thing, 2 Related objects")
++
++print("\n=== Test Case 1: Normal aggregation with order_by on annotated field ===")
++query1 = Thing.objects.annotate(rc=Count('related_set')).order_by('rc').values('id', 'rc')
++print(f"Query: {query1.query}")
++result1 = list(query1)
++print(f"Result: {result1}")
++
++print("\n=== Test Case 2: Aggregation with order_by on related field ===")
++query2 = Thing.objects.annotate(rc=Count('related_set')).order_by('related_set').values('id', 'rc')
++print(f"Query: {query2.query}")
++result2 = list(query2)
++print(f"Result: {result2}")
++
++print("\n=== Test Case 3: Aggregation with order_by('?') - THE FIXED CASE ===")
++query3 = Thing.objects.annotate(rc=Count('related_set')).order_by('?').values('id', 'rc')
++print(f"Query: {query3.query}")
++result3 = list(query3)
++print(f"Result: {result3}")
++
++print("\n=== Expected behavior ===")
++print("Test Case 1 should return: [{'id': 1, 'rc': 2}]")
++print("Test Case 2 should return: [{'id': 1, 'rc': 1}, {'id': 1, 'rc': 1}] (2 rows due to join)")
++print("Test Case 3 should return: [{'id': 1, 'rc': 2}] (same as Test Case 1, random shouldn't affect grouping)")
++
++print("\n=== Checking the SQL query structure ===")
++print("Before fix, Test Case 3 would include RANDOM() in GROUP BY")
++print("After fix, Test Case 3 should NOT include RANDOM() in GROUP BY")
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..43195fac8a
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,76 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define models
++class Reporter(models.Model):
++    first_name = models.CharField(max_length=30)
++    last_name = models.CharField(max_length=30)
++    email = models.EmailField()
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Article(models.Model):
++    headline = models.CharField(max_length=100)
++    pub_date = models.DateField()
++    reporter = models.ForeignKey(Reporter, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Reporter)
++    schema_editor.create_model(Article)
++
++# Create test data
++r = Reporter.objects.create(first_name='John', last_name='Smith', email='john@example.com')
++a1 = Article.objects.create(headline='Article 1', pub_date='2023-01-01', reporter=r)
++a2 = Article.objects.create(headline='Article 2', pub_date='2023-01-02', reporter=r)
++
++print("=== Testing the issue ===")
++print("Data created: 1 Reporter, 2 Articles")
++
++print("\n=== Test Case 1: Normal aggregation with order_by on annotated field ===")
++query1 = Reporter.objects.annotate(ac=Count('article_set')).order_by('ac').values('id', 'ac')
++print(f"Query: {query1.query}")
++result1 = list(query1)
++print(f"Result: {result1}")
++
++print("\n=== Test Case 2: Aggregation with order_by on related field ===")
++query2 = Reporter.objects.annotate(ac=Count('article_set')).order_by('article_set').values('id', 'ac')
++print(f"Query: {query2.query}")
++result2 = list(query2)
++print(f"Result: {result2}")
++
++print("\n=== Test Case 3: Aggregation with order_by('?') - THE PROBLEMATIC CASE ===")
++query3 = Reporter.objects.annotate(ac=Count('article_set')).order_by('?').values('id', 'ac')
++print(f"Query: {query3.query}")
++result3 = list(query3)
++print(f"Result: {result3}")
++
++print("\n=== Expected behavior ===")
++print("Test Case 1 should return: [{'id': 1, 'ac': 2}]")
++print("Test Case 2 should return: [{'id': 1, 'ac': 1}, {'id': 1, 'ac': 1}] (2 rows due to join)")
++print("Test Case 3 should return: [{'id': 1, 'ac': 2}] (same as Test Case 1, random shouldn't affect grouping)")
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..3274653997
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,68 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define models
++class Thing(models.Model):
++    class Meta:
++        app_label = 'test_app'
++
++class Related(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE)
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Thing)
++    schema_editor.create_model(Related)
++
++# Create test data
++t = Thing.objects.create()
++rs = [Related.objects.create(thing=t) for _ in range(2)]
++
++print("=== Test Case 1: Normal aggregation with order_by on annotated field ===")
++query1 = Thing.objects.annotate(rc=Count('related_set')).order_by('rc').values('id', 'rc')
++print(f"Query: {query1.query}")
++result1 = list(query1)
++print(f"Result: {result1}")
++print()
++
++print("=== Test Case 2: Aggregation with order_by on related field ===")
++query2 = Thing.objects.annotate(rc=Count('related_set')).order_by('related_set').values('id', 'rc')
++print(f"Query: {query2.query}")
++result2 = list(query2)
++print(f"Result: {result2}")
++print()
++
++print("=== Test Case 3: Aggregation with order_by('?') - THE PROBLEMATIC CASE ===")
++query3 = Thing.objects.annotate(rc=Count('related_set')).order_by('?').values('id', 'rc')
++print(f"Query: {query3.query}")
++result3 = list(query3)
++print(f"Result: {result3}")
++print()
++
++print("=== Expected behavior ===")
++print("Test Case 1 should return: [{'id': 1, 'rc': 2}]")
++print("Test Case 2 should return: [{'id': 1, 'rc': 1}, {'id': 1, 'rc': 1}] (2 rows due to join)")
++print("Test Case 3 should return: [{'id': 1, 'rc': 2}] (same as Test Case 1, random shouldn't affect grouping)")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..82d63cdcf7
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,82 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.test import TestCase
++from django.db import models
++from django.db.models import Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        TEST_RUNNER='django.test.runner.DiscoverRunner',
++    )
++    django.setup()
++
++# Define models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the test case
++class OrderByRandomTest(TestCase):
++    def setUp(self):
++        self.author = Author.objects.create(name='Test Author')
++        Book.objects.create(title='Book 1', author=self.author)
++        Book.objects.create(title='Book 2', author=self.author)
++    
++    def test_order_by_random_with_annotation(self):
++        """Test that order_by('?') doesn't break aggregation"""
++        # This should work - normal aggregation
++        query1 = Author.objects.annotate(book_count=Count('books')).order_by('book_count').values('id', 'book_count')
++        sql1 = str(query1.query)
++        result1 = list(query1)
++        
++        # This is the problematic case - aggregation with order_by('?')
++        query2 = Author.objects.annotate(book_count=Count('books')).order_by('?').values('id', 'book_count')
++        sql2 = str(query2.query)
++        result2 = list(query2)
++        
++        print(f"Normal aggregation SQL: {sql1}")
++        print(f"Random order SQL: {sql2}")
++        print(f"Normal result: {result1}")
++        print(f"Random result: {result2}")
++        
++        # Check that RANDOM() is not in GROUP BY for the random order case
++        random_in_group_by = 'RANDOM()' in sql2 and 'GROUP BY' in sql2
++        
++        self.assertFalse(random_in_group_by, "RANDOM() should not be in GROUP BY clause")
++        self.assertEqual(result2, [{'id': self.author.id, 'book_count': 2}])
++
++# Run the test
++if __name__ == '__main__':
++    import unittest
++    
++    # Create test suite
++    suite = unittest.TestLoader().loadTestsFromTestCase(OrderByRandomTest)
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
++    
++    # Exit with appropriate code
++    sys.exit(0 if result.wasSuccessful() else 1)
+diff --git a/test_sql.py b/test_sql.py
+new file mode 100644
+index 0000000000..5088f16828
+--- /dev/null
++++ b/test_sql.py
+@@ -0,0 +1,81 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define models
++class Thing(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Related(models.Model):
++    thing = models.ForeignKey(Thing, on_delete=models.CASCADE, related_name='related')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Thing)
++    schema_editor.create_model(Related)
++
++# Create test data
++t = Thing.objects.create(name='Test')
++r1 = Related.objects.create(thing=t)
++r2 = Related.objects.create(thing=t)
++
++print("=== Testing SQL generation for order_by('?') with aggregation ===")
++
++print("\n=== Test Case 1: Normal aggregation (should work) ===")
++query1 = Thing.objects.annotate(rc=Count('related')).order_by('rc').values('id', 'rc')
++sql1 = str(query1.query)
++print(f"SQL: {sql1}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql1}")
++
++print("\n=== Test Case 2: Aggregation with order_by('?') (the fixed case) ===")
++query2 = Thing.objects.annotate(rc=Count('related')).order_by('?').values('id', 'rc')
++sql2 = str(query2.query)
++print(f"SQL: {sql2}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql2}")
++
++print("\n=== Test Case 3: Aggregation with order_by('related') (should break grouping) ===")
++query3 = Thing.objects.annotate(rc=Count('related')).order_by('related').values('id', 'rc')
++sql3 = str(query3.query)
++print(f"SQL: {sql3}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql3}")
++
++print("\n=== Results ===")
++print(f"Test Case 1 (order_by='rc'): RANDOM in GROUP BY = {'RANDOM()' in sql1}")
++print(f"Test Case 2 (order_by='?'): RANDOM in GROUP BY = {'RANDOM()' in sql2}")
++print(f"Test Case 3 (order_by='related'): RANDOM in GROUP BY = {'RANDOM()' in sql3}")
++
++print("\n=== Expected behavior ===")
++print("Test Case 1: Should NOT have RANDOM in GROUP BY (✓)")
++print("Test Case 2: Should NOT have RANDOM in GROUP BY after fix (✓)")
++print("Test Case 3: May have related field in GROUP BY (expected)")
++
++if 'RANDOM()' not in sql2:
++    print("\n🎉 SUCCESS: The fix works! order_by('?') no longer adds RANDOM() to GROUP BY")
++else:
++    print("\n❌ FAILURE: The fix didn't work. RANDOM() is still in GROUP BY")
+diff --git a/test_sql_fix.py b/test_sql_fix.py
+new file mode 100644
+index 0000000000..5be233bf51
+--- /dev/null
++++ b/test_sql_fix.py
+@@ -0,0 +1,102 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author = Author.objects.create(name='Test Author')
++Book.objects.create(title='Book 1', author=author)
++Book.objects.create(title='Book 2', author=author)
++
++print("=== Testing SQL generation for order_by('?') with aggregation ===")
++
++print("\n=== Test Case 1: Normal aggregation (should work) ===")
++query1 = Author.objects.annotate(book_count=Count('books')).order_by('book_count').values('id', 'book_count')
++sql1 = str(query1.query)
++print(f"SQL: {sql1}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql1}")
++
++print("\n=== Test Case 2: Aggregation with order_by('?') (the fixed case) ===")
++query2 = Author.objects.annotate(book_count=Count('books')).order_by('?').values('id', 'book_count')
++sql2 = str(query2.query)
++print(f"SQL: {sql2}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql2}")
++
++print("\n=== Test Case 3: Aggregation with order_by('books') (should break grouping) ===")
++query3 = Author.objects.annotate(book_count=Count('books')).order_by('books').values('id', 'book_count')
++sql3 = str(query3.query)
++print(f"SQL: {sql3}")
++print(f"Contains RANDOM in GROUP BY: {'RANDOM()' in sql3}")
++
++print("\n=== Results ===")
++print(f"Test Case 1 (order_by='book_count'): RANDOM in GROUP BY = {'RANDOM()' in sql1}")
++print(f"Test Case 2 (order_by='?'): RANDOM in GROUP BY = {'RANDOM()' in sql2}")
++print(f"Test Case 3 (order_by='books'): RANDOM in GROUP BY = {'RANDOM()' in sql3}")
++
++print("\n=== Expected behavior ===")
++print("Test Case 1: Should NOT have RANDOM in GROUP BY (✓)")
++print("Test Case 2: Should NOT have RANDOM in GROUP BY after fix (✓)")
++print("Test Case 3: May have books field in GROUP BY (expected)")
++
++if 'RANDOM()' not in sql2:
++    print("\n🎉 SUCCESS: The fix works! order_by('?') no longer adds RANDOM() to GROUP BY")
++else:
++    print("\n❌ FAILURE: The fix didn't work. RANDOM() is still in GROUP BY")
++
++# Test the actual execution
++print("\n=== Testing actual query execution ===")
++try:
++    result1 = list(query1)
++    print(f"Test Case 1 result: {result1}")
++except Exception as e:
++    print(f"Test Case 1 failed: {e}")
++
++try:
++    result2 = list(query2)
++    print(f"Test Case 2 result: {result2}")
++except Exception as e:
++    print(f"Test Case 2 failed: {e}")
++
++try:
++    result3 = list(query3)
++    print(f"Test Case 3 result: {result3}")
++except Exception as e:
++    print(f"Test Case 3 failed: {e}")

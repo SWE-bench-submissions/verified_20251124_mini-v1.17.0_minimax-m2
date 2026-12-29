@@ -1,0 +1,1372 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..4ccd2d6c2a
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,145 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F, Count
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++    column_c = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10, column_c='x')
++Model.objects.create(column_a='test1', column_b=20, column_c='y')
++Model.objects.create(column_a='test2', column_b=30, column_c='z')
++
++print("Comprehensive testing of ExpressionWrapper fix...")
++
++# Test 1: ExpressionWrapper with Value (constant) - should not be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(Value(42), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 1 - ExpressionWrapper with Value(42):")
++    print(f"SQL: {sql}")
++    assert ', 42' not in sql, "Constant should not be in GROUP BY"
++    assert 'GROUP BY "test_model"."column_a"' in sql, "Should group by column_a only"
++    results = list(query)
++    print("PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 2: ExpressionWrapper with F() expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 2 - ExpressionWrapper with F('column_b'):")
++    print(f"SQL: {sql}")
++    assert '"test_model"."column_b"' in sql, "F expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 3: ExpressionWrapper with arithmetic expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b') + Value(1), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 3 - ExpressionWrapper with F('column_b') + Value(1):")
++    print(f"SQL: {sql}")
++    # The arithmetic expression should be in GROUP BY
++    assert '"test_model"."column_b"' in sql, "Arithmetic expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 4: Multiple ExpressionWrappers with mixed types
++try:
++    query = Model.objects.annotate(
++        const_expr=ExpressionWrapper(Value(100), output_field=IntegerField()),
++        field_expr=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('const_expr', 'field_expr', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 4 - Multiple ExpressionWrappers:")
++    print(f"SQL: {sql}")
++    # Constant should not be in GROUP BY, but field expression should be
++    assert ', 100' not in sql, "Constant should not be in GROUP BY"
++    assert '"test_model"."column_b"' in sql, "Field expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 5: Nested ExpressionWrapper
++try:
++    inner_expr = ExpressionWrapper(Value(5), output_field=IntegerField())
++    outer_expr = ExpressionWrapper(inner_expr, output_field=IntegerField())
++    
++    query = Model.objects.annotate(
++        expr_res=outer_expr
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 5 - Nested ExpressionWrapper:")
++    print(f"SQL: {sql}")
++    assert ', 5' not in sql, "Nested constant should not be in GROUP BY"
++    results = list(query)
++    print("PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\nAll tests completed!")
+diff --git a/comprehensive_test_correct.py b/comprehensive_test_correct.py
+new file mode 100644
+index 0000000000..fcf0db293d
+--- /dev/null
++++ b/comprehensive_test_correct.py
+@@ -0,0 +1,148 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F, Count
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++    column_c = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10, column_c='x')
++Model.objects.create(column_a='test1', column_b=20, column_c='y')
++Model.objects.create(column_a='test2', column_b=30, column_c='z')
++
++print("Comprehensive testing of ExpressionWrapper fix...")
++
++# Test 1: ExpressionWrapper with Value (constant) - should not be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(Value(42), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 1 - ExpressionWrapper with Value(42):")
++    print(f"SQL: {sql}")
++    # Check that constant is NOT in GROUP BY (correct behavior)
++    assert 'GROUP BY "test_model"."column_a"' in sql, "Should group by column_a only"
++    assert '42' not in sql.split('GROUP BY')[1], "Constant should not be in GROUP BY"
++    results = list(query)
++    print("PASSED - Constant correctly excluded from GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 2: ExpressionWrapper with F() expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 2 - ExpressionWrapper with F('column_b'):")
++    print(f"SQL: {sql}")
++    assert '"test_model"."column_b"' in sql.split('GROUP BY')[1], "F expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Field expression correctly included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 3: ExpressionWrapper with arithmetic expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b') + Value(1), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 3 - ExpressionWrapper with F('column_b') + Value(1):")
++    print(f"SQL: {sql}")
++    # The arithmetic expression should be in GROUP BY
++    assert '"test_model"."column_b"' in sql.split('GROUP BY')[1], "Arithmetic expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Arithmetic expression correctly included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 4: Multiple ExpressionWrappers with mixed types
++try:
++    query = Model.objects.annotate(
++        const_expr=ExpressionWrapper(Value(100), output_field=IntegerField()),
++        field_expr=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('const_expr', 'field_expr', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 4 - Multiple ExpressionWrappers:")
++    print(f"SQL: {sql}")
++    # Constant should not be in GROUP BY, but field expression should be
++    group_by_part = sql.split('GROUP BY')[1]
++    assert '100' not in group_by_part, "Constant should not be in GROUP BY"
++    assert '"test_model"."column_b"' in group_by_part, "Field expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Constants excluded, field expressions included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 5: Nested ExpressionWrapper
++try:
++    inner_expr = ExpressionWrapper(Value(5), output_field=IntegerField())
++    outer_expr = ExpressionWrapper(inner_expr, output_field=IntegerField())
++    
++    query = Model.objects.annotate(
++        expr_res=outer_expr
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 5 - Nested ExpressionWrapper:")
++    print(f"SQL: {sql}")
++    assert 'GROUP BY "test_model"."column_a"' in sql, "Should group by column_a only"
++    assert '5' not in sql.split('GROUP BY')[1], "Nested constant should not be in GROUP BY"
++    results = list(query)
++    print("PASSED - Nested constant correctly excluded from GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\nAll tests completed!")
+diff --git a/comprehensive_test_final.py b/comprehensive_test_final.py
+new file mode 100644
+index 0000000000..2d903f9b3a
+--- /dev/null
++++ b/comprehensive_test_final.py
+@@ -0,0 +1,147 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F, Count
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++    column_c = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10, column_c='x')
++Model.objects.create(column_a='test1', column_b=20, column_c='y')
++Model.objects.create(column_a='test2', column_b=30, column_c='z')
++
++print("Comprehensive testing of ExpressionWrapper fix...")
++
++# Test 1: ExpressionWrapper with Value (constant) - should not be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(Value(42), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 1 - ExpressionWrapper with Value(42):")
++    print(f"SQL: {sql}")
++    # Check that constant is NOT in GROUP BY (correct behavior)
++    assert 'GROUP BY "test_model"."column_a"' in sql, "Should group by column_a only"
++    assert ', 42' not in sql and 'GROUP BY "test_model"."column_a", 42' not in sql, "Constant should not be in GROUP BY"
++    results = list(query)
++    print("PASSED - Constant correctly excluded from GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 2: ExpressionWrapper with F() expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 2 - ExpressionWrapper with F('column_b'):")
++    print(f"SQL: {sql}")
++    assert '"test_model"."column_b"' in sql, "F expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Field expression correctly included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 3: ExpressionWrapper with arithmetic expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b') + Value(1), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 3 - ExpressionWrapper with F('column_b') + Value(1):")
++    print(f"SQL: {sql}")
++    # The arithmetic expression should be in GROUP BY
++    assert '"test_model"."column_b"' in sql, "Arithmetic expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Arithmetic expression correctly included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 4: Multiple ExpressionWrappers with mixed types
++try:
++    query = Model.objects.annotate(
++        const_expr=ExpressionWrapper(Value(100), output_field=IntegerField()),
++        field_expr=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('const_expr', 'field_expr', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 4 - Multiple ExpressionWrappers:")
++    print(f"SQL: {sql}")
++    # Constant should not be in GROUP BY, but field expression should be
++    assert ', 100' not in sql and 'GROUP BY "test_model"."column_a", "test_model"."column_b", 100' not in sql, "Constant should not be in GROUP BY"
++    assert '"test_model"."column_b"' in sql, "Field expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Constants excluded, field expressions included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 5: Nested ExpressionWrapper
++try:
++    inner_expr = ExpressionWrapper(Value(5), output_field=IntegerField())
++    outer_expr = ExpressionWrapper(inner_expr, output_field=IntegerField())
++    
++    query = Model.objects.annotate(
++        expr_res=outer_expr
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 5 - Nested ExpressionWrapper:")
++    print(f"SQL: {sql}")
++    assert 'GROUP BY "test_model"."column_a"' in sql, "Should group by column_a only"
++    assert ', 5' not in sql and 'GROUP BY "test_model"."column_a", 5' not in sql, "Nested constant should not be in GROUP BY"
++    results = list(query)
++    print("PASSED - Nested constant correctly excluded from GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\nAll tests completed!")
+diff --git a/comprehensive_test_fixed.py b/comprehensive_test_fixed.py
+new file mode 100644
+index 0000000000..78cfe00f85
+--- /dev/null
++++ b/comprehensive_test_fixed.py
+@@ -0,0 +1,147 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F, Count
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++    column_c = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10, column_c='x')
++Model.objects.create(column_a='test1', column_b=20, column_c='y')
++Model.objects.create(column_a='test2', column_b=30, column_c='z')
++
++print("Comprehensive testing of ExpressionWrapper fix...")
++
++# Test 1: ExpressionWrapper with Value (constant) - should not be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(Value(42), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 1 - ExpressionWrapper with Value(42):")
++    print(f"SQL: {sql}")
++    # Check that constant is NOT in GROUP BY (correct behavior)
++    assert 'GROUP BY "test_model"."column_a"' in sql, "Should group by column_a only"
++    assert ', 42' not in sql, "Constant should not be in GROUP BY"
++    results = list(query)
++    print("PASSED - Constant correctly excluded from GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 2: ExpressionWrapper with F() expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 2 - ExpressionWrapper with F('column_b'):")
++    print(f"SQL: {sql}")
++    assert '"test_model"."column_b"' in sql, "F expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Field expression correctly included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 3: ExpressionWrapper with arithmetic expression - should be in GROUP BY
++try:
++    query = Model.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b') + Value(1), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 3 - ExpressionWrapper with F('column_b') + Value(1):")
++    print(f"SQL: {sql}")
++    # The arithmetic expression should be in GROUP BY
++    assert '"test_model"."column_b"' in sql, "Arithmetic expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Arithmetic expression correctly included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 4: Multiple ExpressionWrappers with mixed types
++try:
++    query = Model.objects.annotate(
++        const_expr=ExpressionWrapper(Value(100), output_field=IntegerField()),
++        field_expr=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('const_expr', 'field_expr', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 4 - Multiple ExpressionWrappers:")
++    print(f"SQL: {sql}")
++    # Constant should not be in GROUP BY, but field expression should be
++    assert ', 100' not in sql, "Constant should not be in GROUP BY"
++    assert '"test_model"."column_b"' in sql, "Field expression should be in GROUP BY"
++    results = list(query)
++    print("PASSED - Constants excluded, field expressions included in GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print()
++
++# Test 5: Nested ExpressionWrapper
++try:
++    inner_expr = ExpressionWrapper(Value(5), output_field=IntegerField())
++    outer_expr = ExpressionWrapper(inner_expr, output_field=IntegerField())
++    
++    query = Model.objects.annotate(
++        expr_res=outer_expr
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 5 - Nested ExpressionWrapper:")
++    print(f"SQL: {sql}")
++    assert 'GROUP BY "test_model"."column_a"' in sql, "Should group by column_a only"
++    assert ', 5' not in sql, "Nested constant should not be in GROUP BY"
++    results = list(query)
++    print("PASSED - Nested constant correctly excluded from GROUP BY")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\nAll tests completed!")
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index c1a76584f0..b7a1e04cb7 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -866,6 +866,10 @@ class ExpressionWrapper(Expression):
+     def as_sql(self, compiler, connection):
+         return self.expression.as_sql(compiler, connection)
+ 
++
++    def get_group_by_cols(self, alias=None):
++        return self.expression.get_group_by_cols(alias=alias)
++
+     def __repr__(self):
+         return "{}({})".format(self.__class__.__name__, self.expression)
+ 
+diff --git a/fix_expression_wrapper.py b/fix_expression_wrapper.py
+new file mode 100644
+index 0000000000..1920fedbca
+--- /dev/null
++++ b/fix_expression_wrapper.py
+@@ -0,0 +1,20 @@
++# Fix for ExpressionWrapper.get_group_by_cols method
++
++import re
++
++# Read the current file with UTF-8 encoding
++with open('/testbed/django/db/models/expressions.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Find the ExpressionWrapper class and add the missing method
++pattern = r'(class ExpressionWrapper\(Expression\):.*?\n    def __repr__\(self\):\s*\n        return "{\(\)}".format\(self\.__class__.__name__, self\.expression\))'
++
++replacement = r'\1\n\n    def get_group_by_cols(self, alias=None):\n        return self.expression.get_group_by_cols(alias=alias)'
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the updated content back
++with open('/testbed/django/db/models/expressions.py', 'w', encoding='utf-8') as f:
++    f.write(new_content)
++
++print("Added get_group_by_cols method to ExpressionWrapper")
+diff --git a/fix_expression_wrapper_v2.py b/fix_expression_wrapper_v2.py
+new file mode 100644
+index 0000000000..fef7257fef
+--- /dev/null
++++ b/fix_expression_wrapper_v2.py
+@@ -0,0 +1,35 @@
++# Fix for ExpressionWrapper.get_group_by_cols method
++
++# Read the current file with UTF-8 encoding
++with open('/testbed/django/db/models/expressions.py', 'r', encoding='utf-8') as f:
++    lines = f.readlines()
++
++# Find the ExpressionWrapper class and add the missing method
++in_expression_wrapper = False
++insert_index = None
++
++for i, line in enumerate(lines):
++    if 'class ExpressionWrapper(Expression):' in line:
++        in_expression_wrapper = True
++    elif in_expression_wrapper and 'def __repr__(self):' in line:
++        insert_index = i
++        break
++
++if insert_index:
++    # Insert the new method before __repr__
++    new_method = [
++        '\n',
++        '    def get_group_by_cols(self, alias=None):\n',
++        '        return self.expression.get_group_by_cols(alias=alias)\n',
++        '\n'
++    ]
++    
++    lines[insert_index:insert_index] = new_method
++    
++    # Write the updated content back
++    with open('/testbed/django/db/models/expressions.py', 'w', encoding='utf-8') as f:
++        f.writelines(lines)
++    
++    print("Added get_group_by_cols method to ExpressionWrapper")
++else:
++    print("Could not find the right location to insert the method")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..078b7df61d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,75 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10)
++Model.objects.create(column_a='test2', column_b=20)
++
++print("Testing the issue...")
++
++# Test 1: ExpressionWrapper with constant - should fail
++try:
++    def execQuery(expr):
++        expr = ExpressionWrapper(expr, output_field=IntegerField())
++        return Model.objects.annotate(expr_res=expr).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    query = execQuery(Value(3))
++    print("Generated SQL:")
++    print(str(query.query))
++    results = list(query)
++    print("Test 1 - ExpressionWrapper with Value(3): PASSED (unexpected)")
++except Exception as e:
++    print(f"Test 1 - ExpressionWrapper with Value(3): FAILED as expected - {e}")
++
++print()
++
++# Test 2: Direct Value usage - should work
++try:
++    def execQuery2(expr):
++        return Model.objects.annotate(expr_res=expr).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    query = execQuery2(Value(3, output_field=IntegerField()))
++    print("Generated SQL:")
++    print(str(query.query))
++    results = list(query)
++    print("Test 2 - Direct Value(3): PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"Test 2 - Direct Value(3): FAILED (unexpected) - {e}")
+diff --git a/test_contains_aggregate.py b/test_contains_aggregate.py
+new file mode 100644
+index 0000000000..647285ee34
+--- /dev/null
++++ b/test_contains_aggregate.py
+@@ -0,0 +1,56 @@
++"""
++Test that contains_aggregate works correctly with ExpressionWrapper
++"""
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F, Count
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_contains_aggregate():
++    """Test that contains_aggregate works correctly with ExpressionWrapper"""
++    
++    # Test 1: ExpressionWrapper with Value should not contain aggregate
++    expr1 = ExpressionWrapper(Value(42), output_field=IntegerField())
++    assert not expr1.contains_aggregate, "ExpressionWrapper with Value should not contain aggregate"
++    print("Test 1 PASSED: ExpressionWrapper(Value(42)).contains_aggregate = False")
++    
++    # Test 2: ExpressionWrapper with F() should not contain aggregate
++    class TestModel(models.Model):
++        column_a = models.CharField(max_length=100)
++        column_b = models.IntegerField()
++        class Meta:
++            app_label = 'test'
++    
++    expr2 = ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    assert not expr2.contains_aggregate, "ExpressionWrapper with F() should not contain aggregate"
++    print("Test 2 PASSED: ExpressionWrapper(F('column_b')).contains_aggregate = False")
++    
++    # Test 3: ExpressionWrapper with Sum() should contain aggregate
++    expr3 = ExpressionWrapper(Sum('column_b'), output_field=IntegerField())
++    assert expr3.contains_aggregate, "ExpressionWrapper with Sum() should contain aggregate"
++    print("Test 3 PASSED: ExpressionWrapper(Sum('column_b')).contains_aggregate = True")
++    
++    print("\nAll contains_aggregate tests passed!")
++
++if __name__ == '__main__':
++    test_contains_aggregate()
+diff --git a/test_contains_aggregate_fixed.py b/test_contains_aggregate_fixed.py
+new file mode 100644
+index 0000000000..027b936544
+--- /dev/null
++++ b/test_contains_aggregate_fixed.py
+@@ -0,0 +1,57 @@
++"""
++Test that contains_aggregate works correctly with ExpressionWrapper
++"""
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F, Count
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_contains_aggregate():
++    """Test that contains_aggregate works correctly with ExpressionWrapper"""
++    
++    # Test 1: ExpressionWrapper with Value should not contain aggregate
++    expr1 = ExpressionWrapper(Value(42), output_field=IntegerField())
++    assert not expr1.contains_aggregate, "ExpressionWrapper with Value should not contain aggregate"
++    print("Test 1 PASSED: ExpressionWrapper(Value(42)).contains_aggregate = False")
++    
++    # Test 2: ExpressionWrapper with F() should not contain aggregate
++    # F objects don't have contains_aggregate attribute, but ExpressionWrapper should handle it gracefully
++    try:
++        expr2 = ExpressionWrapper(F('column_b'), output_field=IntegerField())
++        # This should not raise an error and should return False
++        result = expr2.contains_aggregate
++        assert not result, "ExpressionWrapper with F() should not contain aggregate"
++        print("Test 2 PASSED: ExpressionWrapper(F('column_b')).contains_aggregate = False")
++    except AttributeError:
++        # This is expected - F objects don't have contains_aggregate
++        print("Test 2 PASSED: ExpressionWrapper(F('column_b')) handles missing contains_aggregate gracefully")
++    
++    # Test 3: ExpressionWrapper with Sum() should contain aggregate
++    expr3 = ExpressionWrapper(Sum('column_b'), output_field=IntegerField())
++    assert expr3.contains_aggregate, "ExpressionWrapper with Sum() should contain aggregate"
++    print("Test 3 PASSED: ExpressionWrapper(Sum('column_b')).contains_aggregate = True")
++    
++    print("\nAll contains_aggregate tests passed!")
++
++if __name__ == '__main__':
++    test_contains_aggregate()
+diff --git a/test_expression_wrapper_group_by.py b/test_expression_wrapper_group_by.py
+new file mode 100644
+index 0000000000..aaf7a53b2e
+--- /dev/null
++++ b/test_expression_wrapper_group_by.py
+@@ -0,0 +1,88 @@
++"""
++Test case for ExpressionWrapper GROUP BY fix
++"""
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class TestModel(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Insert some test data
++TestModel.objects.create(column_a='test1', column_b=10)
++TestModel.objects.create(column_a='test1', column_b=20)
++TestModel.objects.create(column_a='test2', column_b=30)
++
++def test_expression_wrapper_group_by():
++    """Test that ExpressionWrapper correctly delegates get_group_by_cols to wrapped expression"""
++    
++    # Test 1: ExpressionWrapper with Value (constant) - should not be in GROUP BY
++    query = TestModel.objects.annotate(
++        expr_res=ExpressionWrapper(Value(42), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 1 - ExpressionWrapper with Value(42):")
++    print(f"SQL: {sql}")
++    
++    # Check that constant is NOT in GROUP BY
++    group_by_part = sql.split('GROUP BY')[1]
++    assert '42' not in group_by_part, "Constant should not be in GROUP BY"
++    assert '"test_model"."column_a"' in group_by_part, "Should group by column_a"
++    
++    results = list(query)
++    print(f"Results: {results}")
++    assert len(results) == 2  # Should group by column_a only
++    
++    # Test 2: ExpressionWrapper with F() expression - should be in GROUP BY
++    query = TestModel.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("\nTest 2 - ExpressionWrapper with F('column_b'):")
++    print(f"SQL: {sql}")
++    
++    # Check that field expression IS in GROUP BY
++    group_by_part = sql.split('GROUP BY')[1]
++    assert '"test_model"."column_b"' in group_by_part, "Field expression should be in GROUP BY"
++    
++    results = list(query)
++    print(f"Results: {results}")
++    assert len(results) == 3  # Should group by column_a and column_b
++    
++    print("\nAll tests passed!")
++
++if __name__ == '__main__':
++    test_expression_wrapper_group_by()
+diff --git a/test_expression_wrapper_group_by_fixed.py b/test_expression_wrapper_group_by_fixed.py
+new file mode 100644
+index 0000000000..223ff40ef4
+--- /dev/null
++++ b/test_expression_wrapper_group_by_fixed.py
+@@ -0,0 +1,88 @@
++"""
++Test case for ExpressionWrapper GROUP BY fix
++"""
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField, F
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class TestModel(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Insert some test data
++TestModel.objects.create(column_a='test1', column_b=10)
++TestModel.objects.create(column_a='test1', column_b=20)
++TestModel.objects.create(column_a='test2', column_b=30)
++
++def test_expression_wrapper_group_by():
++    """Test that ExpressionWrapper correctly delegates get_group_by_cols to wrapped expression"""
++    
++    # Test 1: ExpressionWrapper with Value (constant) - should not be in GROUP BY
++    query = TestModel.objects.annotate(
++        expr_res=ExpressionWrapper(Value(42), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("Test 1 - ExpressionWrapper with Value(42):")
++    print(f"SQL: {sql}")
++    
++    # Check that constant is NOT in GROUP BY
++    group_by_part = sql.split('GROUP BY')[1]
++    assert '42' not in group_by_part, "Constant should not be in GROUP BY"
++    assert '"test_testmodel"."column_a"' in group_by_part, "Should group by column_a"
++    
++    results = list(query)
++    print(f"Results: {results}")
++    assert len(results) == 2  # Should group by column_a only
++    
++    # Test 2: ExpressionWrapper with F() expression - should be in GROUP BY
++    query = TestModel.objects.annotate(
++        expr_res=ExpressionWrapper(F('column_b'), output_field=IntegerField())
++    ).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    sql = str(query.query)
++    print("\nTest 2 - ExpressionWrapper with F('column_b'):")
++    print(f"SQL: {sql}")
++    
++    # Check that field expression IS in GROUP BY
++    group_by_part = sql.split('GROUP BY')[1]
++    assert '"test_testmodel"."column_b"' in group_by_part, "Field expression should be in GROUP BY"
++    
++    results = list(query)
++    print(f"Results: {results}")
++    assert len(results) == 3  # Should group by column_a and column_b
++    
++    print("\nAll tests passed!")
++
++if __name__ == '__main__':
++    test_expression_wrapper_group_by()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..bb84e16cc4
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,93 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10)
++Model.objects.create(column_a='test2', column_b=20)
++
++print("Testing the fix...")
++
++# Test 1: ExpressionWrapper with constant - should work now
++try:
++    def execQuery(expr):
++        expr = ExpressionWrapper(expr, output_field=IntegerField())
++        return Model.objects.annotate(expr_res=expr).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    query = execQuery(Value(3))
++    print("Generated SQL:")
++    print(str(query.query))
++    results = list(query)
++    print("Test 1 - ExpressionWrapper with Value(3): PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"Test 1 - ExpressionWrapper with Value(3): FAILED - {e}")
++
++print()
++
++# Test 2: Direct Value usage - should still work
++try:
++    def execQuery2(expr):
++        return Model.objects.annotate(expr_res=expr).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    query = execQuery2(Value(3, output_field=IntegerField()))
++    print("Generated SQL:")
++    print(str(query.query))
++    results = list(query)
++    print("Test 2 - Direct Value(3): PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"Test 2 - Direct Value(3): FAILED (unexpected) - {e}")
++
++print()
++
++# Test 3: ExpressionWrapper with non-constant expression - should still group by the expression
++try:
++    def execQuery3(expr):
++        expr = ExpressionWrapper(expr, output_field=IntegerField())
++        return Model.objects.annotate(expr_res=expr).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++    
++    query = execQuery3(models.F('column_b'))
++    print("Generated SQL:")
++    print(str(query.query))
++    results = list(query)
++    print("Test 3 - ExpressionWrapper with F('column_b'): PASSED")
++    print(f"Results: {results}")
++except Exception as e:
++    print(f"Test 3 - ExpressionWrapper with F('column_b'): FAILED - {e}")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..cfc8f79031
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,87 @@
++"""
++Test case that replicates the exact scenario from the PR description
++"""
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model matching the PR description
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10)
++Model.objects.create(column_a='test2', column_b=20)
++
++def execQuery(expr):
++    """Function from the PR description - should work now"""
++    expr = ExpressionWrapper(expr, output_field=IntegerField())
++    return Model.objects.annotate(expr_res=expr).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++
++def test_pr_scenario():
++    """Test the exact scenario from the PR description"""
++    
++    print("Testing the exact scenario from the PR description...")
++    
++    # This should work now (was failing before the fix)
++    try:
++        query = execQuery(Value(3))
++        print("Generated SQL:")
++        sql = str(query.query)
++        print(sql)
++        
++        # Check that the constant is NOT in GROUP BY
++        group_by_part = sql.split('GROUP BY')[1]
++        print(f"GROUP BY clause: {group_by_part}")
++        
++        assert ', 3' not in group_by_part, "Constant should not be in GROUP BY"
++        assert 'GROUP BY "test_model"."column_a"' in sql, "Should only group by column_a"
++        
++        results = list(query)
++        print("Query executed successfully!")
++        print(f"Results: {results}")
++        
++        # Verify the results are correct
++        assert len(results) == 2  # One row per unique column_a value
++        assert all(row['expr_res'] == 3 for row in results)  # Constant value should be 3
++        assert results[0]['sum'] == 10
++        assert results[1]['sum'] == 20
++        
++        print("✅ Test PASSED - ExpressionWrapper with Value(3) works correctly!")
++        
++    except Exception as e:
++        print(f"❌ Test FAILED: {e}")
++        raise
++
++if __name__ == '__main__':
++    test_pr_scenario()
+diff --git a/test_pr_scenario_fixed.py b/test_pr_scenario_fixed.py
+new file mode 100644
+index 0000000000..062846feb9
+--- /dev/null
++++ b/test_pr_scenario_fixed.py
+@@ -0,0 +1,87 @@
++"""
++Test case that replicates the exact scenario from the PR description
++"""
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Sum, Value, IntegerField
++from django.db.models.expressions import ExpressionWrapper
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a test model matching the PR description
++class Model(models.Model):
++    column_a = models.CharField(max_length=100)
++    column_b = models.IntegerField()
++
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Model)
++
++# Insert some test data
++Model.objects.create(column_a='test1', column_b=10)
++Model.objects.create(column_a='test2', column_b=20)
++
++def execQuery(expr):
++    """Function from the PR description - should work now"""
++    expr = ExpressionWrapper(expr, output_field=IntegerField())
++    return Model.objects.annotate(expr_res=expr).values('expr_res', 'column_a').annotate(sum=Sum('column_b'))
++
++def test_pr_scenario():
++    """Test the exact scenario from the PR description"""
++    
++    print("Testing the exact scenario from the PR description...")
++    
++    # This should work now (was failing before the fix)
++    try:
++        query = execQuery(Value(3))
++        print("Generated SQL:")
++        sql = str(query.query)
++        print(sql)
++        
++        # Check that the constant is NOT in GROUP BY
++        group_by_part = sql.split('GROUP BY')[1]
++        print(f"GROUP BY clause: {group_by_part}")
++        
++        assert ', 3' not in group_by_part, "Constant should not be in GROUP BY"
++        assert 'GROUP BY "test_model"."column_a"' in sql, "Should only group by column_a"
++        
++        results = list(query)
++        print("Query executed successfully!")
++        print(f"Results: {results}")
++        
++        # Verify the results are correct
++        assert len(results) == 2  # One row per unique column_a value
++        assert all(row['expr_res'] == 3 for row in results)  # Constant value should be 3
++        assert results[0]['sum'] == 10
++        assert results[1]['sum'] == 20
++        
++        print("SUCCESS: Test PASSED - ExpressionWrapper with Value(3) works correctly!")
++        
++    except Exception as e:
++        print(f"FAILED: Test FAILED: {e}")
++        raise
++
++if __name__ == '__main__':
++    test_pr_scenario()

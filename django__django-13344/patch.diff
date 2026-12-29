@@ -1,0 +1,1623 @@
+diff --git a/debug_middleware_chain.py b/debug_middleware_chain.py
+new file mode 100644
+index 0000000000..1fdb7d40d8
+--- /dev/null
++++ b/debug_middleware_chain.py
+@@ -0,0 +1,119 @@
++"""
++Debug script to understand the middleware chain building process.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++from django.core.handlers.base import BaseHandler
++from django.utils.deprecation import MiddlewareMixin
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'debug_middleware_chain.DummyMiddleware',
++            'django.middleware.security.SecurityMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++from django.core.handlers.exception import convert_exception_to_response
++from asgiref.sync import sync_to_async
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  request type: {type(request)}")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            # This demonstrates the bug
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++def debug_middleware_chain():
++    """Debug the middleware chain building"""
++    print("=== Debugging Middleware Chain Building ===")
++    
++    handler = ASGIHandler()
++    
++    print(f"Handler type: {type(handler)}")
++    print(f"Handler._middleware_chain: {handler._middleware_chain}")
++    print(f"Is _middleware_chain a coroutine function: {asyncio.iscoroutinefunction(handler._middleware_chain)}")
++    
++    # Let's manually trace what happens during middleware loading
++    from django.conf import settings
++    from django.utils.module_loading import import_string
++    
++    print("\nMiddleware loading process:")
++    get_response = handler._get_response_async
++    print(f"Initial get_response: {get_response}")
++    print(f"Is get_response coroutine function: {asyncio.iscoroutinefunction(get_response)}")
++    
++    handler_chain = convert_exception_to_response(get_response)
++    print(f"After convert_exception_to_response: {handler_chain}")
++    print(f"Is handler_chain coroutine function: {asyncio.iscoroutinefunction(handler_chain)}")
++    
++    for i, middleware_path in enumerate(reversed(settings.MIDDLEWARE)):
++        print(f"\n--- Processing middleware {i+1}: {middleware_path} ---")
++        middleware = import_string(middleware_path)
++        
++        # Check middleware capabilities
++        middleware_can_sync = getattr(middleware, 'sync_capable', True)
++        middleware_can_async = getattr(middleware, 'async_capable', False)
++        print(f"Middleware capabilities - sync: {middleware_can_sync}, async: {middleware_can_async}")
++        
++        # Determine if middleware should be async
++        handler_is_async = asyncio.iscoroutinefunction(handler_chain)
++        if not handler_is_async and middleware_can_sync:
++            middleware_is_async = False
++        else:
++            middleware_is_async = middleware_can_async
++        print(f"Middleware will be async: {middleware_is_async}")
++        
++        # Adapt handler
++        adapted_handler = handler.adapt_method_mode(
++            middleware_is_async, handler_chain, handler_is_async,
++            debug=True, name=f'middleware {middleware_path}',
++        )
++        print(f"Adapted handler: {adapted_handler}")
++        print(f"Is adapted handler coroutine function: {asyncio.iscoroutinefunction(adapted_handler)}")
++        
++        # Create middleware instance
++        mw_instance = middleware(adapted_handler)
++        print(f"Middleware instance: {mw_instance}")
++        print(f"Middleware get_response: {mw_instance.get_response}")
++        print(f"Is middleware.get_response coroutine function: {asyncio.iscoroutinefunction(mw_instance.get_response)}")
++        
++        # Update handler chain
++        handler_chain = convert_exception_to_response(mw_instance)
++        print(f"Updated handler_chain: {handler_chain}")
++        print(f"Is handler_chain coroutine function: {asyncio.iscoroutinefunction(handler_chain)}")
++        
++        if i == 0:  # First middleware (DummyMiddleware)
++            print(f"\n*** First middleware get_response type: {type(mw_instance.get_response)}")
++            print(f"*** First middleware get_response is coroutine: {asyncio.iscoroutinefunction(mw_instance.get_response)}")
++
++
++if __name__ == '__main__':
++    debug_middleware_chain()
+diff --git a/django/utils/deprecation.py b/django/utils/deprecation.py
+index b2c681b33c..0a130c99ab 100644
+--- a/django/utils/deprecation.py
++++ b/django/utils/deprecation.py
+@@ -2,7 +2,7 @@ import asyncio
+ import inspect
+ import warnings
+ 
+-from asgiref.sync import sync_to_async
++from asgiref.sync import async_to_sync, sync_to_async
+ 
+ 
+ class RemovedInDjango40Warning(DeprecationWarning):
+@@ -12,7 +12,6 @@ class RemovedInDjango40Warning(DeprecationWarning):
+ class RemovedInDjango41Warning(PendingDeprecationWarning):
+     pass
+ 
+-
+ RemovedInNextVersionWarning = RemovedInDjango40Warning
+ 
+ 
+@@ -116,6 +115,11 @@ class MiddlewareMixin:
+             response = self.process_request(request)
+         response = response or self.get_response(request)
+         if hasattr(self, 'process_response'):
++            # Ensure response is fully resolved before passing to process_response
++            if asyncio.iscoroutine(response):
++                # If calling get_response returns a coroutine, we need to await it
++                # This happens when a sync middleware receives an async handler
++                response = async_to_sync(response)
+             response = self.process_response(request, response)
+         return response
+ 
+diff --git a/django/utils/deprecation.py.backup b/django/utils/deprecation.py.backup
+new file mode 100644
+index 0000000000..b2c681b33c
+--- /dev/null
++++ b/django/utils/deprecation.py.backup
+@@ -0,0 +1,147 @@
++import asyncio
++import inspect
++import warnings
++
++from asgiref.sync import sync_to_async
++
++
++class RemovedInDjango40Warning(DeprecationWarning):
++    pass
++
++
++class RemovedInDjango41Warning(PendingDeprecationWarning):
++    pass
++
++
++RemovedInNextVersionWarning = RemovedInDjango40Warning
++
++
++class warn_about_renamed_method:
++    def __init__(self, class_name, old_method_name, new_method_name, deprecation_warning):
++        self.class_name = class_name
++        self.old_method_name = old_method_name
++        self.new_method_name = new_method_name
++        self.deprecation_warning = deprecation_warning
++
++    def __call__(self, f):
++        def wrapped(*args, **kwargs):
++            warnings.warn(
++                "`%s.%s` is deprecated, use `%s` instead." %
++                (self.class_name, self.old_method_name, self.new_method_name),
++                self.deprecation_warning, 2)
++            return f(*args, **kwargs)
++        return wrapped
++
++
++class RenameMethodsBase(type):
++    """
++    Handles the deprecation paths when renaming a method.
++
++    It does the following:
++        1) Define the new method if missing and complain about it.
++        2) Define the old method if missing.
++        3) Complain whenever an old method is called.
++
++    See #15363 for more details.
++    """
++
++    renamed_methods = ()
++
++    def __new__(cls, name, bases, attrs):
++        new_class = super().__new__(cls, name, bases, attrs)
++
++        for base in inspect.getmro(new_class):
++            class_name = base.__name__
++            for renamed_method in cls.renamed_methods:
++                old_method_name = renamed_method[0]
++                old_method = base.__dict__.get(old_method_name)
++                new_method_name = renamed_method[1]
++                new_method = base.__dict__.get(new_method_name)
++                deprecation_warning = renamed_method[2]
++                wrapper = warn_about_renamed_method(class_name, *renamed_method)
++
++                # Define the new method if missing and complain about it
++                if not new_method and old_method:
++                    warnings.warn(
++                        "`%s.%s` method should be renamed `%s`." %
++                        (class_name, old_method_name, new_method_name),
++                        deprecation_warning, 2)
++                    setattr(base, new_method_name, old_method)
++                    setattr(base, old_method_name, wrapper(old_method))
++
++                # Define the old method as a wrapped call to the new method.
++                if not old_method and new_method:
++                    setattr(base, old_method_name, wrapper(new_method))
++
++        return new_class
++
++
++class DeprecationInstanceCheck(type):
++    def __instancecheck__(self, instance):
++        warnings.warn(
++            "`%s` is deprecated, use `%s` instead." % (self.__name__, self.alternative),
++            self.deprecation_warning, 2
++        )
++        return super().__instancecheck__(instance)
++
++
++class MiddlewareMixin:
++    sync_capable = True
++    async_capable = True
++
++    # RemovedInDjango40Warning: when the deprecation ends, replace with:
++    #   def __init__(self, get_response):
++    def __init__(self, get_response=None):
++        self._get_response_none_deprecation(get_response)
++        self.get_response = get_response
++        self._async_check()
++        super().__init__()
++
++    def _async_check(self):
++        """
++        If get_response is a coroutine function, turns us into async mode so
++        a thread is not consumed during a whole request.
++        """
++        if asyncio.iscoroutinefunction(self.get_response):
++            # Mark the class as async-capable, but do the actual switch
++            # inside __call__ to avoid swapping out dunder methods
++            self._is_coroutine = asyncio.coroutines._is_coroutine
++
++    def __call__(self, request):
++        # Exit out to async mode, if needed
++        if asyncio.iscoroutinefunction(self.get_response):
++            return self.__acall__(request)
++        response = None
++        if hasattr(self, 'process_request'):
++            response = self.process_request(request)
++        response = response or self.get_response(request)
++        if hasattr(self, 'process_response'):
++            response = self.process_response(request, response)
++        return response
++
++    async def __acall__(self, request):
++        """
++        Async version of __call__ that is swapped in when an async request
++        is running.
++        """
++        response = None
++        if hasattr(self, 'process_request'):
++            response = await sync_to_async(
++                self.process_request,
++                thread_sensitive=True,
++            )(request)
++        response = response or await self.get_response(request)
++        if hasattr(self, 'process_response'):
++            response = await sync_to_async(
++                self.process_response,
++                thread_sensitive=True,
++            )(request, response)
++        return response
++
++    def _get_response_none_deprecation(self, get_response):
++        if get_response is None:
++            warnings.warn(
++                'Passing None for the middleware get_response argument is '
++                'deprecated.',
++                RemovedInDjango40Warning, stacklevel=3,
++            )
+diff --git a/test_coroutine_function_check.py b/test_coroutine_function_check.py
+new file mode 100644
+index 0000000000..2d1b97488e
+--- /dev/null
++++ b/test_coroutine_function_check.py
+@@ -0,0 +1,21 @@
++"""
++Test to understand asyncio.iscoroutinefunction behavior with bound methods.
++"""
++import asyncio
++
++class TestClass:
++    async def async_method(self):
++        pass
++    
++    def sync_method(self):
++        pass
++
++obj = TestClass()
++
++print(f"async_method: {obj.async_method}")
++print(f"asyncio.iscoroutinefunction(obj.async_method): {asyncio.iscoroutinefunction(obj.async_method)}")
++print(f"asyncio.iscoroutinefunction(TestClass.async_method): {asyncio.iscoroutinefunction(TestClass.async_method)}")
++
++print(f"sync_method: {obj.sync_method}")
++print(f"asyncio.iscoroutinefunction(obj.sync_method): {asyncio.iscoroutinefunction(obj.sync_method)}")
++print(f"asyncio.iscoroutinefunction(TestClass.sync_method): {asyncio.iscoroutinefunction(TestClass.sync_method)}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..b206f87700
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,97 @@
++"""
++Test the fix for the middleware issue.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_fix.DummyMiddleware',
++            'django.middleware.security.SecurityMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  request type: {type(request)}")
++        print(f"  response type: {type(response)}")
++        print(f"  is response a coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine, not an HttpResponse!")
++            # This should not happen after the fix
++            return response
++        else:
++            print("  OK: Response is not a coroutine")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler to see if the fix works"""
++    print("=== Testing ASGI Handler with Fix ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++        print(f"Response started: {response_started}")
++        print(f"Response chunks: {len(response_chunks)}")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_middleware_call.py b/test_middleware_call.py
+new file mode 100644
+index 0000000000..adfe657408
+--- /dev/null
++++ b/test_middleware_call.py
+@@ -0,0 +1,105 @@
++"""
++Test to see which __call__ method is being used.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_call.DummyMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def __call__(self, request):
++        print(f"DummyMiddleware.__call__ (sync) called with request type: {type(request)}")
++        return super().__call__(request)
++    
++    async def __acall__(self, request):
++        print(f"DummyMiddleware.__acall__ (async) called with request type: {type(request)}")
++        return await super().__acall__(request)
++    
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  request type: {type(request)}")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        print(f"  get_response type: {type(self.get_response)}")
++        print(f"  get_response is coroutine function: {asyncio.iscoroutinefunction(self.get_response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler"""
++    print("=== Testing ASGI Handler - Which __call__ is used? ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++        print(f"Response started: {response_started}")
++        print(f"Response chunks: {len(response_chunks)}")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_middleware_call_debug.py b/test_middleware_call_debug.py
+new file mode 100644
+index 0000000000..1f31b77b43
+--- /dev/null
++++ b/test_middleware_call_debug.py
+@@ -0,0 +1,105 @@
++"""
++Debug the middleware __call__ method selection.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_call_debug.DummyMiddleware',
++            'django.middleware.security.SecurityMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def __call__(self, request):
++        print(f"DummyMiddleware.__call__ (sync) called")
++        print(f"  self.get_response: {self.get_response}")
++        print(f"  asyncio.iscoroutinefunction(self.get_response): {asyncio.iscoroutinefunction(self.get_response)}")
++        return super().__call__(request)
++    
++    async def __acall__(self, request):
++        print(f"DummyMiddleware.__acall__ (async) called")
++        print(f"  self.get_response: {self.get_response}")
++        print(f"  asyncio.iscoroutinefunction(self.get_response): {asyncio.iscoroutinefunction(self.get_response)}")
++        return await super().__acall__(request)
++    
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler"""
++    print("=== Testing ASGI Handler - Which __call__ is used? ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_middleware_chain.py b/test_middleware_chain.py
+new file mode 100644
+index 0000000000..596d9e3c87
+--- /dev/null
++++ b/test_middleware_chain.py
+@@ -0,0 +1,123 @@
++"""
++Test to understand the middleware chain building process in detail.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_chain.DummyMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++from django.core.handlers.exception import convert_exception_to_response
++from asgiref.sync import sync_to_async
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def __call__(self, request):
++        print(f"DummyMiddleware.__call__ (sync) called")
++        print(f"  get_response is coroutine function: {asyncio.iscoroutinefunction(self.get_response)}")
++        return super().__call__(request)
++    
++    async def __acall__(self, request):
++        print(f"DummyMiddleware.__acall__ (async) called")
++        print(f"  get_response is coroutine function: {asyncio.iscoroutinefunction(self.get_response)}")
++        return await super().__acall__(request)
++    
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++def test_middleware_chain_building():
++    """Test the middleware chain building process"""
++    print("=== Testing Middleware Chain Building ===")
++    
++    handler = ASGIHandler()
++    
++    print(f"Handler._middleware_chain: {handler._middleware_chain}")
++    print(f"Is handler._middleware_chain coroutine function: {asyncio.iscoroutinefunction(handler._middleware_chain)}")
++    
++    # Let's manually trace what happens during middleware loading
++    from django.conf import settings
++    from django.utils.module_loading import import_string
++    
++    print("\nManual middleware chain building:")
++    get_response = handler._get_response_async
++    print(f"Initial get_response: {get_response}")
++    print(f"Is get_response coroutine function: {asyncio.iscoroutinefunction(get_response)}")
++    
++    handler_chain = convert_exception_to_response(get_response)
++    print(f"After convert_exception_to_response: {handler_chain}")
++    print(f"Is handler_chain coroutine function: {asyncio.iscoroutinefunction(handler_chain)}")
++    
++    for i, middleware_path in enumerate(reversed(settings.MIDDLEWARE)):
++        print(f"\n--- Processing middleware {i+1}: {middleware_path} ---")
++        middleware = import_string(middleware_path)
++        
++        # Check middleware capabilities
++        middleware_can_sync = getattr(middleware, 'sync_capable', True)
++        middleware_can_async = getattr(middleware, 'async_capable', False)
++        print(f"Middleware capabilities - sync: {middleware_can_sync}, async: {middleware_can_async}")
++        
++        # Determine if middleware should be async
++        handler_is_async = asyncio.iscoroutinefunction(handler_chain)
++        if not handler_is_async and middleware_can_sync:
++            middleware_is_async = False
++        else:
++            middleware_is_async = middleware_can_async
++        print(f"Middleware will be async: {middleware_is_async}")
++        
++        # Adapt handler
++        adapted_handler = handler.adapt_method_mode(
++            middleware_is_async, handler_chain, handler_is_async,
++            debug=True, name=f'middleware {middleware_path}',
++        )
++        print(f"Adapted handler: {adapted_handler}")
++        print(f"Is adapted handler coroutine function: {asyncio.iscoroutinefunction(adapted_handler)}")
++        
++        # Create middleware instance
++        mw_instance = middleware(adapted_handler)
++        print(f"Middleware instance: {mw_instance}")
++        print(f"Middleware get_response: {mw_instance.get_response}")
++        print(f"Is middleware.get_response coroutine function: {asyncio.iscoroutinefunction(mw_instance.get_response)}")
++        
++        # Check which __call__ method will be used
++        print(f"Middleware __call__ method: {mw_instance.__call__}")
++        print(f"Middleware __acall__ method: {mw_instance.__acall__}")
++        
++        # Update handler chain
++        handler_chain = convert_exception_to_response(mw_instance)
++        print(f"Updated handler_chain: {handler_chain}")
++        print(f"Is handler_chain coroutine function: {asyncio.iscoroutinefunction(handler_chain)}")
++
++
++if __name__ == '__main__':
++    test_middleware_chain_building()
+diff --git a/test_middleware_chain_detailed.py b/test_middleware_chain_detailed.py
+new file mode 100644
+index 0000000000..b10eadc67e
+--- /dev/null
++++ b/test_middleware_chain_detailed.py
+@@ -0,0 +1,114 @@
++"""
++Test to understand the middleware chain building process in detail.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_chain_detailed.DummyMiddleware',
++            'django.middleware.security.SecurityMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++from django.core.handlers.exception import convert_exception_to_response
++from asgiref.sync import sync_to_async
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++def test_middleware_chain_building():
++    """Test the middleware chain building process"""
++    print("=== Testing Middleware Chain Building ===")
++    
++    handler = ASGIHandler()
++    
++    print(f"Handler._middleware_chain: {handler._middleware_chain}")
++    print(f"Is handler._middleware_chain coroutine function: {asyncio.iscoroutinefunction(handler._middleware_chain)}")
++    
++    # Let's manually trace what happens during middleware loading
++    from django.conf import settings
++    from django.utils.module_loading import import_string
++    
++    print("\nManual middleware chain building:")
++    get_response = handler._get_response_async
++    print(f"Initial get_response: {get_response}")
++    print(f"Is get_response coroutine function: {asyncio.iscoroutinefunction(get_response)}")
++    
++    handler_chain = convert_exception_to_response(get_response)
++    print(f"After convert_exception_to_response: {handler_chain}")
++    print(f"Is handler_chain coroutine function: {asyncio.iscoroutinefunction(handler_chain)}")
++    
++    for i, middleware_path in enumerate(reversed(settings.MIDDLEWARE)):
++        print(f"\n--- Processing middleware {i+1}: {middleware_path} ---")
++        middleware = import_string(middleware_path)
++        
++        # Check middleware capabilities
++        middleware_can_sync = getattr(middleware, 'sync_capable', True)
++        middleware_can_async = getattr(middleware, 'async_capable', False)
++        print(f"Middleware capabilities - sync: {middleware_can_sync}, async: {middleware_can_async}")
++        
++        # Determine if middleware should be async
++        handler_is_async = asyncio.iscoroutinefunction(handler_chain)
++        if not handler_is_async and middleware_can_sync:
++            middleware_is_async = False
++        else:
++            middleware_is_async = middleware_can_async
++        print(f"Middleware will be async: {middleware_is_async}")
++        
++        # Adapt handler
++        adapted_handler = handler.adapt_method_mode(
++            middleware_is_async, handler_chain, handler_is_async,
++            debug=True, name=f'middleware {middleware_path}',
++        )
++        print(f"Adapted handler: {adapted_handler}")
++        print(f"Is adapted handler coroutine function: {asyncio.iscoroutinefunction(adapted_handler)}")
++        
++        # Create middleware instance
++        mw_instance = middleware(adapted_handler)
++        print(f"Middleware instance: {mw_instance}")
++        print(f"Middleware get_response: {mw_instance.get_response}")
++        print(f"Is middleware.get_response coroutine function: {asyncio.iscoroutinefunction(mw_instance.get_response)}")
++        
++        # Check which __call__ method will be used
++        print(f"Middleware __call__ method: {mw_instance.__call__}")
++        print(f"Middleware __acall__ method: {mw_instance.__acall__}")
++        
++        # Update handler chain
++        handler_chain = convert_exception_to_response(mw_instance)
++        print(f"Updated handler_chain: {handler_chain}")
++        print(f"Is handler_chain coroutine function: {asyncio.iscoroutinefunction(handler_chain)}")
++
++
++if __name__ == '__main__':
++    test_middleware_chain_building()
+diff --git a/test_middleware_detailed.py b/test_middleware_detailed.py
+new file mode 100644
+index 0000000000..695c9550e5
+--- /dev/null
++++ b/test_middleware_detailed.py
+@@ -0,0 +1,116 @@
++"""
++More detailed test to understand the exact flow.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_detailed.FirstMiddleware',
++            'test_middleware_detailed.SecondMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class FirstMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"FirstMiddleware.process_response called with:")
++        print(f"  request type: {type(request)}")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        print(f"  get_response type: {type(self.get_response)}")
++        print(f"  get_response is coroutine function: {asyncio.iscoroutinefunction(self.get_response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-First-Middleware'] = 'applied'
++            return response
++
++
++class SecondMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"SecondMiddleware.process_response called with:")
++        print(f"  request type: {type(request)}")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        print(f"  get_response type: {type(self.get_response)}")
++        print(f"  get_response is coroutine function: {asyncio.iscoroutinefunction(self.get_response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Second-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler"""
++    print("=== Testing ASGI Handler with Two Middlewares ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++        print(f"Response started: {response_started}")
++        print(f"Response chunks: {len(response_chunks)}")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_middleware_flow.py b/test_middleware_flow.py
+new file mode 100644
+index 0000000000..43e6c096d5
+--- /dev/null
++++ b/test_middleware_flow.py
+@@ -0,0 +1,109 @@
++"""
++Test to understand the exact flow of the middleware issue.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_flow.FirstMiddleware',
++            'test_middleware_flow.SecondMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class FirstMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"FirstMiddleware.process_response called with:")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            # This is the bug - we should await it first
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-First-Middleware'] = 'applied'
++            return response
++
++
++class SecondMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"SecondMiddleware.process_response called with:")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Second-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler"""
++    print("=== Testing ASGI Handler - Two Middlewares ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_middleware_get_response.py b/test_middleware_get_response.py
+new file mode 100644
+index 0000000000..3a5a27049c
+--- /dev/null
++++ b/test_middleware_get_response.py
+@@ -0,0 +1,127 @@
++"""
++Test to understand what self.get_response returns.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_get_response.DummyMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class DummyMiddleware(MiddlewareMixin):
++    async def __acall__(self, request):
++        print(f"DummyMiddleware.__acall__ called")
++        print(f"  self.get_response: {self.get_response}")
++        print(f"  self.get_response is coroutine function: {asyncio.iscoroutinefunction(self.get_response)}")
++        
++        response = None
++        if hasattr(self, 'process_request'):
++            print("  Calling process_request...")
++        
++        print("  Calling self.get_response(request)...")
++        get_response_result = self.get_response(request)
++        print(f"  self.get_response(request) returned: {get_response_result}")
++        print(f"  Type: {type(get_response_result)}")
++        print(f"  Is coroutine: {asyncio.iscoroutine(get_response_result)}")
++        
++        if asyncio.iscoroutine(get_response_result):
++            print("  Awaiting get_response result...")
++            response = await get_response_result
++        else:
++            response = get_response_result
++            
++        print(f"  Final response: {response}")
++        print(f"  Final response type: {type(response)}")
++        print(f"  Final response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if hasattr(self, 'process_response'):
++            print("  Calling process_response...")
++            response = await sync_to_async(
++                self.process_response,
++                thread_sensitive=True,
++            )(request, response)
++        
++        return response
++    
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  response type: {type(response)}")
++        print(f"  response is coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler"""
++    print("=== Testing ASGI Handler - What does get_response return? ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    from asgiref.sync import sync_to_async
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_middleware_issue.py b/test_middleware_issue.py
+new file mode 100644
+index 0000000000..421b9fe90d
+--- /dev/null
++++ b/test_middleware_issue.py
+@@ -0,0 +1,117 @@
++"""
++Test script to reproduce the middleware issue described in the PR.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_issue.DummyMiddleware',
++            'django.middleware.security.SecurityMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  request type: {type(request)}")
++        print(f"  response type: {type(response)}")
++        print(f"  is response a coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine, not an HttpResponse!")
++            # Don't await it, just return it to see what happens
++            return response
++        else:
++            print("  OK: Response is not a coroutine")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++def test_middleware_sync():
++    """Test middleware in sync mode (should work fine)"""
++    print("=== Testing Sync Mode ===")
++    
++    handler = ASGIHandler()
++    # Force sync mode by setting _async_check to return False
++    handler._middleware_chain = None
++    
++    # Simulate a simple request/response cycle
++    from django.http import HttpRequest
++    
++    request = HttpRequest()
++    request.method = 'GET'
++    request.path = '/test/'
++    
++    # Create a simple response
++    response = HttpResponse("Hello World")
++    
++    # Test middleware directly
++    middleware = DummyMiddleware(lambda r: response)
++    
++    result = middleware(request)
++    print(f"Direct middleware call result type: {type(result)}")
++    print()
++
++
++async def test_middleware_async():
++    """Test middleware in async mode (this should show the issue)"""
++    print("=== Testing Async Mode ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Create a simple async response function
++    async def simple_async_response(request):
++        return HttpResponse("Hello World")
++    
++    # Test middleware with async response
++    middleware = DummyMiddleware(simple_async_response)
++    
++    # Create a mock request
++    from django.core.handlers.asgi import ASGIRequest
++    import tempfile
++    body_file = tempfile.SpooledTemporaryFile()
++    body_file.write(b'')
++    body_file.seek(0)
++    
++    request = ASGIRequest(scope, body_file)
++    
++    # Call middleware
++    result = await middleware(request)
++    print(f"Async middleware call result type: {type(result)}")
++    print(f"Result is coroutine: {asyncio.iscoroutine(result)}")
++    print()
++
++
++if __name__ == '__main__':
++    test_middleware_sync()
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_middleware_async())
+diff --git a/test_middleware_issue2.py b/test_middleware_issue2.py
+new file mode 100644
+index 0000000000..9bcc2adb9f
+--- /dev/null
++++ b/test_middleware_issue2.py
+@@ -0,0 +1,95 @@
++"""
++More realistic test to reproduce the middleware issue.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_middleware_issue2.DummyMiddleware',
++            'django.middleware.security.SecurityMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  request type: {type(request)}")
++        print(f"  response type: {type(response)}")
++        print(f"  is response a coroutine: {asyncio.iscoroutine(response)}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine, not an HttpResponse!")
++            # This is the bug - we should await it first
++            return response
++        else:
++            print("  OK: Response is not a coroutine")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler to reproduce the issue"""
++    print("=== Testing ASGI Handler ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..81816eee3b
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,93 @@
++"""
++Test to reproduce the exact issue from the PR description.
++"""
++import asyncio
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.handlers.asgi import ASGIHandler
++
++# Configure Django settings exactly like the PR description
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        MIDDLEWARE=[
++            'test_original_issue.DummyMiddleware',
++            'django.middleware.security.SecurityMiddleware',
++        ],
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++
++django.setup()
++
++from django.utils.deprecation import MiddlewareMixin
++from django.http import HttpResponse
++
++
++class DummyMiddleware(MiddlewareMixin):
++    def process_response(self, request, response):
++        print(f"DummyMiddleware.process_response called with:")
++        print(f"  request.__class__: {request.__class__}")
++        print(f"  response.__class__: {response.__class__}")
++        
++        if asyncio.iscoroutine(response):
++            print("  ERROR: Response is a coroutine!")
++            return response
++        else:
++            print("  OK: Response is HttpResponse")
++            response['X-Dummy-Middleware'] = 'applied'
++            return response
++
++
++async def test_asgi_handler():
++    """Test the actual ASGI handler"""
++    print("=== Reproducing Original Issue ===")
++    
++    handler = ASGIHandler()
++    
++    # Create a mock ASGI scope
++    scope = {
++        'type': 'http',
++        'method': 'GET',
++        'path': '/test/',
++        'query_string': b'',
++        'headers': [],
++    }
++    
++    # Mock receive and send functions
++    async def mock_receive():
++        return {
++            'type': 'http.request',
++            'body': b'',
++            'more_body': False,
++        }
++    
++    response_started = False
++    response_chunks = []
++    
++    async def mock_send(message):
++        nonlocal response_started
++        if message['type'] == 'http.response.start':
++            response_started = True
++        elif message['type'] == 'http.response.body':
++            response_chunks.append(message.get('body', b''))
++    
++    # Call the ASGI handler
++    try:
++        await handler(scope, mock_receive, mock_send)
++        print("ASGI handler completed successfully")
++    except Exception as e:
++        print(f"ASGI handler failed with: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    loop = asyncio.get_event_loop()
++    loop.run_until_complete(test_asgi_handler())
+diff --git a/test_urls.py b/test_urls.py
+new file mode 100644
+index 0000000000..785412731d
+--- /dev/null
++++ b/test_urls.py
+@@ -0,0 +1,12 @@
++"""
++Simple URL configuration for testing.
++"""
++from django.urls import path
++from django.http import HttpResponse
++
++def test_view(request):
++    return HttpResponse("Hello World")
++
++urlpatterns = [
++    path('test/', test_view, name='test'),
++]

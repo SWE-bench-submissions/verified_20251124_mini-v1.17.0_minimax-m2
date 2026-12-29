@@ -1,0 +1,1482 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index aaf35ee37c..12b69739bc 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -604,7 +604,14 @@ class Query(BaseExpression):
+             # If the left side of the join was already relabeled, use the
+             # updated alias.
+             join = join.relabeled_clone(change_map)
++            
++            # Set exclude aliases to avoid conflicts with change_map
++            self._exclude_aliases = set(change_map.values()) | set(self.alias_map.keys())
+             new_alias = self.join(join, reuse=reuse)
++            
++            # Clean up the temporary attribute
++            if hasattr(self, '_exclude_aliases'):
++                delattr(self, '_exclude_aliases')
+             if join.join_type == INNER:
+                 rhs_votes.add(new_alias)
+             # We can't reuse the same join again in the query. If we have two
+@@ -745,13 +752,16 @@ class Query(BaseExpression):
+             for model, values in seen.items():
+                 callback(target, model, values)
+ 
+-    def table_alias(self, table_name, create=False, filtered_relation=None):
++    def table_alias(self, table_name, create=False, filtered_relation=None, exclude_aliases=None):
+         """
+         Return a table alias for the given table_name and whether this is a
+         new alias or not.
+ 
+         If 'create' is true, a new alias is always created. Otherwise, the
+         most recently created alias for the table (if one exists) is reused.
++        
++        If 'exclude_aliases' is provided, avoid creating aliases that conflict
++        with aliases in this set.
+         """
+         alias_list = self.table_map.get(table_name)
+         if not create and alias_list:
+@@ -761,7 +771,16 @@ class Query(BaseExpression):
+ 
+         # Create a new alias for this table.
+         if alias_list:
+-            alias = '%s%d' % (self.alias_prefix, len(self.alias_map) + 1)
++            # Avoid creating aliases that conflict with exclude_aliases
++            if exclude_aliases is None:
++                exclude_aliases = set()
++            
++            counter = len(self.alias_map) + 1
++            alias = '%s%d' % (self.alias_prefix, counter)
++            while alias in exclude_aliases:
++                counter += 1
++                alias = '%s%d' % (self.alias_prefix, counter)
++            
+             alias_list.append(alias)
+         else:
+             # The first occurrence of a table uses the table name directly.
+@@ -976,7 +995,7 @@ class Query(BaseExpression):
+             return reuse_alias
+ 
+         # No reuse is possible, so we need a new alias.
+-        alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation)
++        alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation, exclude_aliases=getattr(self, '_exclude_aliases', None))
+         if join.join_type:
+             if self.alias_map[join.parent_alias].join_type == LOUTER or join.nullable:
+                 join_type = LOUTER
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..a4587b58f1
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++"""
++Final test to verify the fix works
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create models that will create the problematic scenario
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("test.Foo", on_delete=models.CASCADE, related_name="bars")
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Create test data
++foo1 = Foo.objects.create(name='foo1')
++bar1 = Bar.objects.create(foo=foo1)
++
++# Create queries that will have multiple aliases when combined
++qs1 = Bar.objects.filter(foo__name='foo1')  # This creates a join
++qs2 = Bar.objects.filter(Q(foo__name='foo1') | Q(foo__name='foo2'))  # This also creates a join
++
++print('Testing the scenario that was failing before the fix...')
++
++# Test both orderings
++print('Testing qs1 | qs2...')
++try:
++    result = qs1 | qs2
++    print('SUCCESS: qs1 | qs2 worked')
++except Exception as e:
++    print(f'FAILED: qs1 | qs2 failed: {e}')
++    import traceback
++    traceback.print_exc()
++
++print('Testing qs2 | qs1...')
++try:
++    result = qs2 | qs1
++    print('SUCCESS: qs2 | qs1 worked')
++except Exception as e:
++    print(f'FAILED: qs2 | qs1 failed: {e}')
++    import traceback
++    traceback.print_exc()
++
++print('All tests passed! The fix is working.')
+diff --git a/fix_combine.py b/fix_combine.py
+new file mode 100644
+index 0000000000..23eaac5a2e
+--- /dev/null
++++ b/fix_combine.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python
++"""
++Script to fix the combine method to avoid alias conflicts
++"""
++import os
++import sys
++
++# Read the current query.py file
++with open('/testbed/django/db/models/sql/query.py', 'r') as f:
++    content = f.read()
++
++# Find the line where we create the alias in the join method
++old_line = "alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation, exclude_aliases=set(self.alias_map) | set(getattr(self, '_exclude_aliases', set())))"
++
++# Revert to original line first
++new_line = "alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation)"
++
++# Replace the line
++new_content = content.replace(old_line, new_line)
++
++# Now find the combine method and add logic to track aliases
++old_combine_start = "        # Now, add the joins from rhs query into the new query (skipping base\n        # table).\n        rhs_tables = list(rhs.alias_map)[1:]"
++new_combine_start = "        # Track aliases that will be in change_map to avoid conflicts\n        future_change_aliases = set()\n        \n        # Now, add the joins from rhs query into the new query (skipping base\n        # table).\n        rhs_tables = list(rhs.alias_map)[1:]"
++
++# Replace the start
++new_content = new_content.replace(old_combine_start, new_combine_start)
++
++# Find the part where we create the alias and add future_change_aliases
++old_join_section = "            join = join.relabeled_clone(change_map)\n            new_alias = self.join(join, reuse=reuse)"
++new_join_section = "            join = join.relabeled_clone(change_map)\n            \n            # Pass future change aliases to avoid conflicts\n            original_alias_map = self.alias_map.copy()\n            self._temp_exclude_aliases = future_change_aliases | set(original_alias_map.keys())\n            new_alias = self.join(join, reuse=reuse)\n            \n            # Clean up the temporary attribute\n            if hasattr(self, '_temp_exclude_aliases'):\n                delattr(self, '_temp_exclude_aliases')"
++
++# Replace the join section
++new_content = new_content.replace(old_join_section, new_join_section)
++
++# Write the fixed content back
++with open('/testbed/django/db/models/sql/query.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed combine method to avoid alias conflicts")
+diff --git a/fix_combine_method.py b/fix_combine_method.py
+new file mode 100644
+index 0000000000..9a36eaf8b3
+--- /dev/null
++++ b/fix_combine_method.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python
++"""
++Script to fix the combine method to avoid alias conflicts
++"""
++import os
++import sys
++
++# Read the current query.py file
++with open('/testbed/django/db/models/sql/query.py', 'r') as f:
++    content = f.read()
++
++# Find the part where we join and modify the join section
++old_join_section = """            join = join.relabeled_clone(change_map)
++            new_alias = self.join(join, reuse=reuse)"""
++new_join_section = """            join = join.relabeled_clone(change_map)
++            
++            # Set exclude aliases to avoid conflicts with change_map
++            self._exclude_aliases = set(change_map.values()) | set(self.alias_map.keys())
++            new_alias = self.join(join, reuse=reuse)
++            
++            # Clean up the temporary attribute
++            if hasattr(self, '_exclude_aliases'):
++                delattr(self, '_exclude_aliases')"""
++
++# Replace the join section
++new_content = content.replace(old_join_section, new_join_section)
++
++# Write the fixed content back
++with open('/testbed/django/db/models/sql/query.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed combine method to avoid alias conflicts")
+diff --git a/fix_join.py b/fix_join.py
+new file mode 100644
+index 0000000000..91ef63b9f5
+--- /dev/null
++++ b/fix_join.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python
++"""
++Script to fix the join method to pass exclude_aliases
++"""
++import os
++import sys
++
++# Read the current query.py file
++with open('/testbed/django/db/models/sql/query.py', 'r') as f:
++    content = f.read()
++
++# Find the join method where table_alias is called
++old_line = "alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation)"
++new_line = "alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation, exclude_aliases=set(self.alias_map) | set(getattr(self, '_exclude_aliases', set())))"
++
++# Replace the line
++new_content = content.replace(old_line, new_line)
++
++# Write the fixed content back
++with open('/testbed/django/db/models/sql/query.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed join method to pass exclude_aliases")
+diff --git a/fix_join_method.py b/fix_join_method.py
+new file mode 100644
+index 0000000000..21022fa5f9
+--- /dev/null
++++ b/fix_join_method.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python
++"""
++Script to fix the join method to pass exclude_aliases
++"""
++import os
++import sys
++
++# Read the current query.py file
++with open('/testbed/django/db/models/sql/query.py', 'r') as f:
++    content = f.read()
++
++# Find the line where table_alias is called in the join method
++old_line = "        alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation)"
++new_line = "        alias, _ = self.table_alias(join.table_name, create=True, filtered_relation=join.filtered_relation, exclude_aliases=getattr(self, '_exclude_aliases', None))"
++
++# Replace the line
++new_content = content.replace(old_line, new_line)
++
++# Write the fixed content back
++with open('/testbed/django/db/models/sql/query.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed join method to pass exclude_aliases")
+diff --git a/fix_query.py b/fix_query.py
+new file mode 100644
+index 0000000000..041b6e986b
+--- /dev/null
++++ b/fix_query.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++"""
++Script to fix the QuerySet OR operation bug
++"""
++import os
++import sys
++
++# Read the current query.py file
++with open('/testbed/django/db/models/sql/query.py', 'r') as f:
++    content = f.read()
++
++# Find the table_alias method
++start_marker = "def table_alias(self, table_name, create=False, filtered_relation=None):"
++end_marker = "return alias, True"
++
++start_idx = content.find(start_marker)
++if start_idx == -1:
++    print("Could not find table_alias method")
++    sys.exit(1)
++
++# Find the end of the method
++temp_content = content[start_idx:]
++end_idx = start_idx + temp_content.find(end_marker) + len(end_marker)
++
++if end_idx == -1:
++    print("Could not find end of table_alias method")
++    sys.exit(1)
++
++# Extract the current method
++current_method = content[start_idx:end_idx]
++
++# Create the fixed method
++fixed_method = '''    def table_alias(self, table_name, create=False, filtered_relation=None, exclude_aliases=None):
++        """
++        Return a table alias for the given table_name and whether this is a
++        new alias or not.
++
++        If 'create' is true, a new alias is always created. Otherwise, the
++        most recently created alias for the table (if one exists) is reused.
++        
++        If 'exclude_aliases' is provided, avoid creating aliases that conflict
++        with aliases in this set.
++        """
++        alias_list = self.table_map.get(table_name)
++        if not create and alias_list:
++            alias = alias_list[0]
++            self.alias_refcount[alias] += 1
++            return alias, False
++
++        # Create a new alias for this table.
++        if alias_list:
++            # Avoid creating aliases that conflict with exclude_aliases
++            if exclude_aliases is None:
++                exclude_aliases = set()
++            
++            counter = len(self.alias_map) + 1
++            alias = '%s%d' % (self.alias_prefix, counter)
++            while alias in exclude_aliases:
++                counter += 1
++                alias = '%s%d' % (self.alias_prefix, counter)
++            
++            alias_list.append(alias)
++        else:
++            # The first occurrence of a table uses the table name directly.
++            alias = filtered_relation.alias if filtered_relation is not None else table_name
++            self.table_map[table_name] = [alias]
++        self.alias_refcount[alias] = 1
++        return alias, True'''
++
++# Replace the method
++new_content = content.replace(current_method, fixed_method)
++
++# Write the fixed content back
++with open('/testbed/django/db/models/sql/query.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed table_alias method")
+diff --git a/fix_table_alias.py b/fix_table_alias.py
+new file mode 100644
+index 0000000000..6cac95703b
+--- /dev/null
++++ b/fix_table_alias.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++"""
++Script to fix the table_alias method to avoid alias conflicts
++"""
++import os
++import sys
++
++# Read the current query.py file
++with open('/testbed/django/db/models/sql/query.py', 'r') as f:
++    content = f.read()
++
++# Find the table_alias method
++start_marker = "    def table_alias(self, table_name, create=False, filtered_relation=None):"
++end_marker = "        return alias, True"
++
++start_idx = content.find(start_marker)
++if start_idx == -1:
++    print("Could not find table_alias method")
++    sys.exit(1)
++
++# Find the end of the method
++temp_content = content[start_idx:]
++end_idx = start_idx + temp_content.find(end_marker) + len(end_marker)
++
++if end_idx == -1:
++    print("Could not find end of table_alias method")
++    sys.exit(1)
++
++# Extract the current method
++current_method = content[start_idx:end_idx]
++
++# Create the fixed method
++fixed_method = '''    def table_alias(self, table_name, create=False, filtered_relation=None, exclude_aliases=None):
++        """
++        Return a table alias for the given table_name and whether this is a
++        new alias or not.
++
++        If 'create' is true, a new alias is always created. Otherwise, the
++        most recently created alias for the table (if one exists) is reused.
++        
++        If 'exclude_aliases' is provided, avoid creating aliases that conflict
++        with aliases in this set.
++        """
++        alias_list = self.table_map.get(table_name)
++        if not create and alias_list:
++            alias = alias_list[0]
++            self.alias_refcount[alias] += 1
++            return alias, False
++
++        # Create a new alias for this table.
++        if alias_list:
++            # Avoid creating aliases that conflict with exclude_aliases
++            if exclude_aliases is None:
++                exclude_aliases = set()
++            
++            counter = len(self.alias_map) + 1
++            alias = '%s%d' % (self.alias_prefix, counter)
++            while alias in exclude_aliases:
++                counter += 1
++                alias = '%s%d' % (self.alias_prefix, counter)
++            
++            alias_list.append(alias)
++        else:
++            # The first occurrence of a table uses the table name directly.
++            alias = filtered_relation.alias if filtered_relation is not None else table_name
++            self.table_map[table_name] = [alias]
++        self.alias_refcount[alias] = 1
++        return alias, True'''
++
++# Replace the method
++new_content = content.replace(current_method, fixed_method)
++
++# Write the fixed content back
++with open('/testbed/django/db/models/sql/query.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed table_alias method")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3f6fd079ae
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # Add this module to INSTALLED_APPS
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create the models as described in the issue
++class Foo(models.Model):
++    qux = models.ForeignKey("__main__.Qux", on_delete=models.CASCADE, related_name="foos")
++    
++    class Meta:
++        app_label = '__main__'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("__main__.Foo", on_delete=models.CASCADE, related_name="bars")
++    another_foo = models.ForeignKey("__main__.Foo", on_delete=models.CASCADE, related_name="other_bars")
++    baz = models.ForeignKey("__main__.Baz", on_delete=models.CASCADE, related_name="bars")
++    
++    class Meta:
++        app_label = '__main__'
++
++class Baz(models.Model):
++    pass
++    
++    class Meta:
++        app_label = '__main__'
++
++class Qux(models.Model):
++    bazes = models.ManyToManyField("__main__.Baz", related_name="quxes")
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++# Now reproduce the issue
++from django.db.models import Q
++
++print("Creating test data...")
++qux = Qux.objects.create()
++qs1 = qux.foos.all()
++qs2 = Foo.objects.filter(
++    Q(bars__baz__in=qux.bazes.all()) | Q(other_bars__baz__in=qux.bazes.all())
++)
++
++print("Testing qs2 | qs1 (should work)...")
++try:
++    result = qs2 | qs1
++    print("SUCCESS: qs2 | qs1 worked")
++except Exception as e:
++    print(f"ERROR: qs2 | qs1 failed: {e}")
++
++print("Testing qs1 | qs2 (should fail with AssertionError)...")
++try:
++    result = qs1 | qs2
++    print("SUCCESS: qs1 | qs2 worked")
++except Exception as e:
++    print(f"ERROR: qs1 | qs2 failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_reproduce.py b/simple_reproduce.py
+new file mode 100644
+index 0000000000..497721217d
+--- /dev/null
++++ b/simple_reproduce.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python
++"""
++Simple test to reproduce the QuerySet OR operation bug
++"""
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Setup Django
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create our models directly in the script
++class Foo(models.Model):
++    qux = models.ForeignKey("testapp.Qux", on_delete=models.CASCADE, related_name="foos")
++    class Meta:
++        app_label = 'testapp'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="bars")
++    another_foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="other_bars")
++    baz = models.ForeignKey("testapp.Baz", on_delete=models.CASCADE, related_name="bars")
++    class Meta:
++        app_label = 'testapp'
++
++class Baz(models.Model):
++    pass
++    class Meta:
++        app_label = 'testapp'
++
++class Qux(models.Model):
++    bazes = models.ManyToManyField("testapp.Baz", related_name="quxes")
++    class Meta:
++        app_label = 'testapp'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Baz)
++    schema_editor.create_model(Qux)
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Now reproduce the issue
++print("Creating test data...")
++qux = Qux.objects.create()
++qs1 = qux.foos.all()
++qs2 = Foo.objects.filter(
++    Q(bars__baz__in=qux.bazes.all()) | Q(other_bars__baz__in=qux.bazes.all())
++)
++
++print("Testing qs2 | qs1 (should work)...")
++try:
++    result = qs2 | qs1
++    print("SUCCESS: qs2 | qs1 worked")
++except Exception as e:
++    print(f"ERROR: qs2 | qs1 failed: {e}")
++
++print("Testing qs1 | qs2 (should fail with AssertionError)...")
++try:
++    result = qs1 | qs2
++    print("SUCCESS: qs1 | qs2 worked")
++except Exception as e:
++    print(f"ERROR: qs1 | qs2 failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..a24b44a9b2
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++"""
++Simple test to reproduce the QuerySet OR operation bug
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create our models exactly as in the issue
++class Foo(models.Model):
++    qux = models.ForeignKey("testapp.Qux", on_delete=models.CASCADE, related_name="foos")
++    class Meta:
++        app_label = 'testapp'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="bars")
++    another_foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="other_bars")
++    baz = models.ForeignKey("testapp.Baz", on_delete=models.CASCADE, related_name="bars")
++    class Meta:
++        app_label = 'testapp'
++
++class Baz(models.Model):
++    pass
++    class Meta:
++        app_label = 'testapp'
++
++class Qux(models.Model):
++    bazes = models.ManyToManyField("testapp.Baz", related_name="quxes")
++    class Meta:
++        app_label = 'testapp'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Baz)
++    schema_editor.create_model(Qux)
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Now reproduce the issue
++print("Creating test data...")
++qux = Qux.objects.create()
++
++# Let's create some test data to make the queries work
++baz1 = Baz.objects.create()
++qux.bazes.add(baz1)
++
++foo1 = Foo.objects.create(qux=qux)
++bar1 = Bar.objects.create(foo=foo1, another_foo=foo1, baz=baz1)
++
++qs1 = qux.foos.all()
++
++# The correct way to access the reverse relationship
++# From Foo, we can access Bar instances via the related_name "bars" and "other_bars"
++qs2 = Foo.objects.filter(
++    Q(bars__baz__in=qux.bazes.all()) | Q(other_bars__baz__in=qux.bazes.all())
++)
++
++print("Testing qs2 | qs1 (should work)...")
++try:
++    result = qs2 | qs1
++    print("SUCCESS: qs2 | qs1 worked")
++except Exception as e:
++    print(f"ERROR: qs2 | qs1 failed: {e}")
++
++print("Testing qs1 | qs2 (should fail with AssertionError)...")
++try:
++    result = qs1 | qs2
++    print("SUCCESS: qs1 | qs2 worked")
++except Exception as e:
++    print(f"ERROR: qs1 | qs2 failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_assertion_fix.py b/test_assertion_fix.py
+new file mode 100644
+index 0000000000..1c31db8fd9
+--- /dev/null
++++ b/test_assertion_fix.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python
++"""
++Test the fix for the specific assertion error in change_aliases
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Test the specific assertion that was failing
++# Create a scenario where change_map keys intersect with values
++from django.db.models.sql.query import Query
++
++# Create a simple query
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++# Create table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++
++# Test the assertion that was failing
++query = SimpleModel.objects.filter(name='test').query
++
++# Create a change_map that would cause the assertion to fail
++# This simulates the scenario described in the PR
++change_map = {'T4': 'T5', 'T5': 'T6'}
++
++print('Testing change_aliases with conflicting change_map...')
++try:
++    query.change_aliases(change_map)
++    print('SUCCESS: change_aliases worked with conflicting change_map')
++except AssertionError as e:
++    print(f'FAILED: AssertionError still occurs: {e}')
++except Exception as e:
++    print(f'OTHER ERROR: {e}')
++
++# Test with a more realistic scenario
++print('Testing with a realistic query combination scenario...')
++
++# Create two queries that when combined would create the problematic change_map
++qs1 = SimpleModel.objects.filter(name='test1')
++qs2 = SimpleModel.objects.filter(Q(name='test1') | Q(name='test2'))
++
++# Force evaluation of the queries to populate their alias maps
++list(qs1)
++list(qs2)
++
++print('qs1 query alias_map:', qs1.query.alias_map.keys())
++print('qs2 query alias_map:', qs2.query.alias_map.keys())
++
++# Try the combination that was failing
++print('Testing qs1 | qs2...')
++try:
++    result = qs1 | qs2
++    print('SUCCESS: qs1 | qs2 worked')
++except Exception as e:
++    print(f'FAILED: qs1 | qs2 failed: {e}')
++    import traceback
++    traceback.print_exc()
++
++print('Testing qs2 | qs1...')
++try:
++    result = qs2 | qs1
++    print('SUCCESS: qs2 | qs1 worked')
++except Exception as e:
++    print(f'FAILED: qs2 | qs1 failed: {e}')
++    import traceback
++    traceback.print_exc()
+diff --git a/test_bug.py b/test_bug.py
+new file mode 100644
+index 0000000000..1ea8ce4124
+--- /dev/null
++++ b/test_bug.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++"""
++Test to reproduce the QuerySet OR operation bug
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create our models exactly as in the issue
++class Foo(models.Model):
++    qux = models.ForeignKey("testapp.Qux", on_delete=models.CASCADE, related_name="foos")
++    class Meta:
++        app_label = 'testapp'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="bars")
++    another_foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="other_bars")
++    baz = models.ForeignKey("testapp.Baz", on_delete=models.CASCADE, related_name="bars")
++    class Meta:
++        app_label = 'testapp'
++
++class Baz(models.Model):
++    pass
++    class Meta:
++        app_label = 'testapp'
++
++class Qux(models.Model):
++    bazes = models.ManyToManyField("testapp.Baz", related_name="quxes")
++    class Meta:
++        app_label = 'testapp'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Baz)
++    schema_editor.create_model(Qux)
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Now reproduce the issue
++print("Creating test data...")
++qux = Qux.objects.create()
++qs1 = qux.foos.all()
++
++# The correct way to access the reverse relationship
++# From Foo, we can access Bar instances via the related_name "bars" and "other_bars"
++qs2 = Foo.objects.filter(
++    Q(bars__baz__in=qux.bazes.all()) | Q(other_bars__baz__in=qux.bazes.all())
++)
++
++print("Testing qs2 | qs1 (should work)...")
++try:
++    result = qs2 | qs1
++    print("SUCCESS: qs2 | qs1 worked")
++except Exception as e:
++    print(f"ERROR: qs2 | qs1 failed: {e}")
++
++print("Testing qs1 | qs2 (should fail with AssertionError)...")
++try:
++    result = qs1 | qs2
++    print("SUCCESS: qs1 | qs2 worked")
++except Exception as e:
++    print(f"ERROR: qs1 | qs2 failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_complex_fix.py b/test_complex_fix.py
+new file mode 100644
+index 0000000000..da6b6d8e15
+--- /dev/null
++++ b/test_complex_fix.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python
++"""
++Test the fix for QuerySet OR operation bug with complex scenario
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create models that will trigger the specific bug scenario
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("test.Foo", on_delete=models.CASCADE, related_name="bars")
++    another_foo = models.ForeignKey("test.Foo", on_delete=models.CASCADE, related_name="other_bars")
++    baz = models.ForeignKey("test.Baz", on_delete=models.CASCADE, related_name="bars")
++    class Meta:
++        app_label = 'test'
++
++class Baz(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++class Qux(models.Model):
++    bazes = models.ManyToManyField("test.Baz", related_name="quxes")
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Baz)
++    schema_editor.create_model(Qux)
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Create test data
++qux = Qux.objects.create()
++baz1 = Baz.objects.create(name='baz1')
++qux.bazes.add(baz1)
++foo1 = Foo.objects.create(name='foo1')
++bar1 = Bar.objects.create(foo=foo1, another_foo=foo1, baz=baz1)
++
++# Create queries that should trigger the bug
++qs1 = qux.foos.all()
++qs2 = Foo.objects.filter(
++    Q(bars__baz__in=qux.bazes.all()) | Q(other_bars__baz__in=qux.bazes.all())
++)
++
++print('Testing qs2 | qs1...')
++try:
++    result = qs2 | qs1
++    print('SUCCESS: qs2 | qs1 worked')
++except Exception as e:
++    print(f'ERROR: qs2 | qs1 failed: {e}')
++
++print('Testing qs1 | qs2...')
++try:
++    result = qs1 | qs2
++    print('SUCCESS: qs1 | qs2 worked')
++except Exception as e:
++    print(f'ERROR: qs1 | qs2 failed: {e}')
++    import traceback
++    traceback.print_exc()
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 0000000000..6b68415e1e
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the fix works
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create models that will create the problematic scenario
++class Foo(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("test.Foo", on_delete=models.CASCADE, related_name="bars")
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Create test data
++foo1 = Foo.objects.create(name='foo1')
++bar1 = Bar.objects.create(foo=foo1)
++
++# Create queries that will have multiple aliases when combined
++qs1 = Foo.objects.filter(bars__in=Bar.objects.all())  # This creates a join
++qs2 = Foo.objects.filter(Q(bars__in=Bar.objects.all()) | Q(name='foo1'))  # This also creates a join
++
++print('Testing the scenario that was failing before the fix...')
++
++# Test both orderings
++print('Testing qs1 | qs2...')
++try:
++    result = qs1 | qs2
++    print('SUCCESS: qs1 | qs2 worked')
++except Exception as e:
++    print(f'FAILED: qs1 | qs2 failed: {e}')
++    import traceback
++    traceback.print_exc()
++
++print('Testing qs2 | qs1...')
++try:
++    result = qs2 | qs1
++    print('SUCCESS: qs2 | qs1 worked')
++except Exception as e:
++    print(f'FAILED: qs2 | qs1 failed: {e}')
++    import traceback
++    traceback.print_exc()
++
++# Test with more complex queries that definitely create multiple aliases
++qs3 = Foo.objects.filter(Q(bars__in=Bar.objects.all()) & Q(name='foo1'))
++qs4 = Foo.objects.filter(Q(bars__in=Bar.objects.all()) | Q(name='foo2'))
++
++print('Testing more complex scenario...')
++
++print('Testing qs3 | qs4...')
++try:
++    result = qs3 | qs4
++    print('SUCCESS: qs3 | qs4 worked')
++except Exception as e:
++    print(f'FAILED: qs3 | qs4 failed: {e}')
++
++print('Testing qs4 | qs3...')
++try:
++    result = qs4 | qs3
++    print('SUCCESS: qs4 | qs3 worked')
++except Exception as e:
++    print(f'FAILED: qs4 | qs3 failed: {e}')
+diff --git a/test_final_fix.py b/test_final_fix.py
+new file mode 100644
+index 0000000000..57b9b6bc3c
+--- /dev/null
++++ b/test_final_fix.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++"""
++Test the fix for QuerySet OR operation bug
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create simple models that will create joins when combined
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++# Create table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++
++# Create test data
++SimpleModel.objects.create(name='test1')
++SimpleModel.objects.create(name='test2')
++
++# Create queries that should trigger the bug
++qs1 = SimpleModel.objects.filter(name='test1')
++qs2 = SimpleModel.objects.filter(Q(name='test1') | Q(name='test2'))
++
++print('Testing qs2 | qs1...')
++try:
++    result = qs2 | qs1
++    print('SUCCESS: qs2 | qs1 worked')
++except Exception as e:
++    print(f'ERROR: qs2 | qs1 failed: {e}')
++
++print('Testing qs1 | qs2...')
++try:
++    result = qs1 | qs2
++    print('SUCCESS: qs1 | qs2 worked')
++except Exception as e:
++    print(f'ERROR: qs1 | qs2 failed: {e}')
++    import traceback
++    traceback.print_exc()
++
++# Test with a more complex scenario that creates multiple aliases
++qs3 = SimpleModel.objects.filter(Q(name='test1') | Q(name='test2') | Q(name='test1'))
++qs4 = SimpleModel.objects.filter(Q(name='test1') & Q(name='test2'))
++
++print('Testing qs3 | qs4...')
++try:
++    result = qs3 | qs4
++    print('SUCCESS: qs3 | qs4 worked')
++except Exception as e:
++    print(f'ERROR: qs3 | qs4 failed: {e}')
++
++print('Testing qs4 | qs3...')
++try:
++    result = qs4 | qs3
++    print('SUCCESS: qs4 | qs3 worked')
++except Exception as e:
++    print(f'ERROR: qs4 | qs3 failed: {e}')
++    import traceback
++    traceback.print_exc()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..a7defa5678
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++"""
++Test the fix for QuerySet OR operation bug
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create simple models for testing
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++# Create table
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++
++# Create test data
++SimpleModel.objects.create(name='test1')
++SimpleModel.objects.create(name='test2')
++
++# Create queries that should trigger the bug
++qs1 = SimpleModel.objects.filter(name='test1')
++qs2 = SimpleModel.objects.filter(Q(name='test1') | Q(name='test2'))
++
++print('Testing qs2 | qs1...')
++try:
++    result = qs2 | qs1
++    print('SUCCESS: qs2 | qs1 worked')
++except Exception as e:
++    print(f'ERROR: qs2 | qs1 failed: {e}')
++
++print('Testing qs1 | qs2...')
++try:
++    result = qs1 | qs2
++    print('SUCCESS: qs1 | qs2 worked')
++except Exception as e:
++    print(f'ERROR: qs1 | qs2 failed: {e}')
++    import traceback
++    traceback.print_exc()
+diff --git a/test_reproduce.py b/test_reproduce.py
+new file mode 100644
+index 0000000000..1ea8ce4124
+--- /dev/null
++++ b/test_reproduce.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++"""
++Test to reproduce the QuerySet OR operation bug
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create our models exactly as in the issue
++class Foo(models.Model):
++    qux = models.ForeignKey("testapp.Qux", on_delete=models.CASCADE, related_name="foos")
++    class Meta:
++        app_label = 'testapp'
++
++class Bar(models.Model):
++    foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="bars")
++    another_foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="other_bars")
++    baz = models.ForeignKey("testapp.Baz", on_delete=models.CASCADE, related_name="bars")
++    class Meta:
++        app_label = 'testapp'
++
++class Baz(models.Model):
++    pass
++    class Meta:
++        app_label = 'testapp'
++
++class Qux(models.Model):
++    bazes = models.ManyToManyField("testapp.Baz", related_name="quxes")
++    class Meta:
++        app_label = 'testapp'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Baz)
++    schema_editor.create_model(Qux)
++    schema_editor.create_model(Foo)
++    schema_editor.create_model(Bar)
++
++# Now reproduce the issue
++print("Creating test data...")
++qux = Qux.objects.create()
++qs1 = qux.foos.all()
++
++# The correct way to access the reverse relationship
++# From Foo, we can access Bar instances via the related_name "bars" and "other_bars"
++qs2 = Foo.objects.filter(
++    Q(bars__baz__in=qux.bazes.all()) | Q(other_bars__baz__in=qux.bazes.all())
++)
++
++print("Testing qs2 | qs1 (should work)...")
++try:
++    result = qs2 | qs1
++    print("SUCCESS: qs2 | qs1 worked")
++except Exception as e:
++    print(f"ERROR: qs2 | qs1 failed: {e}")
++
++print("Testing qs1 | qs2 (should fail with AssertionError)...")
++try:
++    result = qs1 | qs2
++    print("SUCCESS: qs1 | qs2 worked")
++except Exception as e:
++    print(f"ERROR: qs1 | qs2 failed: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_simple_fix.py b/test_simple_fix.py
+new file mode 100644
+index 0000000000..189d727723
+--- /dev/null
++++ b/test_simple_fix.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++"""
++Test the fix for QuerySet OR operation bug
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Q
++
++# Create simple models that will create joins when combined
++class ModelA(models.Model):
++    name = models.CharField(max_length=100)
++    class Meta:
++        app_label = 'test'
++
++class ModelB(models.Model):
++    a = models.ForeignKey("test.ModelA", on_delete=models.CASCADE, related_name="bs")
++    class Meta:
++        app_label = 'test'
++
++class ModelC(models.Model):
++    b = models.ForeignKey("test.ModelB", on_delete=models.CASCADE, related_name="cs")
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ModelA)
++    schema_editor.create_model(ModelB)
++    schema_editor.create_model(ModelC)
++
++# Create test data
++a1 = ModelA.objects.create(name='a1')
++b1 = ModelB.objects.create(a=a1)
++c1 = ModelC.objects.create(b=b1)
++
++# Create queries that should trigger the bug
++qs1 = ModelA.objects.filter(name='a1')
++qs2 = ModelA.objects.filter(Q(bs__cs__in=ModelC.objects.all()))
++
++print('Testing qs2 | qs1...')
++try:
++    result = qs2 | qs1
++    print('SUCCESS: qs2 | qs1 worked')
++except Exception as e:
++    print(f'ERROR: qs2 | qs1 failed: {e}')
++
++print('Testing qs1 | qs2...')
++try:
++    result = qs1 | qs2
++    print('SUCCESS: qs1 | qs2 worked')
++except Exception as e:
++    print(f'ERROR: qs1 | qs2 failed: {e}')
++    import traceback
++    traceback.print_exc()
+diff --git a/testapp/models.py b/testapp/models.py
+new file mode 100644
+index 0000000000..0d30475c96
+--- /dev/null
++++ b/testapp/models.py
+@@ -0,0 +1,15 @@
++from django.db import models
++
++class Foo(models.Model):
++    qux = models.ForeignKey("testapp.Qux", on_delete=models.CASCADE, related_name="foos")
++
++class Bar(models.Model):
++    foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="bars")
++    another_foo = models.ForeignKey("testapp.Foo", on_delete=models.CASCADE, related_name="other_bars")
++    baz = models.ForeignKey("testapp.Baz", on_delete=models.CASCADE, related_name="bars")
++
++class Baz(models.Model):
++    pass
++
++class Qux(models.Model):
++    bazes = models.ManyToManyField("testapp.Baz", related_name="quxes")

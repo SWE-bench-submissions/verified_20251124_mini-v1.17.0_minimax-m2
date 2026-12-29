@@ -1,0 +1,791 @@
+diff --git a/setup.py b/setup.py
+index a404f1fa5..2c6848797 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/builders/linkcheck.py b/sphinx/builders/linkcheck.py
+index dd5317087..d961531d3 100644
+--- a/sphinx/builders/linkcheck.py
++++ b/sphinx/builders/linkcheck.py
+@@ -75,6 +75,97 @@ def check_anchor(response: requests.requests.Response, anchor: str) -> bool:
+     return parser.found
+ 
+ 
++def check_local_link(uri: str, env: "BuildEnvironment") -> Tuple[str, str, int]:
++    """Check if a local (internal) link target exists.
++    
++    Returns (status, info, code) where:
++    - status: 'working' if target exists, 'broken' if not
++    - info: error message if broken, empty string if working
++    - code: always 0 for local links
++    """
++    # Handle fragment-only links (anchors)
++    if uri.startswith('#'):
++        # Fragment-only links are checked during document processing
++        # If we get here, the anchor wasn't found in the current document
++        return 'broken', __('Fragment-only anchor not found: %s') % uri, 0
++    
++    # Handle relative or absolute document references
++    if '#' in uri:
++        docname_part, anchor_part = uri.split('#', 1)
++    else:
++        docname_part = uri
++        anchor_part = None
++    
++    # Strip file extensions from document references
++    if docname_part and docname_part.endswith(('.txt', '.rst', '.md')):
++        docname_base = docname_part[:-4]  # Remove .rst, .txt, or .md
++    else:
++        docname_base = docname_part
++    
++    # Check if this is a reference to another document
++    if docname_part and not docname_part.endswith(('.txt', '.rst', '.md')):
++        # This looks like a document reference without extension
++        if docname_base in env.found_docs:
++            # Document exists, now check if anchor exists
++            if anchor_part:
++                # Check if the anchor exists in the target document
++                try:
++                    doctree = env.get_doctree(docname_base)
++                    if anchor_part in doctree.ids:
++                        return 'working', '', 0
++                    else:
++                        return 'broken', __('Anchor not found: %s') % uri, 0
++                except Exception:
++                    # If we can't get the doctree, assume it's broken
++                    return 'broken', __('Document not found: %s') % docname_base, 0
++            else:
++                # No anchor, just document reference
++                return 'working', '', 0
++        else:
++            return 'broken', __('Document not found: %s') % docname_base, 0
++    elif docname_part and docname_part.endswith(('.txt', '.rst', '.md')):
++        # This is a document reference with extension
++        if docname_base in env.found_docs:
++            # Document exists, now check if anchor exists
++            if anchor_part:
++                # Check if the anchor exists in the target document
++                try:
++                    doctree = env.get_doctree(docname_base)
++                    if anchor_part in doctree.ids:
++                        return 'working', '', 0
++                    else:
++                        return 'broken', __('Anchor not found: %s') % uri, 0
++                except Exception:
++                    # If we can't get the doctree, assume it's broken
++                    return 'broken', __('Document not found: %s') % docname_base, 0
++            else:
++                # No anchor, just document reference
++                return 'working', '', 0
++        else:
++            return 'broken', __('Document not found: %s') % docname_base, 0
++    
++    # Handle other local references (like labels, etc.)
++    # Check in standard domain labels
++    std_domain = env.get_domain('std')
++    if docname_base in std_domain.labels:
++        docname, labelid, sectname = std_domain.labels[docname_base]
++        if anchor_part is None or anchor_part == labelid:
++            return 'working', '', 0
++        else:
++            return 'broken', __('Label not found: %s') % uri, 0
++    
++    # Check in anonymous labels
++    if docname_base in std_domain.anonlabels:
++        docname, labelid = std_domain.anonlabels[docname_base]
++        if anchor_part is None or anchor_part == labelid:
++            return 'working', '', 0
++        else:
++            return 'broken', __('Label not found: %s') % uri, 0
++    
++    # If we can't find the target, it's broken
++    return 'broken', __('Local target not found: %s') % uri, 0
++
++
+ class CheckExternalLinksBuilder(Builder):
+     """
+     Checks for broken external links.
+@@ -213,7 +304,8 @@ class CheckExternalLinksBuilder(Builder):
+             if len(uri) == 0 or uri.startswith(('#', 'mailto:', 'ftp:')):
+                 return 'unchecked', '', 0
+             elif not uri.startswith(('http:', 'https:')):
+-                return 'local', '', 0
++                # Check if this is a valid local reference
++                return check_local_link(uri, self.env)
+             elif uri in self.good:
+                 return 'working', 'old', 0
+             elif uri in self.broken:
+diff --git a/sphinx/builders/linkcheck.py.backup b/sphinx/builders/linkcheck.py.backup
+new file mode 100644
+index 000000000..dd5317087
+--- /dev/null
++++ b/sphinx/builders/linkcheck.py.backup
+@@ -0,0 +1,373 @@
++"""
++    sphinx.builders.linkcheck
++    ~~~~~~~~~~~~~~~~~~~~~~~~~
++
++    The CheckExternalLinksBuilder class.
++
++    :copyright: Copyright 2007-2020 by the Sphinx team, see AUTHORS.
++    :license: BSD, see LICENSE for details.
++"""
++
++import json
++import queue
++import re
++import socket
++import threading
++from html.parser import HTMLParser
++from os import path
++from typing import Any, Dict, List, Set, Tuple
++from urllib.parse import unquote, urlparse
++
++from docutils import nodes
++from docutils.nodes import Node
++from requests.exceptions import HTTPError
++
++from sphinx.application import Sphinx
++from sphinx.builders import Builder
++from sphinx.locale import __
++from sphinx.util import encode_uri, requests, logging
++from sphinx.util.console import (  # type: ignore
++    purple, red, darkgreen, darkgray, turquoise
++)
++from sphinx.util.nodes import get_node_line
++from sphinx.util.requests import is_ssl_error
++
++
++logger = logging.getLogger(__name__)
++
++
++DEFAULT_REQUEST_HEADERS = {
++    'Accept': 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
++}
++
++
++class AnchorCheckParser(HTMLParser):
++    """Specialized HTML parser that looks for a specific anchor."""
++
++    def __init__(self, search_anchor: str) -> None:
++        super().__init__()
++
++        self.search_anchor = search_anchor
++        self.found = False
++
++    def handle_starttag(self, tag: Any, attrs: Any) -> None:
++        for key, value in attrs:
++            if key in ('id', 'name') and value == self.search_anchor:
++                self.found = True
++                break
++
++
++def check_anchor(response: requests.requests.Response, anchor: str) -> bool:
++    """Reads HTML data from a response object `response` searching for `anchor`.
++    Returns True if anchor was found, False otherwise.
++    """
++    parser = AnchorCheckParser(anchor)
++    # Read file in chunks. If we find a matching anchor, we break
++    # the loop early in hopes not to have to download the whole thing.
++    for chunk in response.iter_content(chunk_size=4096, decode_unicode=True):
++        if isinstance(chunk, bytes):    # requests failed to decode
++            chunk = chunk.decode()      # manually try to decode it
++
++        parser.feed(chunk)
++        if parser.found:
++            break
++    parser.close()
++    return parser.found
++
++
++class CheckExternalLinksBuilder(Builder):
++    """
++    Checks for broken external links.
++    """
++    name = 'linkcheck'
++    epilog = __('Look for any errors in the above output or in '
++                '%(outdir)s/output.txt')
++
++    def init(self) -> None:
++        self.to_ignore = [re.compile(x) for x in self.app.config.linkcheck_ignore]
++        self.anchors_ignore = [re.compile(x)
++                               for x in self.app.config.linkcheck_anchors_ignore]
++        self.auth = [(re.compile(pattern), auth_info) for pattern, auth_info
++                     in self.app.config.linkcheck_auth]
++        self.good = set()       # type: Set[str]
++        self.broken = {}        # type: Dict[str, str]
++        self.redirected = {}    # type: Dict[str, Tuple[str, int]]
++        # set a timeout for non-responding servers
++        socket.setdefaulttimeout(5.0)
++        # create output file
++        open(path.join(self.outdir, 'output.txt'), 'w').close()
++        # create JSON output file
++        open(path.join(self.outdir, 'output.json'), 'w').close()
++
++        # create queues and worker threads
++        self.wqueue = queue.Queue()  # type: queue.Queue
++        self.rqueue = queue.Queue()  # type: queue.Queue
++        self.workers = []  # type: List[threading.Thread]
++        for i in range(self.app.config.linkcheck_workers):
++            thread = threading.Thread(target=self.check_thread)
++            thread.setDaemon(True)
++            thread.start()
++            self.workers.append(thread)
++
++    def check_thread(self) -> None:
++        kwargs = {
++            'allow_redirects': True,
++        }  # type: Dict
++        if self.app.config.linkcheck_timeout:
++            kwargs['timeout'] = self.app.config.linkcheck_timeout
++
++        def get_request_headers() -> Dict:
++            url = urlparse(uri)
++            candidates = ["%s://%s" % (url.scheme, url.netloc),
++                          "%s://%s/" % (url.scheme, url.netloc),
++                          uri,
++                          "*"]
++
++            for u in candidates:
++                if u in self.config.linkcheck_request_headers:
++                    headers = dict(DEFAULT_REQUEST_HEADERS)
++                    headers.update(self.config.linkcheck_request_headers[u])
++                    return headers
++
++            return {}
++
++        def check_uri() -> Tuple[str, str, int]:
++            # split off anchor
++            if '#' in uri:
++                req_url, anchor = uri.split('#', 1)
++                for rex in self.anchors_ignore:
++                    if rex.match(anchor):
++                        anchor = None
++                        break
++            else:
++                req_url = uri
++                anchor = None
++
++            # handle non-ASCII URIs
++            try:
++                req_url.encode('ascii')
++            except UnicodeError:
++                req_url = encode_uri(req_url)
++
++            # Get auth info, if any
++            for pattern, auth_info in self.auth:
++                if pattern.match(uri):
++                    break
++            else:
++                auth_info = None
++
++            # update request headers for the URL
++            kwargs['headers'] = get_request_headers()
++
++            try:
++                if anchor and self.app.config.linkcheck_anchors:
++                    # Read the whole document and see if #anchor exists
++                    response = requests.get(req_url, stream=True, config=self.app.config,
++                                            auth=auth_info, **kwargs)
++                    found = check_anchor(response, unquote(anchor))
++
++                    if not found:
++                        raise Exception(__("Anchor '%s' not found") % anchor)
++                else:
++                    try:
++                        # try a HEAD request first, which should be easier on
++                        # the server and the network
++                        response = requests.head(req_url, config=self.app.config,
++                                                 auth=auth_info, **kwargs)
++                        response.raise_for_status()
++                    except HTTPError:
++                        # retry with GET request if that fails, some servers
++                        # don't like HEAD requests.
++                        response = requests.get(req_url, stream=True, config=self.app.config,
++                                                auth=auth_info, **kwargs)
++                        response.raise_for_status()
++            except HTTPError as err:
++                if err.response.status_code == 401:
++                    # We'll take "Unauthorized" as working.
++                    return 'working', ' - unauthorized', 0
++                elif err.response.status_code == 503:
++                    # We'll take "Service Unavailable" as ignored.
++                    return 'ignored', str(err), 0
++                else:
++                    return 'broken', str(err), 0
++            except Exception as err:
++                if is_ssl_error(err):
++                    return 'ignored', str(err), 0
++                else:
++                    return 'broken', str(err), 0
++            if response.url.rstrip('/') == req_url.rstrip('/'):
++                return 'working', '', 0
++            else:
++                new_url = response.url
++                if anchor:
++                    new_url += '#' + anchor
++                # history contains any redirects, get last
++                if response.history:
++                    code = response.history[-1].status_code
++                    return 'redirected', new_url, code
++                else:
++                    return 'redirected', new_url, 0
++
++        def check() -> Tuple[str, str, int]:
++            # check for various conditions without bothering the network
++            if len(uri) == 0 or uri.startswith(('#', 'mailto:', 'ftp:')):
++                return 'unchecked', '', 0
++            elif not uri.startswith(('http:', 'https:')):
++                return 'local', '', 0
++            elif uri in self.good:
++                return 'working', 'old', 0
++            elif uri in self.broken:
++                return 'broken', self.broken[uri], 0
++            elif uri in self.redirected:
++                return 'redirected', self.redirected[uri][0], self.redirected[uri][1]
++            for rex in self.to_ignore:
++                if rex.match(uri):
++                    return 'ignored', '', 0
++
++            # need to actually check the URI
++            for _ in range(self.app.config.linkcheck_retries):
++                status, info, code = check_uri()
++                if status != "broken":
++                    break
++
++            if status == "working":
++                self.good.add(uri)
++            elif status == "broken":
++                self.broken[uri] = info
++            elif status == "redirected":
++                self.redirected[uri] = (info, code)
++
++            return (status, info, code)
++
++        while True:
++            uri, docname, lineno = self.wqueue.get()
++            if uri is None:
++                break
++            status, info, code = check()
++            self.rqueue.put((uri, docname, lineno, status, info, code))
++
++    def process_result(self, result: Tuple[str, str, int, str, str, int]) -> None:
++        uri, docname, lineno, status, info, code = result
++
++        filename = self.env.doc2path(docname, None)
++        linkstat = dict(filename=filename, lineno=lineno,
++                        status=status, code=code, uri=uri,
++                        info=info)
++        if status == 'unchecked':
++            self.write_linkstat(linkstat)
++            return
++        if status == 'working' and info == 'old':
++            self.write_linkstat(linkstat)
++            return
++        if lineno:
++            logger.info('(line %4d) ', lineno, nonl=True)
++        if status == 'ignored':
++            if info:
++                logger.info(darkgray('-ignored- ') + uri + ': ' + info)
++            else:
++                logger.info(darkgray('-ignored- ') + uri)
++            self.write_linkstat(linkstat)
++        elif status == 'local':
++            logger.info(darkgray('-local-   ') + uri)
++            self.write_entry('local', docname, filename, lineno, uri)
++            self.write_linkstat(linkstat)
++        elif status == 'working':
++            logger.info(darkgreen('ok        ') + uri + info)
++            self.write_linkstat(linkstat)
++        elif status == 'broken':
++            if self.app.quiet or self.app.warningiserror:
++                logger.warning(__('broken link: %s (%s)'), uri, info,
++                               location=(filename, lineno))
++            else:
++                logger.info(red('broken    ') + uri + red(' - ' + info))
++            self.write_entry('broken', docname, filename, lineno, uri + ': ' + info)
++            self.write_linkstat(linkstat)
++        elif status == 'redirected':
++            try:
++                text, color = {
++                    301: ('permanently', purple),
++                    302: ('with Found', purple),
++                    303: ('with See Other', purple),
++                    307: ('temporarily', turquoise),
++                    308: ('permanently', purple),
++                }[code]
++            except KeyError:
++                text, color = ('with unknown code', purple)
++            linkstat['text'] = text
++            logger.info(color('redirect  ') + uri + color(' - ' + text + ' to ' + info))
++            self.write_entry('redirected ' + text, docname, filename,
++                             lineno, uri + ' to ' + info)
++            self.write_linkstat(linkstat)
++
++    def get_target_uri(self, docname: str, typ: str = None) -> str:
++        return ''
++
++    def get_outdated_docs(self) -> Set[str]:
++        return self.env.found_docs
++
++    def prepare_writing(self, docnames: Set[str]) -> None:
++        return
++
++    def write_doc(self, docname: str, doctree: Node) -> None:
++        logger.info('')
++        n = 0
++
++        # reference nodes
++        for refnode in doctree.traverse(nodes.reference):
++            if 'refuri' not in refnode:
++                continue
++            uri = refnode['refuri']
++            lineno = get_node_line(refnode)
++            self.wqueue.put((uri, docname, lineno), False)
++            n += 1
++
++        # image nodes
++        for imgnode in doctree.traverse(nodes.image):
++            uri = imgnode['candidates'].get('?')
++            if uri and '://' in uri:
++                lineno = get_node_line(imgnode)
++                self.wqueue.put((uri, docname, lineno), False)
++                n += 1
++
++        done = 0
++        while done < n:
++            self.process_result(self.rqueue.get())
++            done += 1
++
++        if self.broken:
++            self.app.statuscode = 1
++
++    def write_entry(self, what: str, docname: str, filename: str, line: int,
++                    uri: str) -> None:
++        with open(path.join(self.outdir, 'output.txt'), 'a') as output:
++            output.write("%s:%s: [%s] %s\n" % (filename, line, what, uri))
++
++    def write_linkstat(self, data: dict) -> None:
++        with open(path.join(self.outdir, 'output.json'), 'a') as output:
++            output.write(json.dumps(data))
++            output.write('\n')
++
++    def finish(self) -> None:
++        for worker in self.workers:
++            self.wqueue.put((None, None, None), False)
++
++
++def setup(app: Sphinx) -> Dict[str, Any]:
++    app.add_builder(CheckExternalLinksBuilder)
++
++    app.add_config_value('linkcheck_ignore', [], None)
++    app.add_config_value('linkcheck_auth', [], None)
++    app.add_config_value('linkcheck_request_headers', {}, None)
++    app.add_config_value('linkcheck_retries', 1, None)
++    app.add_config_value('linkcheck_timeout', None, None, [int])
++    app.add_config_value('linkcheck_workers', 5, None)
++    app.add_config_value('linkcheck_anchors', True, None)
++    # Anchors starting with ! are ignored since they are
++    # commonly used for dynamic pages
++    app.add_config_value('linkcheck_anchors_ignore', ["^!"], None)
++
++    return {
++        'version': 'builtin',
++        'parallel_read_safe': True,
++        'parallel_write_safe': True,
++    }
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..b67986743
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,172 @@
++#!/usr/bin/env python3
++"""
++Test script to verify local link checking functionality
++"""
++import os
++import tempfile
++import shutil
++import subprocess
++import sys
++
++def create_test_project():
++    """Create a test project with various types of local links"""
++    test_dir = tempfile.mkdtemp()
++    print(f"Creating test project in: {test_dir}")
++    
++    # Create conf.py
++    conf_py = """
++# Configuration file for the Sphinx documentation builder.
++project = 'Test Local Links'
++copyright = '2024, Test'
++author = 'Test'
++extensions = []
++html_theme = 'alabaster'
++"""
++    
++    # Create index.rst with various local links
++    index_rst = """
++Test Local Links
++================
++
++Working Links
++-------------
++
++Valid document link: `page1 <page1.rst>`_
++
++Valid document with anchor: `page1#section1 <page1.rst#section1>`_
++
++Broken Links
++------------
++
++Broken document: `broken-doc <nonexistent.rst>`_
++
++Broken document with anchor: `broken-anchor <page1.rst#nonexistent>`_
++
++External Links
++--------------
++
++Working external: `google <https://www.google.com>`_
++
++Broken external: `broken-external <https://lkfqhlkghflkhs>`_
++
++.. _section1:
++
++Section 1
++---------
++
++This is section 1 with a label.
++"""
++    
++    # Create page1.rst
++    page1_rst = """
++Page 1
++======
++
++.. _section1:
++
++Section 1
++---------
++
++This is section 1.
++
++.. _another_label:
++
++Another Label
++-------------
++
++This is another label.
++"""
++    
++    # Write files
++    with open(os.path.join(test_dir, 'conf.py'), 'w') as f:
++        f.write(conf_py)
++    
++    with open(os.path.join(test_dir, 'index.rst'), 'w') as f:
++        f.write(index_rst)
++        
++    with open(os.path.join(test_dir, 'page1.rst'), 'w') as f:
++        f.write(page1_rst)
++    
++    return test_dir
++
++def run_linkcheck(test_dir):
++    """Run linkcheck on the test project"""
++    os.chdir(test_dir)
++    result = subprocess.run([
++        sys.executable, '-m', 'sphinx', '-b', 'linkcheck', '.', '_build'
++    ], capture_output=True, text=True)
++    
++    return result
++
++def analyze_results(result):
++    """Analyze the linkcheck results"""
++    stdout = result.stdout
++    stderr = result.stderr
++    
++    print("=== Linkcheck Console Output ===")
++    print(stdout)
++    if stderr:
++        print("=== STDERR ===")
++        print(stderr)
++    print("=== End Output ===")
++    
++    success = True
++    
++    # Check for expected broken links in console output
++    expected_broken = [
++        'nonexistent.rst',
++        'page1.rst#nonexistent',
++        'https://lkfqhlkghflkhs'
++    ]
++    
++    for item in expected_broken:
++        if f"[broken]{item}" in stdout or f"broken    {item}" in stdout:
++            print(f"✓ Found expected broken link: {item}")
++        else:
++            print(f"ERROR: Expected broken link '{item}' not found in output")
++            success = False
++    
++    # Check for expected working links in console output
++    expected_working = [
++        'page1.rst',
++        'page1.rst#section1',
++        'https://www.google.com'
++    ]
++    
++    for item in expected_working:
++        if f"ok        {item}" in stdout:
++            print(f"✓ Found expected working link: {item}")
++        else:
++            print(f"ERROR: Expected working link '{item}' not found as 'ok'")
++            success = False
++    
++    return success
++
++def main():
++    """Main test function"""
++    test_dir = None
++    try:
++        test_dir = create_test_project()
++        result = run_linkcheck(test_dir)
++        
++        print(f"Linkcheck exit code: {result.returncode}")
++        
++        success = analyze_results(result)
++        
++        if success:
++            print("\n✓ All tests passed!")
++            return 0
++        else:
++            print("\n✗ Some tests failed!")
++            return 1
++            
++    except Exception as e:
++        print(f"ERROR: {e}")
++        return 1
++    finally:
++        if test_dir and os.path.exists(test_dir):
++            shutil.rmtree(test_dir)
++            print(f"Cleaned up test directory: {test_dir}")
++
++if __name__ == '__main__':
++    sys.exit(main())
+diff --git a/test_local_links/_build/.doctrees/environment.pickle b/test_local_links/_build/.doctrees/environment.pickle
+new file mode 100644
+index 000000000..f09207d6b
+Binary files /dev/null and b/test_local_links/_build/.doctrees/environment.pickle differ
+diff --git a/test_local_links/_build/.doctrees/index.doctree b/test_local_links/_build/.doctrees/index.doctree
+new file mode 100644
+index 000000000..f9c26eebd
+Binary files /dev/null and b/test_local_links/_build/.doctrees/index.doctree differ
+diff --git a/test_local_links/_build/.doctrees/page1.doctree b/test_local_links/_build/.doctrees/page1.doctree
+new file mode 100644
+index 000000000..c4ff8e893
+Binary files /dev/null and b/test_local_links/_build/.doctrees/page1.doctree differ
+diff --git a/test_local_links/_build/output.json b/test_local_links/_build/output.json
+new file mode 100644
+index 000000000..1eb7c50f8
+--- /dev/null
++++ b/test_local_links/_build/output.json
+@@ -0,0 +1,2 @@
++{"filename": "index.rst", "lineno": 1, "status": "broken", "code": 0, "uri": "doesntexist", "info": "Document not found: doesntexist"}
++{"filename": "index.rst", "lineno": 1, "status": "broken", "code": 0, "uri": "https://lkfqhlkghflkhs", "info": "HTTPSConnectionPool(host='lkfqhlkghflkhs', port=443): Max retries exceeded with url: / (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x7b7c11ebe610>: Failed to resolve 'lkfqhlkghflkhs' ([Errno -2] Name or service not known)\"))"}
+diff --git a/test_local_links/_build/output.txt b/test_local_links/_build/output.txt
+new file mode 100644
+index 000000000..7969b59a2
+--- /dev/null
++++ b/test_local_links/_build/output.txt
+@@ -0,0 +1,2 @@
++index.rst:1: [broken] doesntexist: Document not found: doesntexist
++index.rst:1: [broken] https://lkfqhlkghflkhs: HTTPSConnectionPool(host='lkfqhlkghflkhs', port=443): Max retries exceeded with url: / (Caused by NameResolutionError("<urllib3.connection.HTTPSConnection object at 0x7b7c11ebe610>: Failed to resolve 'lkfqhlkghflkhs' ([Errno -2] Name or service not known)"))
+diff --git a/test_local_links/conf.py b/test_local_links/conf.py
+new file mode 100644
+index 000000000..0fdf82084
+--- /dev/null
++++ b/test_local_links/conf.py
+@@ -0,0 +1,12 @@
++# Configuration file for the Sphinx documentation builder.
++
++# -- Project information -----------------------------------------------------
++project = 'Test Local Links'
++copyright = '2024, Test'
++author = 'Test'
++
++# -- General configuration ---------------------------------------------------
++extensions = []
++
++# -- Options for HTML output -------------------------------------------------
++html_theme = 'alabaster'
+diff --git a/test_local_links/index.rst b/test_local_links/index.rst
+new file mode 100644
+index 000000000..774627841
+--- /dev/null
++++ b/test_local_links/index.rst
+@@ -0,0 +1,5 @@
++broken external-link_
++broken local-link_
++
++.. _external-link: https://lkfqhlkghflkhs
++.. _local-link: doesntexist
+diff --git a/test_local_links/page1.rst b/test_local_links/page1.rst
+new file mode 100644
+index 000000000..10f5addac
+--- /dev/null
++++ b/test_local_links/page1.rst
+@@ -0,0 +1,11 @@
++Page 1 Content
++==============
++
++This is page 1.
++
++.. _valid-label:
++
++Valid Section
++-------------
++
++This section has a label.
+diff --git a/tox.ini b/tox.ini
+index bddd822a6..34baee205 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -27,7 +27,7 @@ extras =
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+ commands=
+-    pytest --durations 25 {posargs}
++    pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

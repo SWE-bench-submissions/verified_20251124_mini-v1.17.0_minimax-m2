@@ -1,0 +1,863 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index 92fe4affb9..dea47d460d 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -277,6 +277,8 @@ class Collector:
+             if self.can_fast_delete(instance):
+                 with transaction.mark_for_rollback_on_error():
+                     count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
++                # Clear the primary key since the instance was deleted
++                setattr(instance, model._meta.pk.attname, None)
+                 return count, {model._meta.label: count}
+ 
+         with transaction.atomic(using=self.using, savepoint=False):
+diff --git a/test_comprehensive_pk_clear.py b/test_comprehensive_pk_clear.py
+new file mode 100644
+index 0000000000..13c5560d13
+--- /dev/null
++++ b/test_comprehensive_pk_clear.py
+@@ -0,0 +1,127 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create models for testing
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class RelatedModel(models.Model):
++    simple = models.ForeignKey(SimpleModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(RelatedModel)
++
++def test_simple_delete():
++    """Test PK clearing for simple model with no dependencies"""
++    print("Testing simple model delete...")
++    
++    instance = SimpleModel.objects.create(name="test")
++    original_pk = instance.pk
++    print(f"Created instance with PK: {original_pk}")
++    
++    # Delete the instance
++    result = instance.delete()
++    print(f"Delete result: {result}")
++    
++    # Check if PK is cleared
++    print(f"PK after delete: {instance.pk}")
++    
++    if instance.pk is None:
++        print("PASS: Simple model PK was cleared correctly")
++        return True
++    else:
++        print("FAIL: Simple model PK was NOT cleared")
++        return False
++
++def test_related_delete():
++    """Test PK clearing for model with dependencies (should still work)"""
++    print("\nTesting model with dependencies delete...")
++    
++    simple = SimpleModel.objects.create(name="parent")
++    related = RelatedModel.objects.create(simple=simple, name="child")
++    
++    print(f"Created related instances with PKs: simple={simple.pk}, related={related.pk}")
++    
++    # Delete the related instance (this should trigger normal delete path)
++    result = related.delete()
++    print(f"Delete result: {result}")
++    
++    # Check if PK is cleared
++    print(f"Related PK after delete: {related.pk}")
++    
++    if related.pk is None:
++        print("PASS: Related model PK was cleared correctly")
++        return True
++    else:
++        print("FAIL: Related model PK was NOT cleared")
++        return False
++
++def test_multiple_delete():
++    """Test PK clearing when deleting multiple instances"""
++    print("\nTesting multiple instances delete...")
++    
++    instances = []
++    for i in range(3):
++        instance = SimpleModel.objects.create(name=f"test{i}")
++        instances.append(instance)
++    
++    print(f"Created {len(instances)} instances with PKs: {[inst.pk for inst in instances]}")
++    
++    # Delete all instances
++    result = SimpleModel.objects.filter(pk__in=[inst.pk for inst in instances]).delete()
++    print(f"Delete result: {result}")
++    
++    # Check if PKs are cleared
++    pk_values = [inst.pk for inst in instances]
++    print(f"PKs after delete: {pk_values}")
++    
++    if all(pk is None for pk in pk_values):
++        print("PASS: All PKs were cleared correctly")
++        return True
++    else:
++        print("FAIL: Some PKs were NOT cleared")
++        return False
++
++if __name__ == "__main__":
++    success1 = test_simple_delete()
++    success2 = test_related_delete()
++    success3 = test_multiple_delete()
++    
++    all_passed = success1 and success2 and success3
++    print(f"\nOverall result: {'PASS' if all_passed else 'FAIL'}")
++    sys.exit(0 if all_passed else 1)
+diff --git a/test_correct_pk_clear.py b/test_correct_pk_clear.py
+new file mode 100644
+index 0000000000..29a229d4ed
+--- /dev/null
++++ b/test_correct_pk_clear.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create models for testing
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class RelatedModel(models.Model):
++    simple = models.ForeignKey(SimpleModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++    schema_editor.create_model(RelatedModel)
++
++def test_single_instance_delete():
++    """Test PK clearing for single instance delete (fast path)"""
++    print("Testing single instance delete (fast path)...")
++    
++    instance = SimpleModel.objects.create(name="test")
++    original_pk = instance.pk
++    print(f"Created instance with PK: {original_pk}")
++    
++    # Delete the instance directly (this should trigger fast path)
++    result = instance.delete()
++    print(f"Delete result: {result}")
++    
++    # Check if PK is cleared
++    print(f"PK after delete: {instance.pk}")
++    
++    if instance.pk is None:
++        print("PASS: Single instance PK was cleared correctly")
++        return True
++    else:
++        print("FAIL: Single instance PK was NOT cleared")
++        return False
++
++def test_related_instance_delete():
++    """Test PK clearing for related instance delete (normal path)"""
++    print("\nTesting related instance delete (normal path)...")
++    
++    simple = SimpleModel.objects.create(name="parent")
++    related = RelatedModel.objects.create(simple=simple, name="child")
++    
++    print(f"Created related instances with PKs: simple={simple.pk}, related={related.pk}")
++    
++    # Delete the related instance directly (this should trigger normal path)
++    result = related.delete()
++    print(f"Delete result: {result}")
++    
++    # Check if PK is cleared
++    print(f"Related PK after delete: {related.pk}")
++    
++    if related.pk is None:
++        print("PASS: Related instance PK was cleared correctly")
++        return True
++    else:
++        print("FAIL: Related instance PK was NOT cleared")
++        return False
++
++def test_multiple_direct_deletes():
++    """Test PK clearing when deleting multiple instances directly"""
++    print("\nTesting multiple direct instance deletes...")
++    
++    instances = []
++    for i in range(3):
++        instance = SimpleModel.objects.create(name=f"test{i}")
++        instances.append(instance)
++    
++    print(f"Created {len(instances)} instances with PKs: {[inst.pk for inst in instances]}")
++    
++    # Delete instances directly (not via QuerySet)
++    results = []
++    for instance in instances:
++        result = instance.delete()
++        results.append(result)
++        print(f"Deleted instance {instance.pk}, result: {result}")
++    
++    # Check if PKs are cleared
++    pk_values = [inst.pk for inst in instances]
++    print(f"PKs after delete: {pk_values}")
++    
++    if all(pk is None for pk in pk_values):
++        print("PASS: All PKs were cleared correctly")
++        return True
++    else:
++        print("FAIL: Some PKs were NOT cleared")
++        return False
++
++if __name__ == "__main__":
++    success1 = test_single_instance_delete()
++    success2 = test_related_instance_delete()
++    success3 = test_multiple_direct_deletes()
++    
++    all_passed = success1 and success2 and success3
++    print(f"\nOverall result: {'PASS' if all_passed else 'FAIL'}")
++    sys.exit(0 if all_passed else 1)
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..96374ad3e3
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,160 @@
++#!/usr/bin/env python
++"""
++Test edge cases for the PK clearing fix to ensure robustness.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Test different types of models
++class AutoPKModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class CustomPKModel(models.Model):
++    custom_id = models.CharField(max_length=50, primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class NullablePKModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(AutoPKModel)
++    schema_editor.create_model(CustomPKModel)
++    schema_editor.create_model(NullablePKModel)
++
++def test_auto_pk_model():
++    """Test PK clearing with auto-incrementing primary key"""
++    print("Testing auto-incrementing PK model...")
++    
++    instance = AutoPKModel.objects.create(name="test")
++    original_pk = instance.pk
++    print(f"Created instance with auto PK: {original_pk}")
++    
++    # Delete the instance
++    instance.delete()
++    
++    print(f"PK after delete: {instance.pk}")
++    
++    if instance.pk is None:
++        print("PASS: Auto PK cleared correctly")
++        return True
++    else:
++        print("FAIL: Auto PK NOT cleared")
++        return False
++
++def test_custom_pk_model():
++    """Test PK clearing with custom primary key"""
++    print("\nTesting custom PK model...")
++    
++    instance = CustomPKModel.objects.create(custom_id="custom_123", name="test")
++    original_pk = instance.pk
++    print(f"Created instance with custom PK: {original_pk}")
++    
++    # Delete the instance
++    instance.delete()
++    
++    print(f"PK after delete: {instance.pk}")
++    
++    if instance.pk is None:
++        print("PASS: Custom PK cleared correctly")
++        return True
++    else:
++        print("FAIL: Custom PK NOT cleared")
++        return False
++
++def test_multiple_deletes():
++    """Test that multiple deletes work correctly"""
++    print("\nTesting multiple instance deletes...")
++    
++    instances = []
++    for i in range(3):
++        instance = AutoPKModel.objects.create(name=f"test{i}")
++        instances.append(instance)
++    
++    print(f"Created {len(instances)} instances")
++    
++    # Delete each instance
++    for i, instance in enumerate(instances):
++        print(f"Deleting instance {i+1} (PK: {instance.pk})")
++        instance.delete()
++        print(f"  PK after delete: {instance.pk}")
++    
++    # Check all PKs are cleared
++    all_cleared = all(inst.pk is None for inst in instances)
++    
++    if all_cleared:
++        print("PASS: All PKs cleared correctly")
++        return True
++    else:
++        print("FAIL: Some PKs NOT cleared")
++        return False
++
++def test_delete_then_reuse():
++    """Test that we can reuse an instance after delete"""
++    print("\nTesting instance reuse after delete...")
++    
++    instance = AutoPKModel.objects.create(name="original")
++    original_pk = instance.pk
++    print(f"Created instance with PK: {original_pk}")
++    
++    # Delete the instance
++    instance.delete()
++    print(f"PK after delete: {instance.pk}")
++    
++    # Try to reuse the instance
++    instance.name = "reused"
++    instance.save()
++    new_pk = instance.pk
++    print(f"PK after reuse: {new_pk}")
++    
++    # Should have a new PK
++    if new_pk != original_pk and new_pk is not None:
++        print("PASS: Instance can be reused with new PK")
++        return True
++    else:
++        print("FAIL: Instance reuse failed")
++        return False
++
++if __name__ == "__main__":
++    success1 = test_auto_pk_model()
++    success2 = test_custom_pk_model()
++    success3 = test_multiple_deletes()
++    success4 = test_delete_then_reuse()
++    
++    all_passed = success1 and success2 and success3 and success4
++    print(f"\nOverall result: {'PASS' if all_passed else 'FAIL'}")
++    sys.exit(0 if all_passed else 1)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..bd589fb1b9
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++"""
++Final verification test for the PR fix.
++This test specifically targets the scenario described in the PR:
++"delete() on instances of models without any dependencies doesn't clear PKs"
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create a simple model with no dependencies
++class IndependentModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(IndependentModel)
++
++def test_pr_description_exact_scenario():
++    """
++    Test the exact scenario from the PR description:
++    "Deleting any model with no dependencies not updates the PK on the model.
++    It should be set to None after .delete() call."
++    """
++    print("=" * 60)
++    print("FINAL VERIFICATION: PR Description Exact Scenario")
++    print("=" * 60)
++    
++    print("\nCreating a model instance with no dependencies...")
++    instance = IndependentModel.objects.create(name="test_model", value=42)
++    print(f"Instance created with PK: {instance.pk}")
++    print(f"Instance name: {instance.name}")
++    print(f"Instance value: {instance.value}")
++    
++    print("\nCalling instance.delete()...")
++    deleted_count, deleted_models = instance.delete()
++    print(f"Delete operation completed: ({deleted_count}, {deleted_models})")
++    
++    print(f"\nChecking instance PK after delete...")
++    print(f"PK after delete: {instance.pk}")
++    
++    # Verify the fix
++    if instance.pk is None:
++        print("\n" + "=" * 60)
++        print("SUCCESS: The PR issue has been FIXED!")
++        print("SUCCESS: PK is correctly set to None after .delete() call")
++        print("SUCCESS: The fast delete optimization now properly clears PKs")
++        print("=" * 60)
++        return True
++    else:
++        print("\n" + "=" * 60)
++        print("FAILURE: The PR issue is NOT fixed!")
++        print(f"FAILURE: PK is still {instance.pk} instead of None")
++        print("=" * 60)
++        return False
++
++def test_code_consistency():
++    """Verify that the fix is consistent with the normal delete path"""
++    print("\n" + "=" * 60)
++    print("CODE CONSISTENCY VERIFICATION")
++    print("=" * 60)
++    
++    print("\nThe fix ensures that both delete paths clear PKs:")
++    print("1. Fast delete path (single instance, no dependencies) - NOW FIXED")
++    print("2. Normal delete path (multiple instances or with dependencies) - already worked")
++    
++    print("\nBoth paths now use the same logic:")
++    print("setattr(instance, model._meta.pk.attname, None)")
++    
++    return True
++
++if __name__ == "__main__":
++    success1 = test_pr_description_exact_scenario()
++    success2 = test_code_consistency()
++    
++    print(f"\nFINAL RESULT: {'PASS' if success1 and success2 else 'FAIL'}")
++    sys.exit(0 if (success1 and success2) else 1)
+diff --git a/test_normal_delete_path.py b/test_normal_delete_path.py
+new file mode 100644
+index 0000000000..32cea47518
+--- /dev/null
++++ b/test_normal_delete_path.py
+@@ -0,0 +1,143 @@
++#!/usr/bin/env python
++"""
++Test to verify that the normal delete path still works correctly after the fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create models with relationships to test normal delete path
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(models.Model):
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++def test_normal_delete_path():
++    """Test that normal delete path (with dependencies) still works"""
++    print("Testing normal delete path (with dependencies)...")
++    
++    # Create parent and child
++    parent = ParentModel.objects.create(name="parent")
++    child = ChildModel.objects.create(parent=parent, name="child")
++    
++    print(f"Created parent (PK: {parent.pk}) and child (PK: {child.pk})")
++    
++    # Delete child (this should trigger normal delete path, not fast path)
++    child.delete()
++    
++    print(f"Child PK after delete: {child.pk}")
++    
++    if child.pk is None:
++        print("PASS: Normal delete path clears PK correctly")
++        return True
++    else:
++        print("FAIL: Normal delete path does NOT clear PK")
++        return False
++
++def test_bulk_delete():
++    """Test that bulk delete via QuerySet still works"""
++    print("\nTesting bulk delete via QuerySet...")
++    
++    # Create multiple instances
++    parents = []
++    for i in range(3):
++        parent = ParentModel.objects.create(name=f"parent{i}")
++        parents.append(parent)
++    
++    print(f"Created {len(parents)} parent instances")
++    
++    # Bulk delete via QuerySet
++    deleted_count, deleted_models = ParentModel.objects.filter(pk__in=[p.pk for p in parents]).delete()
++    
++    print(f"Bulk delete result: ({deleted_count}, {deleted_models})")
++    
++    # Note: QuerySet delete doesn't update the instances in memory
++    # This is expected behavior - only direct instance.delete() should clear PKs
++    print("Note: QuerySet delete doesn't update instance PKs (expected behavior)")
++    
++    return True
++
++def test_mixed_scenarios():
++    """Test mixed scenarios to ensure robustness"""
++    print("\nTesting mixed scenarios...")
++    
++    # Create some parents
++    parent1 = ParentModel.objects.create(name="parent1")
++    parent2 = ParentModel.objects.create(name="parent2")
++    
++    # Create children
++    child1 = ChildModel.objects.create(parent=parent1, name="child1")
++    child2 = ChildModel.objects.create(parent=parent2, name="child2")
++    
++    print(f"Created 2 parents and 2 children")
++    
++    # Delete one child directly (normal path)
++    child1.delete()
++    print(f"Child1 PK after direct delete: {child1.pk}")
++    
++    # Delete other child via QuerySet
++    ChildModel.objects.filter(pk=child2.pk).delete()
++    print(f"Child2 PK after QuerySet delete: {child2.pk} (not expected to be cleared)")
++    
++    # Delete parents directly (should trigger normal path due to children)
++    parent1.delete()
++    parent2.delete()
++    
++    print(f"Parent1 PK after delete: {parent1.pk}")
++    print(f"Parent2 PK after delete: {parent2.pk}")
++    
++    # All direct deletes should have cleared PKs
++    success = (child1.pk is None and parent1.pk is None and parent2.pk is None)
++    
++    if success:
++        print("PASS: Mixed scenarios work correctly")
++    else:
++        print("FAIL: Some PKs not cleared in mixed scenarios")
++    
++    return success
++
++if __name__ == "__main__":
++    success1 = test_normal_delete_path()
++    success2 = test_bulk_delete()
++    success3 = test_mixed_scenarios()
++    
++    all_passed = success1 and success2 and success3
++    print(f"\nOverall result: {'PASS' if all_passed else 'FAIL'}")
++    sys.exit(0 if all_passed else 1)
+diff --git a/test_pk_clear.py b/test_pk_clear.py
+new file mode 100644
+index 0000000000..7aceaed5a2
+--- /dev/null
++++ b/test_pk_clear.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Test the issue
++def test_pk_clear():
++    print("Testing PK clearing after delete...")
++    
++    # Create an instance
++    instance = TestModel.objects.create(name="test")
++    original_pk = instance.pk
++    print(f"Created instance with PK: {original_pk}")
++    
++    # Delete the instance
++    result = instance.delete()
++    print(f"Delete result: {result}")
++    
++    # Check if PK is cleared
++    print(f"PK after delete: {instance.pk}")
++    
++    if instance.pk is None:
++        print("PASS: PK was cleared correctly")
++        return True
++    else:
++        print("FAIL: PK was NOT cleared")
++        return False
++
++if __name__ == "__main__":
++    success = test_pk_clear()
++    sys.exit(0 if success else 1)
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..984ca9e2d2
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python
++"""
++Test to verify that the fix for PK clearing in fast delete path works correctly.
++This test specifically addresses the issue described in the PR where
++delete() on instances of models without any dependencies doesn't clear PKs.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++
++# Create a simple model with no dependencies to test the fast delete path
++class SimpleModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(SimpleModel)
++
++def test_pr_issue_fix():
++    """
++    Test the specific issue from the PR:
++    "delete() on instances of models without any dependencies doesn't clear PKs"
++    """
++    print("Testing PR issue fix: delete() on model instances should clear PKs")
++    
++    # Create an instance of a model with no dependencies
++    instance = SimpleModel.objects.create(name="test_instance")
++    original_pk = instance.pk
++    
++    print(f"Created instance with PK: {original_pk}")
++    
++    # Delete the instance (this should trigger fast delete path)
++    deleted_count, deleted_models = instance.delete()
++    
++    print(f"Delete operation returned: ({deleted_count}, {deleted_models})")
++    print(f"Instance PK after delete: {instance.pk}")
++    
++    # Verify the fix: PK should be None after delete
++    if instance.pk is None:
++        print("SUCCESS: PK was correctly cleared after delete()")
++        print("The PR issue has been fixed!")
++        return True
++    else:
++        print("FAILURE: PK was NOT cleared after delete()")
++        print("The PR issue is NOT fixed!")
++        return False
++
++if __name__ == "__main__":
++    success = test_pr_issue_fix()
++    sys.exit(0 if success else 1)

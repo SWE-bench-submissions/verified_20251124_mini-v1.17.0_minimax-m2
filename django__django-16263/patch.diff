@@ -1,0 +1,581 @@
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index 9735ce10c8..b361649ba8 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -550,6 +550,8 @@ class Query(BaseExpression):
+         Perform a COUNT() query using the current filter constraints.
+         """
+         obj = self.clone()
++        # Strip unused annotations from count queries
++        obj.set_annotation_mask([])
+         obj.add_annotation(Count("*"), alias="__count", is_summary=True)
+         return obj.get_aggregation(using, ["__count"])["__count"]
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..7211b5912d
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=10)
++    num = models.IntegerField(unique=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1", num=1)
++author2 = Author.objects.create(name="Author 2", num=2)
++
++print("=== Test Case 1: Author.objects.annotate(custom_count=Count('id')).count() ===")
++queryset1 = Author.objects.annotate(custom_count=Count('id'))
++
++# Enable query logging to see the SQL
++from django.db import connection
++connection.queries.clear()
++count_result = queryset1.count()
++print(f"Result: {count_result}")
++print("SQL Queries:")
++for i, query in enumerate(connection.queries, 1):
++    if 'SELECT' in query['sql']:
++        print(f"{i}. {query['sql']}")
++
++print("\n=== Test Case 2: Author.objects.count() (for comparison) ===")
++connection.queries.clear()
++count_result_simple = Author.objects.count()
++print(f"Result: {count_result_simple}")
++print("SQL Queries:")
++for i, query in enumerate(connection.queries, 1):
++    if 'SELECT' in query['sql']:
++        print(f"{i}. {query['sql']}")
++
++print("\n=== Test Case 3: Author.objects.annotate(Count('id')).filter(name='Author 1').count() ===")
++connection.queries.clear()
++count_result_filtered = Author.objects.annotate(Count('id')).filter(name='Author 1').count()
++print(f"Result: {count_result_filtered}")
++print("SQL Queries:")
++for i, query in enumerate(connection.queries, 1):
++    if 'SELECT' in query['sql']:
++        print(f"{i}. {query['sql']}")
++
++print("\n=== Analysis ===")
++print("The fix should strip unused annotations from count queries,")
++print("making them more efficient while preserving correct results.")
++print("Test Case 1 and 2 should produce the same SQL.")
+diff --git a/test_comprehensive_final.py b/test_comprehensive_final.py
+new file mode 100644
+index 0000000000..ca33ce4c62
+--- /dev/null
++++ b/test_comprehensive_final.py
+@@ -0,0 +1,120 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=10)
++    num = models.IntegerField(unique=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1", num=1)
++author2 = Author.objects.create(name="Author 2", num=2)
++
++Book.objects.create(title="Book 1", author=author1)
++Book.objects.create(title="Book 2", author=author1)
++Book.objects.create(title="Book 3", author=author2)
++
++def test_comprehensive_count_optimization():
++    """Comprehensive test for count() annotation optimization"""
++    print("=== Comprehensive Count Optimization Tests ===")
++    
++    # Test 1: Basic count with unused annotation
++    print("\n1. Testing basic count with unused annotation...")
++    count_with_annotation = Author.objects.annotate(custom_count=Count('id')).count()
++    count_without_annotation = Author.objects.count()
++    assert count_with_annotation == count_without_annotation == 2
++    print("✓ Basic count optimization works")
++    
++    # Test 2: Count with filter
++    print("\n2. Testing count with filter...")
++    count_filtered = Author.objects.annotate(custom_count=Count('id')).filter(name='Author 1').count()
++    expected_filtered = Author.objects.filter(name='Author 1').count()
++    assert count_filtered == expected_filtered == 1
++    print("✓ Count with filter works")
++    
++    # Test 3: Count with multiple annotations
++    print("\n3. Testing count with multiple annotations...")
++    count_multi = Author.objects.annotate(
++        count1=Count('id'),
++        count2=Count('num'),
++        count3=Count('name')
++    ).count()
++    assert count_multi == 2
++    print("✓ Count with multiple annotations works")
++    
++    # Test 4: Verify SQL optimization
++    print("\n4. Testing SQL optimization...")
++    connection.queries.clear()
++    
++    # Execute count with annotation
++    Author.objects.annotate(custom_count=Count('id')).count()
++    
++    # Get the count query
++    count_queries = [q for q in connection.queries if 'SELECT' in q['sql'] and 'COUNT' in q['sql']]
++    assert len(count_queries) >= 1
++    
++    count_sql = count_queries[-1]['sql']
++    print(f"Generated count SQL: {count_sql}")
++    
++    # The count query should not include the custom_count annotation
++    assert 'custom_count' not in count_sql.lower()
++    print("✓ SQL optimization confirmed - unused annotations stripped")
++    
++    # Test 5: Ensure annotations are preserved for non-count operations
++    print("\n5. Testing that annotations are preserved for non-count operations...")
++    connection.queries.clear()
++    
++    # This should include the annotation
++    authors_with_annotation = list(Author.objects.annotate(custom_count=Count('id')))
++    assert len(authors_with_annotation) == 2
++    assert hasattr(authors_with_annotation[0], 'custom_count')
++    assert authors_with_annotation[0].custom_count == 1
++    print("✓ Annotations preserved for non-count operations")
++    
++    print("\n🎉 All comprehensive tests passed!")
++    print("The fix successfully optimizes count() queries by stripping unused annotations")
++    print("while preserving correct functionality and results.")
++
++if __name__ == "__main__":
++    test_comprehensive_count_optimization()
+diff --git a/test_count_fix.py b/test_count_fix.py
+new file mode 100644
+index 0000000000..d9e8add702
+--- /dev/null
++++ b/test_count_fix.py
+@@ -0,0 +1,92 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=10)
++    num = models.IntegerField(unique=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1", num=1)
++author2 = Author.objects.create(name="Author 2", num=2)
++
++Book.objects.create(title="Book 1", author=author1)
++Book.objects.create(title="Book 2", author=author1)
++Book.objects.create(title="Book 3", author=author2)
++
++def test_count_with_unused_annotation():
++    """Test that count() strips unused annotations"""
++    # Test 1: count() with unused annotation should be same as count() without
++    count_with_annotation = Author.objects.annotate(Count('book')).count()
++    count_without_annotation = Author.objects.count()
++    
++    assert count_with_annotation == count_without_annotation, \
++        f"Expected {count_without_annotation}, got {count_with_annotation}"
++    
++    # Test 2: count() with filter should work correctly
++    count_filtered = Author.objects.annotate(Count('book')).filter(name='Author 1').count()
++    expected_filtered = Author.objects.filter(name='Author 1').count()
++    
++    assert count_filtered == expected_filtered, \
++        f"Expected {expected_filtered}, got {count_filtered}"
++    
++    # Test 3: Verify the SQL is optimized (no unnecessary JOINs or GROUP BY)
++    from django.db import connection
++    connection.queries.clear()
++    
++    # This should not include the book annotation in the final SQL
++    Author.objects.annotate(Count('book')).count()
++    
++    count_queries = [q for q in connection.queries if 'SELECT' in q['sql']]
++    assert len(count_queries) >= 1
++    
++    # The count query should not include the book annotation
++    count_sql = count_queries[-1]['sql']
++    assert 'book' not in count_sql.lower(), \
++        f"Count query should not reference 'book' annotation: {count_sql}"
++    
++    print("✓ All tests passed!")
++
++if __name__ == "__main__":
++    test_count_with_unused_annotation()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..3d24affaf1
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=10)
++    num = models.IntegerField(unique=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1", num=1)
++author2 = Author.objects.create(name="Author 2", num=2)
++
++def test_count_strips_unused_annotations():
++    """Test that count() strips unused annotations"""
++    print("=== Testing count() with unused annotations ===")
++    
++    # Test 1: count() with unused annotation should be same as count() without
++    count_with_annotation = Author.objects.annotate(custom_count=Count('id')).count()
++    count_without_annotation = Author.objects.count()
++    
++    print(f"Count with annotation: {count_with_annotation}")
++    print(f"Count without annotation: {count_without_annotation}")
++    
++    assert count_with_annotation == count_without_annotation, \
++        f"Expected {count_without_annotation}, got {count_with_annotation}"
++    
++    # Test 2: count() with filter should work correctly
++    count_filtered = Author.objects.annotate(custom_count=Count('id')).filter(name='Author 1').count()
++    expected_filtered = Author.objects.filter(name='Author 1').count()
++    
++    print(f"Count filtered with annotation: {count_filtered}")
++    print(f"Count filtered without annotation: {expected_filtered}")
++    
++    assert count_filtered == expected_filtered, \
++        f"Expected {expected_filtered}, got {count_filtered}"
++    
++    # Test 3: Verify the SQL is optimized
++    from django.db import connection
++    connection.queries.clear()
++    
++    # This should not include the custom_count annotation in the final SQL
++    Author.objects.annotate(custom_count=Count('id')).count()
++    
++    count_queries = [q for q in connection.queries if 'SELECT' in q['sql']]
++    assert len(count_queries) >= 1
++    
++    # The count query should not include the custom_count annotation
++    count_sql = count_queries[-1]['sql']
++    print(f"Generated SQL: {count_sql}")
++    
++    # Check that the annotation is stripped from the count query
++    assert 'custom_count' not in count_sql.lower(), \
++        f"Count query should not reference 'custom_count' annotation: {count_sql}"
++    
++    print("✓ All tests passed! The fix successfully strips unused annotations from count queries.")
++
++if __name__ == "__main__":
++    test_count_strips_unused_annotations()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..926c3c1e46
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=10)
++    num = models.IntegerField(unique=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1", num=1)
++author2 = Author.objects.create(name="Author 2", num=2)
++
++print("=== Test Case 1: Author.objects.annotate(custom_count=Count('id')).count() ===")
++queryset1 = Author.objects.annotate(custom_count=Count('id'))
++
++# Enable query logging to see the SQL
++from django.db import connection
++connection.queries.clear()
++count_result = queryset1.count()
++print(f"Result: {count_result}")
++print("SQL Queries:")
++for i, query in enumerate(connection.queries, 1):
++    print(f"{i}. {query['sql']}")
++
++print("\n=== Test Case 2: Author.objects.count() (for comparison) ===")
++connection.queries.clear()
++count_result_simple = Author.objects.count()
++print(f"Result: {count_result_simple}")
++print("SQL Queries:")
++for i, query in enumerate(connection.queries, 1):
++    print(f"{i}. {query['sql']}")
++
++print("\n=== Analysis ===")
++print("Both queries should now produce the same SQL without the unused annotation.")
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..76680bdbba
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Count
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create test models (simplified version of queries models)
++class Author(models.Model):
++    name = models.CharField(max_length=10)
++    num = models.IntegerField(unique=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Item(models.Model):
++    name = models.CharField(max_length=10)
++    creator = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Item)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1", num=1)
++author2 = Author.objects.create(name="Author 2", num=2)
++
++Item.objects.create(name="Item 1", creator=author1)
++Item.objects.create(name="Item 2", creator=author1)
++Item.objects.create(name="Item 3", creator=author2)
++
++print("=== Test Case 1: Author.objects.annotate(Count('item')).count() ===")
++queryset1 = Author.objects.annotate(Count('item'))
++print(f"Queryset SQL (before count): {queryset1.query}")
++
++# Enable query logging to see the SQL
++from django.db import connection
++connection.queries.clear()
++count_result = queryset1.count()
++print(f"Result: {count_result}")
++print("SQL Queries:")
++for i, query in enumerate(connection.queries, 1):
++    print(f"{i}. {query['sql']}")
++
++print("\n=== Test Case 2: Author.objects.count() (for comparison) ===")
++connection.queries.clear()
++count_result_simple = Author.objects.count()
++print(f"Result: {count_result_simple}")
++print("SQL Queries:")
++for i, query in enumerate(connection.queries, 1):
++    print(f"{i}. {query['sql']}")
++
++print("\n=== Analysis ===")
++print("The issue is that the first query includes the Count('item') annotation")
++print("even though it's not used in the count operation.")
++print("Both queries should produce the same result, but the first one is less efficient.")

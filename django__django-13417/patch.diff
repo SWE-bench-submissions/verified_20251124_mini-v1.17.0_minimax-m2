@@ -1,0 +1,513 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..aac066716c
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,154 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Create test models
++class OrderedModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        ordering = ['name']
++        app_label = 'test'
++
++class UnorderedModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(OrderedModel)
++    schema_editor.create_model(UnorderedModel)
++
++# Add test data
++OrderedModel.objects.create(name='b')
++OrderedModel.objects.create(name='a')
++OrderedModel.objects.create(name='c')
++
++UnorderedModel.objects.create(name='b')
++UnorderedModel.objects.create(name='a')
++UnorderedModel.objects.create(name='c')
++
++print("=== Comprehensive Test for QuerySet.ordered property ===")
++print()
++
++def test_case(description, queryset, expected_ordered, expected_sql_contains_order_by=None):
++    print(f"Test: {description}")
++    print(f"  ordered: {queryset.ordered} (expected: {expected_ordered})")
++    try:
++        sql = str(queryset.query)
++        print(f"  SQL: {sql}")
++        if expected_sql_contains_order_by is not None:
++            has_order_by = 'ORDER BY' in sql
++            print(f"  SQL contains ORDER BY: {has_order_by} (expected: {expected_sql_contains_order_by})")
++    except Exception as e:
++        print(f"  SQL: <empty queryset - {e}>")
++        has_order_by = False
++        if expected_sql_contains_order_by is not None:
++            print(f"  SQL contains ORDER BY: {has_order_by} (expected: {expected_sql_contains_order_by})")
++    
++    success = queryset.ordered == expected_ordered
++    if expected_sql_contains_order_by is not None:
++        success = success and (has_order_by == expected_sql_contains_order_by)
++    
++    print(f"  Result: {'PASS' if success else 'FAIL'}")
++    print()
++    return success
++
++all_passed = True
++
++# Test 1: Regular queryset with default ordering (model with Meta.ordering)
++qs1 = OrderedModel.objects.all()
++all_passed &= test_case(
++    "Regular queryset with default ordering (model has Meta.ordering)",
++    qs1, True, True
++)
++
++# Test 2: Regular queryset without default ordering (model without Meta.ordering)
++qs2 = UnorderedModel.objects.all()
++all_passed &= test_case(
++    "Regular queryset without default ordering (model has no Meta.ordering)",
++    qs2, False, False
++)
++
++# Test 3: Annotated queryset with default ordering but no explicit ORDER BY
++qs3 = OrderedModel.objects.annotate(Count('pk')).all()
++all_passed &= test_case(
++    "Annotated queryset with default ordering but no explicit ORDER BY",
++    qs3, False, False
++)
++
++# Test 4: Annotated queryset without default ordering and no explicit ORDER BY
++qs4 = UnorderedModel.objects.annotate(Count('pk')).all()
++all_passed &= test_case(
++    "Annotated queryset without default ordering and no explicit ORDER BY",
++    qs4, False, False
++)
++
++# Test 5: Annotated queryset with explicit ORDER BY
++qs5 = OrderedModel.objects.annotate(Count('pk')).order_by('name').all()
++all_passed &= test_case(
++    "Annotated queryset with explicit ORDER BY",
++    qs5, True, True
++)
++
++# Test 6: Regular queryset with explicit ORDER BY
++qs6 = OrderedModel.objects.order_by('name').all()
++all_passed &= test_case(
++    "Regular queryset with explicit ORDER BY",
++    qs6, True, True
++)
++
++# Test 7: Regular queryset with cleared ordering
++qs7 = OrderedModel.objects.all().order_by()
++all_passed &= test_case(
++    "Regular queryset with cleared ordering",
++    qs7, False, False
++)
++
++# Test 8: Annotated queryset with cleared ordering
++qs8 = OrderedModel.objects.annotate(Count('pk')).all().order_by()
++all_passed &= test_case(
++    "Annotated queryset with cleared ordering",
++    qs8, False, False
++)
++
++# Test 9: Empty queryset
++qs9 = OrderedModel.objects.none()
++all_passed &= test_case(
++    "Empty queryset",
++    qs9, True, None  # Don't check SQL for empty queryset
++)
++
++# Test 10: Annotated empty queryset
++qs10 = OrderedModel.objects.annotate(Count('pk')).none()
++all_passed &= test_case(
++    "Annotated empty queryset",
++    qs10, True, None  # Don't check SQL for empty queryset
++)
++
++print(f"Overall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 85cd8311a7..51331c6999 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -1224,6 +1224,9 @@ class QuerySet:
+             return True
+         if self.query.extra_order_by or self.query.order_by:
+             return True
++        elif self.query.group_by is not None:
++            # GROUP BY queries are only ordered if there's an explicit ORDER BY
++            return False
+         elif self.query.default_ordering and self.query.get_meta().ordering:
+             return True
+         else:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ae7d0ac867
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,82 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        ordering = ['name']
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(name='b')
++TestModel.objects.create(name='a')
++TestModel.objects.create(name='c')
++
++print("=== Testing QuerySet.ordered property ===")
++
++# Test 1: Regular QuerySet with default ordering
++qs = TestModel.objects.all()
++print(f"Regular QuerySet:")
++print(f"  ordered: {qs.ordered}")
++print(f"  default_ordering: {qs.query.default_ordering}")
++print(f"  SQL: {str(qs.query)}")
++print()
++
++# Test 2: QuerySet with annotate (GROUP BY)
++qs2 = TestModel.objects.annotate(Count('pk')).all()
++print(f"Annotated QuerySet:")
++print(f"  ordered: {qs2.ordered}")
++print(f"  default_ordering: {qs2.query.default_ordering}")
++print(f"  SQL: {str(qs2.query)}")
++print()
++
++# Test 3: QuerySet with explicit order_by
++qs3 = TestModel.objects.order_by('name')
++print(f"Explicitly ordered QuerySet:")
++print(f"  ordered: {qs3.ordered}")
++print(f"  default_ordering: {qs3.query.default_ordering}")
++print(f"  SQL: {str(qs3.query)}")
++print()
++
++# Test 4: QuerySet with annotate and explicit order_by
++qs4 = TestModel.objects.annotate(Count('pk')).order_by('name')
++print(f"Annotated and explicitly ordered QuerySet:")
++print(f"  ordered: {qs4.ordered}")
++print(f"  default_ordering: {qs4.query.default_ordering}")
++print(f"  SQL: {str(qs4.query)}")
++print()
++
++# Test 5: Check if there's a group_by clause
++print(f"Group by info:")
++print(f"  qs2.query.group_by: {qs2.query.group_by}")
++print(f"  qs4.query.group_by: {qs4.query.group_by}")
+diff --git a/run_tests.py b/run_tests.py
+new file mode 100644
+index 0000000000..2ef6f8ab5a
+--- /dev/null
++++ b/run_tests.py
+@@ -0,0 +1,43 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now run the tests
++import unittest
++from tests.queries.tests import QuerysetOrderedTests
++
++if __name__ == '__main__':
++    suite = unittest.TestLoader().loadTestsFromTestCase(QuerysetOrderedTests)
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
++    
++    if result.wasSuccessful():
++        print("All tests passed!")
++    else:
++        print("Some tests failed!")
++        for failure in result.failures:
++            print(f"FAILURE: {failure[0]}")
++            print(failure[1])
++        for error in result.errors:
++            print(f"ERROR: {error[0]}")
++            print(error[1])
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..00e4b190c2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,114 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count, Sum, Avg
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    
++    class Meta:
++        ordering = ['name']
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add test data
++TestModel.objects.create(name='b', value=10)
++TestModel.objects.create(name='a', value=5)
++TestModel.objects.create(name='c', value=15)
++
++print("=== Testing Edge Cases ===")
++print()
++
++def test_case(description, queryset, expected_ordered):
++    print(f"Test: {description}")
++    print(f"  ordered: {queryset.ordered} (expected: {expected_ordered})")
++    try:
++        sql = str(queryset.query)
++        print(f"  SQL: {sql}")
++    except Exception as e:
++        print(f"  SQL: <empty queryset - {e}>")
++    
++    success = queryset.ordered == expected_ordered
++    print(f"  Result: {'PASS' if success else 'FAIL'}")
++    print()
++    return success
++
++all_passed = True
++
++# Edge case 1: Multiple annotations
++qs1 = TestModel.objects.annotate(count=Count('pk'), sum=Sum('value'))
++all_passed &= test_case(
++    "Multiple annotations (GROUP BY)",
++    qs1, False
++)
++
++# Edge case 2: Values query with annotation
++qs2 = TestModel.objects.annotate(count=Count('pk')).values('name')
++all_passed &= test_case(
++    "Values query with annotation (GROUP BY)",
++    qs2, False
++)
++
++# Edge case 3: Distinct with annotation
++qs3 = TestModel.objects.annotate(count=Count('pk')).distinct('name')
++all_passed &= test_case(
++    "Distinct with annotation (GROUP BY)",
++    qs3, False
++)
++
++# Edge case 4: Filter with annotation
++qs4 = TestModel.objects.filter(value__gt=5).annotate(count=Count('pk'))
++all_passed &= test_case(
++    "Filter with annotation (GROUP BY)",
++    qs4, False
++)
++
++# Edge case 5: Order by annotation field
++qs5 = TestModel.objects.annotate(count=Count('pk')).order_by('count')
++all_passed &= test_case(
++    "Order by annotation field",
++    qs5, True
++)
++
++# Edge case 6: Clear ordering after annotation
++qs6 = TestModel.objects.annotate(count=Count('pk')).order_by().order_by('name')
++all_passed &= test_case(
++    "Clear ordering after annotation, then re-add",
++    qs6, True
++)
++
++# Edge case 7: Extra with annotation
++qs7 = TestModel.objects.annotate(count=Count('pk')).extra(order_by=['name'])
++all_passed &= test_case(
++    "Extra with annotation (GROUP BY)",
++    qs7, True
++)
++
++print(f"Overall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..f28bc27c77
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,76 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Count
++
++# Create the exact model from the PR description
++class Foo(models.Model):
++    uuid = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        ordering = ['name']
++        app_label = 'foo'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Foo)
++
++# Add test data
++Foo.objects.create(name='b')
++Foo.objects.create(name='a')
++Foo.objects.create(name='c')
++
++print("=== Testing the exact PR scenario ===")
++print()
++
++# Test the exact scenario from the PR description
++qs = Foo.objects.all()
++
++print("Test 1: Regular QuerySet")
++print(f"qs.ordered: {qs.ordered}")
++print(f"qs.query.default_ordering: {qs.query.default_ordering}")
++print(f"SQL: {str(qs.query)}")
++print()
++
++qs2 = Foo.objects.annotate(Count("pk")).all()
++
++print("Test 2: Annotated QuerySet (GROUP BY)")
++print(f"qs2.ordered: {qs2.ordered}")
++print(f"qs2.query.default_ordering: {qs2.query.default_ordering}")
++print(f"SQL: {str(qs2.query)}")
++print()
++
++# Verify the fix
++print("=== Verification ===")
++print(f"Regular QuerySet ordered: {qs.ordered} (should be True)")
++print(f"Annotated QuerySet ordered: {qs2.ordered} (should be False)")
++
++if qs.ordered == True and qs2.ordered == False:
++    print("SUCCESS: The fix works correctly!")
++    print("   - Regular querysets with default ordering return ordered=True")
++    print("   - GROUP BY querysets without explicit ORDER BY return ordered=False")
++else:
++    print("FAILURE: The fix is not working correctly!")

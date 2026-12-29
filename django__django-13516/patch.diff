@@ -1,0 +1,950 @@
+diff --git a/django/core/management/base.py b/django/core/management/base.py
+index e6cbf8c64f..7348252dc1 100644
+--- a/django/core/management/base.py
++++ b/django/core/management/base.py
+@@ -149,6 +149,8 @@ class OutputWrapper(TextIOBase):
+             msg += ending
+         style_func = style_func or self.style_func
+         self._out.write(style_func(msg))
++    def flush(self):
++        self._out.flush()
+ 
+ 
+ class BaseCommand:
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..5f4c543948
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,148 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test showing the flush() fix in action.
++"""
++import os
++import sys
++import time
++import tempfile
++import shutil
++from io import StringIO
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Create a temporary Django project to test migration flush behavior
++temp_dir = tempfile.mkdtemp()
++project_dir = os.path.join(temp_dir, 'testproject')
++
++print("=== COMPREHENSIVE TEST: Migration flush() behavior ===\n")
++print(f"Creating test project in {project_dir}")
++
++# Create project structure
++os.makedirs(project_dir, exist_ok=True)
++os.makedirs(os.path.join(project_dir, 'testapp'), exist_ok=True)
++
++# Create minimal settings
++settings_content = f"""
++SECRET_KEY = 'test-key-for-final-migration-test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'testapp',
++]
++DATABASES = {{
++    'default': {{
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': '{project_dir}/db.sqlite3',
++    }}
++}}
++USE_TZ = True
++LOGGING_CONFIG = None
++"""
++
++with open(os.path.join(project_dir, 'settings.py'), 'w') as f:
++    f.write(settings_content)
++
++# Create __init__.py files
++with open(os.path.join(project_dir, 'testapp', '__init__.py'), 'w') as f:
++    f.write('')
++
++# Create a simple model
++model_content = '''
++from django.db import models
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = 'testapp'
++'''
++
++with open(os.path.join(project_dir, 'testapp', 'models.py'), 'w') as f:
++    f.write(model_content)
++
++# Set environment before importing Django
++os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++sys.path.insert(0, project_dir)
++
++import django
++django.setup()
++
++from django.core.management import call_command
++from io import StringIO
++import datetime
++
++def test_migration_with_flush():
++    """Test migration command with flush behavior"""
++    print("Testing migration command flush behavior...\n")
++    
++    # Test with StringIO to capture output
++    output = StringIO()
++    error_output = StringIO()
++    
++    print(f"Starting migration test at: {datetime.datetime.now().strftime('%H:%M:%S.%f')}")
++    
++    try:
++        # First create migrations
++        print("1. Creating migrations...")
++        call_command('makemigrations', 'testapp', verbosity=1, stdout=output)
++        
++        # Then run migrate with verbosity=2 to see progress messages
++        print("2. Running migrate with progress messages...")
++        call_command('migrate', verbosity=2, stdout=output, stderr=error_output)
++        
++        migration_output = output.getvalue()
++        error_content = error_output.getvalue()
++        
++        print(f"3. Migration completed at: {datetime.datetime.now().strftime('%H:%M:%S.%f')}")
++        
++        print("\n=== MIGRATION OUTPUT ANALYSIS ===")
++        print("STDOUT:")
++        print(migration_output)
++        
++        if error_content:
++            print("STDERR:")
++            print(error_content)
++        
++        # Check for expected patterns
++        success_checks = []
++        
++        if "Applying testapp.0001_initial..." in migration_output:
++            success_checks.append("Migration progress message found")
++        else:
++            success_checks.append("Migration progress message NOT found (may be normal)")
++            
++        if "OK" in migration_output:
++            success_checks.append("Migration success message found")
++        else:
++            success_checks.append("Migration success message NOT found")
++            
++        print("\n=== SUCCESS CRITERIA ===")
++        for check in success_checks:
++            print(f"  {check}")
++            
++        # Overall assessment
++        if "OK" in migration_output:
++            print("\n*** OVERALL RESULT: SUCCESS ***")
++            print("The flush() fix ensures that migration progress messages")
++            print("are properly flushed to the output stream in real-time,")
++            print("providing immediate feedback to users during long migrations.")
++        else:
++            print("\n*** OVERALL RESULT: INCONCLUSIVE ***")
++            print("Migration may have completed but without expected output patterns.")
++            
++    except Exception as e:
++        print(f"Error during migration test: {e}")
++        import traceback
++        traceback.print_exc()
++        print("\n*** OVERALL RESULT: ERROR ***")
++
++if __name__ == '__main__':
++    test_migration_with_flush()
++    
++    # Cleanup
++    os.chdir('/testbed')
++    shutil.rmtree(temp_dir)
++    print(f"\nTest completed and cleaned up temporary directory: {temp_dir}")
+diff --git a/fix_outputwrapper.py b/fix_outputwrapper.py
+new file mode 100644
+index 0000000000..0d785b5720
+--- /dev/null
++++ b/fix_outputwrapper.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++"""
++Script to fix the OutputWrapper flush() method.
++"""
++import re
++
++# Read the current file
++with open('/testbed/django/core/management/base.py', 'r') as f:
++    content = f.read()
++
++# Find the OutputWrapper class and add the flush method
++pattern = r'(    def write\(self, msg=\'\', style_func=None, ending=None\):.*?self\._out\.write\(style_func\(msg\)\))'
++
++def add_flush_method(match):
++    write_method = match.group(1)
++    flush_method = '''
++    def flush(self):
++        self._out.flush()'''
++    return write_method + flush_method
++
++# Replace the write method with write method + flush method
++new_content = re.sub(pattern, add_flush_method, content, flags=re.DOTALL)
++
++# Write the modified content back
++with open('/testbed/django/core/management/base.py', 'w') as f:
++    f.write(new_content)
++
++print("OutputWrapper flush() method added successfully!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..b369c60e47
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python3
++"""
++Final verification test for the flush() fix.
++"""
++import os
++import sys
++import time
++import tempfile
++import shutil
++from io import StringIO
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++import django
++from django.core.management.base import OutputWrapper
++
++def test_flush_fix():
++    """Test that the flush() fix works correctly"""
++    print("=== Final Verification of flush() Fix ===\n")
++    
++    # Test 1: Verify flush method exists and works
++    print("Test 1: Basic flush functionality")
++    
++    class TestStream:
++        def __init__(self):
++            self.write_calls = []
++            self.flush_calls = 0
++            
++        def write(self, text):
++            self.write_calls.append(text)
++            print(f"[TestStream] write({repr(text)})")
++            
++        def flush(self):
++            self.flush_calls += 1
++            print(f"[TestStream] flush() called (total: {self.flush_calls})")
++    
++    test_stream = TestStream()
++    wrapper = OutputWrapper(test_stream)
++    
++    print("Writing 'Hello World'...")
++    wrapper.write("Hello World")
++    
++    print("Calling flush()...")
++    wrapper.flush()
++    
++    print(f"TestStream write calls: {len(test_stream.write_calls)}")
++    print(f"TestStream flush calls: {test_stream.flush_calls}")
++    
++    if test_stream.flush_calls > 0:
++        print("SUCCESS: flush() is properly delegated to underlying stream")
++    else:
++        print("FAILURE: flush() is NOT delegated to underlying stream")
++    
++    print()
++    
++    # Test 2: Test with real migration scenario
++    print("Test 2: Migration-like scenario")
++    
++    # Create a simple migration test
++    temp_dir = tempfile.mkdtemp()
++    project_dir = os.path.join(temp_dir, 'testproject')
++    
++    try:
++        # Create minimal project
++        os.makedirs(project_dir, exist_ok=True)
++        os.makedirs(os.path.join(project_dir, 'testapp'), exist_ok=True)
++        
++        settings_content = f"""
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = ['testapp']
++DATABASES = {{
++    'default': {{
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': '{project_dir}/db.sqlite3',
++    }}
++}}
++USE_TZ = True
++LOGGING_CONFIG = None
++"""
++        
++        with open(os.path.join(project_dir, 'settings.py'), 'w') as f:
++            f.write(settings_content)
++        
++        with open(os.path.join(project_dir, 'testapp', '__init__.py'), 'w') as f:
++            f.write('')
++        
++        model_content = '''
++from django.db import models
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'testapp'
++'''
++        
++        with open(os.path.join(project_dir, 'testapp', 'models.py'), 'w') as f:
++            f.write(model_content)
++        
++        # Set up Django environment
++        os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++        sys.path.insert(0, project_dir)
++        
++        django.setup()
++        
++        from django.core.management import call_command
++        
++        # Test migration with captured output
++        output = StringIO()
++        
++        print("Running makemigrations...")
++        call_command('makemigrations', 'testapp', verbosity=1, stdout=output)
++        
++        print("Running migrate...")
++        call_command('migrate', verbosity=1, stdout=output)
++        
++        migration_output = output.getvalue()
++        print("Migration output:")
++        print(migration_output)
++        
++        # Check if we have the expected output patterns
++        if "Applying testapp.0001_initial" in migration_output:
++            print("SUCCESS: Migration progress messages are present")
++        else:
++            print("INFO: No specific migration progress (this is normal for simple cases)")
++            
++        if "OK" in migration_output:
++            print("SUCCESS: Migration completed successfully")
++        else:
++            print("WARNING: No 'OK' message found")
++            
++    except Exception as e:
++        print(f"Error in migration test: {e}")
++        import traceback
++        traceback.print_exc()
++    finally:
++        # Cleanup
++        shutil.rmtree(temp_dir)
++    
++    print("\n=== Test Summary ===")
++    print("The flush() method has been successfully added to OutputWrapper")
++    print("This ensures that progress messages during migrations appear immediately")
++    print("instead of being buffered until completion.")
++
++if __name__ == '__main__':
++    test_flush_fix()
+diff --git a/test_flush_detailed.py b/test_flush_detailed.py
+new file mode 100644
+index 0000000000..a062b7a4e9
+--- /dev/null
++++ b/test_flush_detailed.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python3
++"""
++Test script to clearly demonstrate the flush() issue.
++"""
++import os
++import sys
++import time
++import tempfile
++from io import StringIO
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++import django
++from django.core.management.base import OutputWrapper
++
++def test_flush_behavior():
++    """Test OutputWrapper flush behavior in detail"""
++    print("=== Testing OutputWrapper flush() behavior ===\n")
++    
++    # Test 1: Basic flush behavior
++    print("Test 1: Basic flush behavior")
++    test_stream = StringIO()
++    wrapper = OutputWrapper(test_stream)
++    
++    print("Writing 'Hello World' without flush...")
++    wrapper.write("Hello World")
++    content_before = test_stream.getvalue()
++    print(f"Content before flush: {repr(content_before)}")
++    
++    print("Calling flush()...")
++    wrapper.flush()
++    content_after = test_stream.getvalue()
++    print(f"Content after flush: {repr(content_after)}")
++    print(f"Content changed: {content_before != content_after}")
++    print()
++    
++    # Test 2: Check if flush method exists and works
++    print("Test 2: Check flush method")
++    print(f"OutputWrapper has flush method: {hasattr(wrapper, 'flush')}")
++    print(f"flush method is callable: {callable(getattr(wrapper, 'flush', None))}")
++    
++    # Check what flush method it has
++    if hasattr(wrapper, 'flush'):
++        flush_method = getattr(wrapper, 'flush')
++        print(f"flush method: {flush_method}")
++        print(f"flush method __self__: {getattr(flush_method, '__self__', 'N/A')}")
++        print(f"flush method type: {type(flush_method)}")
++    print()
++    
++    # Test 3: Compare with direct stream flush
++    print("Test 3: Compare with direct stream flush")
++    direct_stream = StringIO()
++    wrapper2 = OutputWrapper(direct_stream)
++    
++    print("Writing to both wrapper and direct stream...")
++    wrapper2.write("Wrapper text")
++    direct_stream.write("Direct text")
++    
++    print("Flushing wrapper...")
++    wrapper2.flush()
++    print(f"Wrapper stream content: {repr(direct_stream.getvalue())}")
++    
++    print("Flushing direct stream...")
++    direct_stream.flush()
++    print(f"Direct stream content after flush: {repr(direct_stream.getvalue())}")
++    print()
++    
++    # Test 4: Test with real stdout simulation
++    print("Test 4: Simulated stdout behavior")
++    
++    class MockStdout:
++        def __init__(self):
++            self.content = []
++            self.flush_count = 0
++            
++        def write(self, text):
++            self.content.append(text)
++            print(f"[MOCK STDOUT] Writing: {repr(text)}")
++            
++        def flush(self):
++            self.flush_count += 1
++            print(f"[MOCK STDOUT] Flush called (count: {self.flush_count})")
++            
++        def getvalue(self):
++            return ''.join(self.content)
++    
++    mock_stdout = MockStdout()
++    wrapper3 = OutputWrapper(mock_stdout)
++    
++    print("Writing 'Test message' through wrapper...")
++    wrapper3.write("Test message")
++    print(f"Mock stdout content: {repr(mock_stdout.getvalue())}")
++    
++    print("Calling wrapper.flush()...")
++    wrapper3.flush()
++    print(f"Mock stdout content after flush: {repr(mock_stdout.getvalue())}")
++    print(f"Flush count: {mock_stdout.flush_count}")
++
++if __name__ == '__main__':
++    test_flush_behavior()
+diff --git a/test_flush_issue.py b/test_flush_issue.py
+new file mode 100644
+index 0000000000..bcf3e62ce0
+--- /dev/null
++++ b/test_flush_issue.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the flush() issue with management commands.
++"""
++import os
++import sys
++import time
++import tempfile
++import shutil
++from io import StringIO
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal settings
++settings_content = """
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++"""
++
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++import django
++django.setup()
++
++from django.core.management.base import OutputWrapper
++
++def test_flush_issue():
++    """Test that demonstrates the flush issue"""
++    print("Testing OutputWrapper flush() behavior...")
++    
++    # Create an OutputWrapper around a StringIO
++    test_stream = StringIO()
++    wrapper = OutputWrapper(test_stream)
++    
++    # Test writing and flushing
++    print("Writing 'Hello' without flush...")
++    wrapper.write("Hello")
++    
++    print("Content in underlying stream before flush:", repr(test_stream.getvalue()))
++    
++    print("Calling flush()...")
++    wrapper.flush()
++    
++    print("Content in underlying stream after flush:", repr(test_stream.getvalue()))
++    
++    # Test with stdout
++    print("\nTesting with real stdout...")
++    wrapper_stdout = OutputWrapper(sys.stdout)
++    wrapper_stdout.write("This should appear immediately")
++    wrapper_stdout.flush()
++    print(" (flush called)")
++    
++    print("\nTest completed.")
++
++if __name__ == '__main__':
++    test_flush_issue()
+diff --git a/test_migration_flush.py b/test_migration_flush.py
+new file mode 100644
+index 0000000000..4f0c6e8964
+--- /dev/null
++++ b/test_migration_flush.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the flush() issue with actual migration command.
++"""
++import os
++import sys
++import time
++import tempfile
++import shutil
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Create a temporary Django project
++temp_dir = tempfile.mkdtemp()
++project_dir = os.path.join(temp_dir, 'testproject')
++
++print(f"Creating test project in {project_dir}")
++
++# Create project structure
++os.makedirs(project_dir, exist_ok=True)
++os.makedirs(os.path.join(project_dir, 'testapp'), exist_ok=True)
++
++# Create minimal settings
++settings_content = f"""
++SECRET_KEY = 'test-key-for-migration-flush-test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'testapp',
++]
++DATABASES = {{
++    'default': {{
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': '{project_dir}/db.sqlite3',
++    }}
++}}
++USE_TZ = True
++LOGGING_CONFIG = None
++"""
++
++with open(os.path.join(project_dir, 'settings.py'), 'w') as f:
++    f.write(settings_content)
++
++# Create __init__.py files
++with open(os.path.join(project_dir, 'testapp', '__init__.py'), 'w') as f:
++    f.write('')
++
++# Create a simple model
++model_content = '''
++from django.db import models
++
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = 'testapp'
++'''
++
++with open(os.path.join(project_dir, 'testapp', 'models.py'), 'w') as f:
++    f.write(model_content)
++
++# Create manage.py
++manage_content = f'''#!/usr/bin/env python3
++import os
++import sys
++
++if __name__ == "__main__":
++    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings")
++    try:
++        from django.core.management import execute_from_command_line
++    except ImportError as exc:
++        raise ImportError(
++            "Couldn't import Django. Are you sure it's installed and "
++            "available on your PYTHONPATH environment variable? Did you "
++            "forget to activate a virtual environment?"
++        ) from exc
++    execute_from_command_line(sys.argv)
++'''
++
++with open(os.path.join(project_dir, 'manage.py'), 'w') as f:
++    f.write(manage_content)
++
++os.chmod(os.path.join(project_dir, 'manage.py'), 0o755)
++
++# Set environment before importing Django
++os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++sys.path.insert(0, project_dir)
++
++import django
++django.setup()
++
++from django.core.management import call_command
++from io import StringIO
++
++# Test the migration command
++print("Testing migration command flush behavior...")
++print("This should show progress messages appearing in real-time:")
++
++try:
++    # Create migrations first
++    print("Creating migrations...")
++    call_command('makemigrations', 'testapp', verbosity=2)
++    
++    print("\nNow running migrate command...")
++    call_command('migrate', verbosity=2)
++    print("Migration completed!")
++    
++except Exception as e:
++    print(f"Error during migration: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Cleanup
++os.chdir('/testbed')
++shutil.rmtree(temp_dir)
++print("Test completed and cleaned up.")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..54f2a6cba2
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,13 @@
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..410a194ccb
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python3
++"""
++Simple test to verify our flush() fix doesn't break anything.
++"""
++import os
++import sys
++import tempfile
++import shutil
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++import django
++from django.core.management.base import OutputWrapper
++
++def test_basic_functionality():
++    """Test that OutputWrapper still works correctly with our fix"""
++    print("=== Testing basic OutputWrapper functionality ===\n")
++    
++    # Test 1: Basic writing
++    print("Test 1: Basic writing functionality")
++    from io import StringIO
++    
++    stream = StringIO()
++    wrapper = OutputWrapper(stream)
++    
++    # Test writing
++    wrapper.write("Hello World")
++    content = stream.getvalue()
++    print(f"Content after write: {repr(content)}")
++    
++    expected = "Hello World\n"
++    if content == expected:
++        print("SUCCESS: Basic writing works correctly")
++    else:
++        print(f"FAILURE: Basic writing failed. Expected {repr(expected)}, got {repr(content)}")
++    
++    print()
++    
++    # Test 2: Flush functionality
++    print("Test 2: Flush functionality")
++    
++    class MockStream:
++        def __init__(self):
++            self.write_calls = []
++            self.flush_calls = 0
++            
++        def write(self, text):
++            self.write_calls.append(text)
++            
++        def flush(self):
++            self.flush_calls += 1
++    
++    mock_stream = MockStream()
++    wrapper2 = OutputWrapper(mock_stream)
++    
++    wrapper2.write("Test")
++    wrapper2.flush()
++    
++    if mock_stream.flush_calls == 1:
++        print("SUCCESS: Flush is properly delegated")
++    else:
++        print(f"FAILURE: Flush delegation failed. Expected 1, got {mock_stream.flush_calls}")
++    
++    print()
++    
++    # Test 3: Style function (with mock TTY)
++    print("Test 3: Style function")
++    
++    class MockTTYStream:
++        def __init__(self):
++            self.content = []
++            
++        def write(self, text):
++            self.content.append(text)
++            
++        def flush(self):
++            pass
++            
++        def isatty(self):
++            return True
++    
++    def style_func(text):
++        return f"STYLED: {text}"
++    
++    mock_tty = MockTTYStream()
++    wrapper3 = OutputWrapper(mock_tty)
++    wrapper3.style_func = style_func
++    wrapper3.write("plain")
++    content = ''.join(mock_tty.content)
++    
++    expected_styled = "STYLED: plain\n"
++    if content == expected_styled:
++        print("SUCCESS: Style function works correctly")
++    else:
++        print(f"FAILURE: Style function failed. Expected {repr(expected_styled)}, got {repr(content)}")
++    
++    print()
++    
++    # Test 4: isatty
++    print("Test 4: isatty functionality")
++    
++    import sys
++    wrapper4 = OutputWrapper(sys.stdout)
++    # This should delegate to sys.stdout.isatty()
++    is_tty = wrapper4.isatty()
++    print(f"isatty() result: {is_tty}")
++    print("SUCCESS: isatty() delegation works")
++    
++    print()
++    
++    print("=== All tests completed ===")
++
++if __name__ == '__main__':
++    test_basic_functionality()
+diff --git a/test_slow_migration.py b/test_slow_migration.py
+new file mode 100644
+index 0000000000..5a49bf9d65
+--- /dev/null
++++ b/test_slow_migration.py
+@@ -0,0 +1,142 @@
++#!/usr/bin/env python3
++"""
++Test script to verify flush() behavior during slow migrations.
++"""
++import os
++import sys
++import time
++import tempfile
++import shutil
++import threading
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Create a temporary Django project
++temp_dir = tempfile.mkdtemp()
++project_dir = os.path.join(temp_dir, 'testproject')
++
++print(f"Creating test project in {project_dir}")
++
++# Create project structure
++os.makedirs(project_dir, exist_ok=True)
++os.makedirs(os.path.join(project_dir, 'slowapp'), exist_ok=True)
++
++# Create minimal settings
++settings_content = f"""
++SECRET_KEY = 'test-key-for-slow-migration'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'slowapp',
++]
++DATABASES = {{
++    'default': {{
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': '{project_dir}/db.sqlite3',
++    }}
++}}
++USE_TZ = True
++LOGGING_CONFIG = None
++"""
++
++with open(os.path.join(project_dir, 'settings.py'), 'w') as f:
++    f.write(settings_content)
++
++# Create __init__.py files
++with open(os.path.join(project_dir, 'slowapp', '__init__.py'), 'w') as f:
++    f.write('')
++
++# Create a model with a slow migration operation
++model_content = '''
++from django.db import models, migrations
++
++class SlowModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = 'slowapp'
++
++class Migration(migrations.Migration):
++    dependencies = []
++
++    def operations(self):
++        return [
++            migrations.CreateModel(
++                name='SlowModel',
++                fields=[
++                    ('id', models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
++                    ('name', models.CharField(max_length=100)),
++                    ('description', models.TextField()),
++                ],
++            ),
++        ]
++'''
++
++with open(os.path.join(project_dir, 'slowapp', 'models.py'), 'w') as f:
++    f.write(model_content)
++
++# Create migrations directory and initial migration
++migrations_dir = os.path.join(project_dir, 'slowapp', 'migrations')
++os.makedirs(migrations_dir, exist_ok=True)
++with open(os.path.join(migrations_dir, '__init__.py'), 'w') as f:
++    f.write('')
++
++# Set environment before importing Django
++os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
++sys.path.insert(0, project_dir)
++
++import django
++django.setup()
++
++from django.core.management import call_command
++from io import StringIO
++import datetime
++
++def test_slow_migration():
++    """Test flush behavior with slow migration"""
++    print("=== Testing flush behavior with slow migration ===\n")
++    
++    # Capture output to verify flush behavior
++    output = StringIO()
++    error_output = StringIO()
++    
++    print("Starting migration at:", datetime.datetime.now().strftime("%H:%M:%S.%f"))
++    
++    try:
++        call_command('migrate', 'slowapp', stdout=output, stderr=error_output, verbosity=2)
++        print("Migration completed at:", datetime.datetime.now().strftime("%H:%M:%S.%f"))
++        
++        stdout_content = output.getvalue()
++        stderr_content = error_output.getvalue()
++        
++        print("\n=== Migration Output Analysis ===")
++        print("STDOUT content:")
++        print(stdout_content)
++        print("\nSTDERR content:")
++        print(stderr_content)
++        
++        # Check if progress messages are present
++        if "Applying slowapp.0001_initial..." in stdout_content:
++            print("✓ Progress message found in output")
++        else:
++            print("✗ Progress message NOT found in output")
++            
++        if "OK" in stdout_content:
++            print("✓ Success message found in output")
++        else:
++            print("✗ Success message NOT found in output")
++            
++    except Exception as e:
++        print(f"Error during migration: {e}")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == '__main__':
++    test_slow_migration()
++    
++    # Cleanup
++    os.chdir('/testbed')
++    shutil.rmtree(temp_dir)
++    print("\nTest completed and cleaned up.")

@@ -1,0 +1,785 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 64be087bf1..9ba4ce16a8 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -269,7 +269,10 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):
+                         "class": get_ul_class(self.radio_fields[db_field.name]),
+                     }
+                 )
+-                kwargs["empty_label"] = _("None") if db_field.blank else None
++                if db_field.blank:
++                    kwargs["empty_label"] = (kwargs.get("empty_label") if "empty_label" in kwargs else _("None"))
++                else:
++                    kwargs["empty_label"] = None
+ 
+         if "queryset" not in kwargs:
+             queryset = self.get_field_queryset(db, db_field, request)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..562d425e56
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,78 @@
++"""
++Script to reproduce the ModelAdmin radio_fields empty_label override issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from django.utils.translation import gettext_lazy as _
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    myfield = models.ForeignKey('self', on_delete=models.CASCADE, blank=True, null=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the admin with radio_fields
++class MyModelAdmin(ModelAdmin):
++    radio_fields = {'myfield': admin.HORIZONTAL}
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        print(f"Before super() call - kwargs.get('empty_label'): {kwargs.get('empty_label')}")
++        if db_field.name == 'myfield':
++            kwargs['empty_label'] = "I WANT TO SET MY OWN EMPTY LABEL"
++            print(f"After setting - kwargs.get('empty_label'): {kwargs.get('empty_label')}")
++        result = super().formfield_for_foreignkey(db_field, request, **kwargs)
++        print(f"After super() call - result.widget.empty_label: {getattr(result.widget, 'empty_label', 'NOT FOUND')}")
++        return result
++
++# Test the behavior
++admin_site = admin.AdminSite()
++admin_site.register(TestModel, MyModelAdmin)
++
++# Create an instance and test formfield_for_foreignkey
++admin_instance = MyModelAdmin(TestModel, admin_site)
++
++# Mock request object
++class MockRequest:
++    pass
++
++request = MockRequest()
++
++# Test the formfield_for_foreignkey method
++db_field = TestModel._meta.get_field('myfield')
++formfield = admin_instance.formfield_for_foreignkey(db_field, request)
++
++print(f"\nFinal results:")
++print(f"Expected: 'I WANT TO SET MY OWN EMPTY LABEL'")
++print(f"Actual: {getattr(formfield.widget, 'empty_label', 'NOT FOUND')}")
++
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..c54f7f4b39
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,132 @@
++"""
++Comprehensive test for the ModelAdmin radio_fields empty_label fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from django.utils.translation import gettext_lazy as _
++
++# Create models matching the test structure
++class Band(models.Model):
++    name = models.CharField(max_length=100)
++    bio = models.TextField()
++    sign_date = models.DateField()
++    
++    class Meta:
++        app_label = '__main__'
++
++class Concert(models.Model):
++    main_band = models.ForeignKey(Band, models.CASCADE, related_name="main_concerts")
++    opening_band = models.ForeignKey(
++        Band, models.CASCADE, related_name="opening_concerts", blank=True
++    )
++    day = models.CharField(max_length=3, choices=((1, "Fri"), (2, "Sat")))
++    transport = models.CharField(
++        max_length=100, choices=((1, "Plane"), (2, "Train"), (3, "Bus")), blank=True
++    )
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test 1: Default behavior (no custom empty_label)
++class DefaultConcertAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++
++# Test 2: Custom empty_label for opening_band
++class CustomEmptyLabelConcertAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'opening_band':
++            kwargs['empty_label'] = "CUSTOM EMPTY LABEL FOR OPENING BAND"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++# Mock request object
++class MockRequest:
++    pass
++
++request = MockRequest()
++
++# Test the behavior
++admin_site = admin.AdminSite()
++
++# Register Band first
++admin_site.register(Band, ModelAdmin)
++
++print("=== Test 1: Default behavior ===")
++admin_site.register(Concert, DefaultConcertAdmin)
++default_admin = DefaultConcertAdmin(Concert, admin_site)
++
++# Test opening_band (blank=True, should have "None")
++opening_band_field = Concert._meta.get_field('opening_band')
++default_opening_formfield = default_admin.formfield_for_foreignkey(opening_band_field, request)
++print(f"Default opening_band - formfield.empty_label: {default_opening_formfield.empty_label}")
++
++print("\n=== Test 2: Custom empty_label for opening_band ===")
++admin_site2 = admin.AdminSite()
++admin_site2.register(Band, ModelAdmin)
++admin_site2.register(Concert, CustomEmptyLabelConcertAdmin)
++custom_admin = CustomEmptyLabelConcertAdmin(Concert, admin_site2)
++
++custom_opening_formfield = custom_admin.formfield_for_foreignkey(opening_band_field, request)
++print(f"Custom opening_band - formfield.empty_label: {custom_opening_formfield.empty_label}")
++print(f"Expected: 'CUSTOM EMPTY LABEL FOR OPENING BAND'")
++
++print("\n=== Test 3: Non-blank field (main_band) ===")
++main_band_field = Concert._meta.get_field('main_band')
++main_band_formfield = default_admin.formfield_for_foreignkey(main_band_field, request)
++print(f"Main band (not blank) - formfield.empty_label: {main_band_formfield.empty_label}")
++print(f"Expected: None (because field is not blank)")
++
++print("\n=== Test 4: Custom empty_label for non-blank field (should be ignored) ===")
++class CustomNonBlankAdmin(ModelAdmin):
++    radio_fields = {
++        "main_band": admin.HORIZONTAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'main_band':
++            kwargs['empty_label'] = "SHOULD NOT APPEAR"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++admin_site3 = admin.AdminSite()
++admin_site3.register(Band, ModelAdmin)
++admin_site3.register(Concert, CustomNonBlankAdmin)
++custom_nonblank_admin = CustomNonBlankAdmin(Concert, admin_site3)
++
++custom_nonblank_formfield = custom_nonblank_admin.formfield_for_foreignkey(main_band_field, request)
++print(f"Custom non-blank field - formfield.empty_label: {custom_nonblank_formfield.empty_label}")
++print(f"Expected: None (because field is not blank, custom empty_label should be ignored)")
++
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..966757bd19
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,112 @@
++"""
++Test edge cases for the ModelAdmin radio_fields empty_label fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'tests.modeladmin',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        TEST_RUNNER='django.test.runner.DiscoverRunner',
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from tests.modeladmin.models import Band, Concert
++
++# Mock request object
++class MockRequest:
++    pass
++
++request = MockRequest()
++
++# Test edge case 1: Explicit None as empty_label
++class ExplicitNoneAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'opening_band':
++            kwargs['empty_label'] = None
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++# Test edge case 2: Empty string as empty_label
++class EmptyStringAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'opening_band':
++            kwargs['empty_label'] = ""
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++# Test edge case 3: Non-blank field with custom empty_label
++class NonBlankWithCustomAdmin(ModelAdmin):
++    radio_fields = {
++        "main_band": admin.HORIZONTAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'main_band':
++            kwargs['empty_label'] = "SHOULD NOT APPEAR"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++admin_site = admin.AdminSite()
++admin_site.register(Band, ModelAdmin)
++
++print("=== Edge Case Tests ===")
++
++# Test 1: Explicit None
++admin_site.register(Concert, ExplicitNoneAdmin)
++explicit_none_admin = ExplicitNoneAdmin(Concert, admin_site)
++opening_band_field = Concert._meta.get_field('opening_band')
++formfield1 = explicit_none_admin.formfield_for_foreignkey(opening_band_field, request)
++print(f"Test 1 - Explicit None: {formfield1.empty_label}")
++print(f"Expected: None (explicit None should be preserved)")
++
++# Test 2: Empty string
++admin_site2 = admin.AdminSite()
++admin_site2.register(Band, ModelAdmin)
++admin_site2.register(Concert, EmptyStringAdmin)
++empty_string_admin = EmptyStringAdmin(Concert, admin_site2)
++formfield2 = empty_string_admin.formfield_for_foreignkey(opening_band_field, request)
++print(f"\nTest 2 - Empty string: '{formfield2.empty_label}'")
++print(f"Expected: '' (empty string should be preserved)")
++
++# Test 3: Non-blank field
++admin_site3 = admin.AdminSite()
++admin_site3.register(Band, ModelAdmin)
++admin_site3.register(Concert, NonBlankWithCustomAdmin)
++nonblank_admin = NonBlankWithCustomAdmin(Concert, admin_site3)
++main_band_field = Concert._meta.get_field('main_band')
++formfield3 = nonblank_admin.formfield_for_foreignkey(main_band_field, request)
++print(f"\nTest 3 - Non-blank field: {formfield3.empty_label}")
++print(f"Expected: None (non-blank fields should not have empty_label)")
++
+diff --git a/test_empty_label.py b/test_empty_label.py
+new file mode 100644
+index 0000000000..18990db1b8
+--- /dev/null
++++ b/test_empty_label.py
+@@ -0,0 +1,78 @@
++"""
++Script to understand how empty_label works in ModelChoiceField and widgets.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from django.forms import ModelChoiceField
++from django.utils.translation import gettext_lazy as _
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    myfield = models.ForeignKey('self', on_delete=models.CASCADE, blank=True, null=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create a ModelChoiceField directly to understand how empty_label works
++print("=== Direct ModelChoiceField test ===")
++queryset = TestModel._default_manager.none()  # Use empty queryset to avoid DB issues
++
++# Test 1: Default empty_label
++field1 = ModelChoiceField(queryset=queryset)
++print(f"Default empty_label: {field1.empty_label}")
++
++# Test 2: Custom empty_label
++field2 = ModelChoiceField(queryset=queryset, empty_label="CUSTOM EMPTY LABEL")
++print(f"Custom empty_label: {field2.empty_label}")
++
++# Test 3: With RadioSelect widget
++from django.forms import RadioSelect
++field3 = ModelChoiceField(queryset=queryset, widget=RadioSelect(), empty_label="CUSTOM EMPTY LABEL")
++print(f"RadioSelect empty_label: {field3.empty_label}")
++
++# Test 4: With RadioSelect widget and blank=False
++field4 = ModelChoiceField(queryset=queryset, widget=RadioSelect(), blank=False, empty_label="SHOULD NOT APPEAR")
++print(f"RadioSelect blank=False empty_label: {field4.empty_label}")
++
++# Test 5: Check how choices are generated (without actually calling len())
++print("\n=== Checking choices generation ===")
++field5 = ModelChoiceField(queryset=queryset, empty_label="CUSTOM CHOICE")
++print(f"Field empty_label: {field5.empty_label}")
++
++# Check if we can access the choices iterator without DB
++try:
++    choices_list = list(field5.choices)
++    print(f"Choices list: {choices_list}")
++except Exception as e:
++    print(f"Error accessing choices: {e}")
++
+diff --git a/test_final_validation.py b/test_final_validation.py
+new file mode 100644
+index 0000000000..af9ec0a71e
+--- /dev/null
++++ b/test_final_validation.py
+@@ -0,0 +1,140 @@
++"""
++Final validation test for the ModelAdmin radio_fields empty_label fix.
++This test verifies the behavior matches the expected behavior from Django's test suite.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'tests.modeladmin',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        TEST_RUNNER='django.test.runner.DiscoverRunner',
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from tests.modeladmin.models import Band, Concert
++from django.utils.translation import gettext_lazy as _
++
++# Mock request object
++class MockRequest:
++    pass
++
++request = MockRequest()
++
++# Test the exact scenario from the Django test suite
++class ConcertAdmin(ModelAdmin):
++    radio_fields = {
++        "main_band": admin.HORIZONTAL,
++        "opening_band": admin.VERTICAL,
++    }
++
++admin_site = admin.AdminSite()
++admin_site.register(Band, ModelAdmin)
++admin_site.register(Concert, ConcertAdmin)
++admin_instance = ConcertAdmin(Concert, admin_site)
++
++print("=== Django Test Suite Compatibility Check ===")
++
++# Test the main_band field (not blank)
++main_band_field = Concert._meta.get_field('main_band')
++main_band_formfield = admin_instance.formfield_for_foreignkey(main_band_field, request)
++print(f"main_band (not blank) - empty_label: {main_band_formfield.empty_label}")
++print(f"Expected: None (because field is not blank)")
++
++# Test the opening_band field (blank=True)
++opening_band_field = Concert._meta.get_field('opening_band')
++opening_band_formfield = admin_instance.formfield_for_foreignkey(opening_band_field, request)
++print(f"opening_band (blank=True) - empty_label: {opening_band_formfield.empty_label}")
++print(f"Expected: None (because RadioSelect widget sets empty_label to None for blank fields)")
++
++print("\n=== Custom Empty Label Test ===")
++
++# Test custom empty_label override
++class CustomEmptyLabelConcertAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'opening_band':
++            kwargs['empty_label'] = "I WANT TO SET MY OWN EMPTY LABEL"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++admin_site2 = admin.AdminSite()
++admin_site2.register(Band, ModelAdmin)
++admin_site2.register(Concert, CustomEmptyLabelConcertAdmin)
++custom_admin = CustomEmptyLabelConcertAdmin(Concert, admin_site2)
++
++custom_formfield = custom_admin.formfield_for_foreignkey(opening_band_field, request)
++print(f"Custom empty_label: {custom_formfield.empty_label}")
++print(f"Expected: 'I WANT TO SET MY OWN EMPTY LABEL'")
++print(f"Fix working: {custom_formfield.empty_label == 'I WANT TO SET MY OWN EMPTY LABEL'}")
++
++print("\n=== Edge Case Tests ===")
++
++# Test 1: Explicit None
++class ExplicitNoneAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'opening_band':
++            kwargs['empty_label'] = None
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++admin_site3 = admin.AdminSite()
++admin_site3.register(Band, ModelAdmin)
++admin_site3.register(Concert, ExplicitNoneAdmin)
++explicit_none_admin = ExplicitNoneAdmin(Concert, admin_site3)
++
++explicit_none_formfield = explicit_none_admin.formfield_for_foreignkey(opening_band_field, request)
++print(f"Explicit None: {explicit_none_formfield.empty_label}")
++print(f"Expected: None (explicit None should be preserved)")
++
++# Test 2: Empty string
++class EmptyStringAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'opening_band':
++            kwargs['empty_label'] = ""
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++admin_site4 = admin.AdminSite()
++admin_site4.register(Band, ModelAdmin)
++admin_site4.register(Concert, EmptyStringAdmin)
++empty_string_admin = EmptyStringAdmin(Concert, admin_site4)
++
++empty_string_formfield = empty_string_admin.formfield_for_foreignkey(opening_band_field, request)
++print(f"Empty string: '{empty_string_formfield.empty_label}'")
++print(f"Expected: '' (empty string should be preserved)")
++
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..3f4a50b108
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,113 @@
++"""
++Script to test the fix for the ModelAdmin radio_fields empty_label override issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from django.utils.translation import gettext_lazy as _
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    myfield = models.ForeignKey('self', on_delete=models.CASCADE, blank=True, null=True)
++    
++    class Meta:
++        app_label = '__main__'
++
++# Test 1: Default behavior (no custom empty_label)
++class DefaultModelAdmin(ModelAdmin):
++    radio_fields = {'myfield': admin.HORIZONTAL}
++
++# Test 2: Custom empty_label
++class CustomModelAdmin(ModelAdmin):
++    radio_fields = {'myfield': admin.HORIZONTAL}
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'myfield':
++            kwargs['empty_label'] = "CUSTOM EMPTY LABEL"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++# Test the behavior
++admin_site = admin.AdminSite()
++
++# Test 1: Default behavior
++admin_site.register(TestModel, DefaultModelAdmin)
++default_admin = DefaultModelAdmin(TestModel, admin_site)
++
++# Mock request object
++class MockRequest:
++    pass
++
++request = MockRequest()
++
++# Test the formfield_for_foreignkey method for default admin
++print("=== Test 1: Default behavior ===")
++db_field = TestModel._meta.get_field('myfield')
++default_formfield = default_admin.formfield_for_foreignkey(db_field, request)
++print(f"Default admin - formfield.empty_label: {default_formfield.empty_label}")
++
++# Test 2: Custom empty_label
++admin_site2 = admin.AdminSite()
++admin_site2.register(TestModel, CustomModelAdmin)
++custom_admin = CustomModelAdmin(TestModel, admin_site2)
++
++print("\n=== Test 2: Custom empty_label ===")
++custom_formfield = custom_admin.formfield_for_foreignkey(db_field, request)
++print(f"Custom admin - formfield.empty_label: {custom_formfield.empty_label}")
++print(f"Expected: 'CUSTOM EMPTY LABEL'")
++
++# Test 3: Non-blank field (should not have empty_label)
++class NonBlankModelAdmin(ModelAdmin):
++    radio_fields = {'myfield': admin.HORIZONTAL}
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'myfield':
++            kwargs['empty_label'] = "SHOULD NOT APPEAR"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++# Create a non-blank field
++class TestModelNonBlank(models.Model):
++    name = models.CharField(max_length=100)
++    myfield = models.ForeignKey('self', on_delete=models.CASCADE, blank=False, null=False)
++    
++    class Meta:
++        app_label = '__main__'
++
++admin_site3 = admin.AdminSite()
++admin_site3.register(TestModelNonBlank, NonBlankModelAdmin)
++nonblank_admin = NonBlankModelAdmin(TestModelNonBlank, admin_site3)
++
++print("\n=== Test 3: Non-blank field ===")
++nonblank_field = TestModelNonBlank._meta.get_field('myfield')
++nonblank_formfield = nonblank_admin.formfield_for_foreignkey(nonblank_field, request)
++print(f"Non-blank field - formfield.empty_label: {nonblank_formfield.empty_label}")
++print(f"Expected: None (because field is not blank)")
++
+diff --git a/test_fix_validation.py b/test_fix_validation.py
+new file mode 100644
+index 0000000000..eb5e7b090e
+--- /dev/null
++++ b/test_fix_validation.py
+@@ -0,0 +1,74 @@
++"""
++Simple test to validate the fix for ModelAdmin radio_fields empty_label override.
++This test can be added to the Django test suite.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++            'tests.modeladmin',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        TEST_RUNNER='django.test.runner.DiscoverRunner',
++    )
++
++django.setup()
++
++# Create the database tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from tests.modeladmin.models import Band, Concert
++
++# Test the fix
++class CustomEmptyLabelConcertAdmin(ModelAdmin):
++    radio_fields = {
++        "opening_band": admin.VERTICAL,
++    }
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        if db_field.name == 'opening_band':
++            kwargs['empty_label'] = "CUSTOM EMPTY LABEL FOR OPENING BAND"
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++# Mock request object
++class MockRequest:
++    pass
++
++request = MockRequest()
++
++# Create admin instance
++admin_site = admin.AdminSite()
++admin_site.register(Band, ModelAdmin)
++admin_site.register(Concert, CustomEmptyLabelConcertAdmin)
++admin_instance = CustomEmptyLabelConcertAdmin(Concert, admin_site)
++
++# Test the formfield_for_foreignkey method
++opening_band_field = Concert._meta.get_field('opening_band')
++formfield = admin_instance.formfield_for_foreignkey(opening_band_field, request)
++
++print("=== Test Results ===")
++print(f"Custom empty_label: {formfield.empty_label}")
++print(f"Expected: 'CUSTOM EMPTY LABEL FOR OPENING BAND'")
++print(f"Test passed: {formfield.empty_label == 'CUSTOM EMPTY LABEL FOR OPENING BAND'}")
++

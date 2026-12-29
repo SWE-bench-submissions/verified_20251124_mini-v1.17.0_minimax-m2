@@ -1,0 +1,398 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8790abb7c9
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TIME_ZONE='UTC',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from datetime import datetime, date
++from django.utils import dateformat
++
++def test_year(year, expected, description=""):
++    """Test a single year value"""
++    dt = datetime(year, 6, 15, 12, 0)
++    result = dateformat.format(dt, 'y')
++    passed = result == expected
++    print(f"Year {year:4d}: '{result}' (expected '{expected}') - {'PASS' if passed else 'FAIL'} {description}")
++    return passed
++
++# Test comprehensive range of years
++test_cases = [
++    # Single digit years
++    (1, '01', 'Year 1'),
++    (5, '05', 'Year 5'),
++    (9, '09', 'Year 9'),
++    
++    # Two digit years
++    (10, '10', 'Year 10'),
++    (50, '50', 'Year 50'),
++    (99, '99', 'Year 99'),
++    
++    # Three digit years  
++    (100, '00', 'Year 100 (century boundary)'),
++    (123, '23', 'Year 123'),
++    (500, '00', 'Year 500'),
++    (999, '99', 'Year 999'),
++    
++    # Four digit years
++    (1000, '00', 'Year 1000'),
++    (1234, '34', 'Year 1234'),
++    (1999, '99', 'Year 1999 (pre-2000)'),
++    (2000, '00', 'Year 2000'),
++    (2023, '23', 'Year 2023'),
++    (2099, '99', 'Year 2099'),
++    (2100, '00', 'Year 2100 (century boundary)'),
++    
++    # Edge cases
++    (9999, '99', 'Year 9999 (max 4-digit)'),
++]
++
++print("Comprehensive test of dateformat.y() fix:")
++print("=" * 50)
++
++all_pass = True
++for year, expected, description in test_cases:
++    passed = test_year(year, expected, description)
++    all_pass = all_pass and passed
++
++print(f"\nAll tests pass: {all_pass}")
++
++# Test with date objects (not just datetime)
++print("\nTesting with date objects:")
++date_test_cases = [
++    (date(123, 4, 5), '23'),
++    (date(99, 4, 5), '99'),
++    (date(9, 4, 5), '09'),
++    (date(2023, 4, 5), '23'),
++]
++
++for d, expected in date_test_cases:
++    result = dateformat.format(d, 'y')
++    passed = result == expected
++    print(f"Date {d.year}: '{result}' (expected '{expected}') - {'PASS' if passed else 'FAIL'}")
++    all_pass = all_pass and passed
++
++print(f"\nFinal result - All tests pass: {all_pass}")
+diff --git a/django/utils/dateformat.py b/django/utils/dateformat.py
+index afd36d79e0..deb91e4979 100644
+--- a/django/utils/dateformat.py
++++ b/django/utils/dateformat.py
+@@ -326,7 +326,7 @@ class DateFormat(TimeFormat):
+ 
+     def y(self):
+         "Year, 2 digits; e.g. '99'"
+-        return str(self.data.year)[2:]
++        return "%02d" % (self.data.year % 100)
+ 
+     def Y(self):
+         "Year, 4 digits; e.g. '1999'"
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..b1de2bb444
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TIME_ZONE='UTC',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from datetime import datetime
++from django.utils import dateformat
++
++print("Final verification against PR description examples:")
++print("=" * 55)
++
++# Exact test case from PR description
++dt = datetime(123, 4, 5, 6, 7)
++django_result = dateformat.format(dt, "y")
++python_result = dt.strftime("%y")
++
++print("PR Description Test Case:")
++print(f"datetime.datetime(123, 4, 5, 6, 7)")
++print(f"Django result: '{django_result}'")
++print(f"Python result: '{python_result}'")
++print(f"PHP expected:  '23'")
++print(f"Match Python:  {'YES' if django_result == python_result else 'NO'}")
++print(f"Match PHP:     {'YES' if django_result == '23' else 'NO'}")
++
++print("\nAdditional PR examples:")
++additional_tests = [
++    ((99, 4, 5, 6, 7), '99'),
++    ((9, 4, 5, 6, 7), '09'),
++]
++
++for (year, month, day, hour, minute), expected in additional_tests:
++    dt = datetime(year, month, day, hour, minute)
++    result = dateformat.format(dt, "y")
++    print(f"Year {year}: Django='{result}', Expected='{expected}' - {'PASS' if result == expected else 'FAIL'}")
++
++print("\nRegression test (existing functionality):")
++# Test that existing functionality still works
++existing_test = datetime(1979, 7, 8, 22, 00)
++result = dateformat.format(existing_test, "y")
++print(f"Year 1979: Django='{result}', Expected='79' - {'PASS' if result == '79' else 'FAIL'}")
++
++print(f"\nSummary: Fix {'SUCCESSFUL' if django_result == '23' and result == '79' else 'FAILED'}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..9f1a4b4d4a
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TIME_ZONE='UTC',
++        USE_TZ=True,
++    )
++    django.setup()
++
++import datetime
++from django.utils import dateformat
++
++# Test cases from the PR description
++test_cases = [
++    (123, 4, 5, 6, 7),  # Year 123
++    (99, 4, 5, 6, 7),   # Year 99
++    (9, 4, 5, 6, 7),    # Year 9
++    (2023, 4, 5, 6, 7), # Year 2023 (should work)
++]
++
++print("Testing Django dateformat.y() vs Python strftime:")
++print("=" * 60)
++
++for year, month, day, hour, minute in test_cases:
++    dt = datetime.datetime(year, month, day, hour, minute)
++    
++    # Django result
++    django_result = dateformat.format(dt, "y")
++    
++    # Python strftime result
++    python_result = dt.strftime("%y")
++    
++    print(f"Year {year}: Django='{django_result}', Python='{python_result}'")
++    
++    if django_result != python_result:
++        print(f"  MISMATCH!")
++    else:
++        print(f"  MATCH")
++
++print("\nTesting PHP behavior (expected):")
++print("Year 123 should give '23'")
++print("Year 99 should give '99'") 
++print("Year 9 should give '09'")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..76fd876d90
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TIME_ZONE='UTC',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from datetime import datetime
++from django.utils import dateformat
++
++# Test the specific test case from the existing tests
++my_birthday = datetime(1979, 7, 8, 22, 00)
++result = dateformat.format(my_birthday, 'y')
++
++print(f"Testing existing test case: Year 1979 -> '{result}'")
++print(f"Expected: '79'")
++print(f"Test passes: {result == '79'}")
++
++# Test our new cases
++test_cases = [
++    (123, 4, 5, 6, 7, '23'),
++    (99, 4, 5, 6, 7, '99'),
++    (9, 4, 5, 6, 7, '09'),
++    (2023, 4, 5, 6, 7, '23'),
++]
++
++print("\nTesting new cases:")
++all_pass = True
++for year, month, day, hour, minute, expected in test_cases:
++    dt = datetime(year, month, day, hour, minute)
++    result = dateformat.format(dt, 'y')
++    passed = result == expected
++    all_pass = all_pass and passed
++    print(f"Year {year}: '{result}' (expected '{expected}') - {'PASS' if passed else 'FAIL'}")
++
++print(f"\nAll tests pass: {all_pass}")
+diff --git a/test_date_objects.py b/test_date_objects.py
+new file mode 100644
+index 0000000000..eab984c4a7
+--- /dev/null
++++ b/test_date_objects.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python3
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TIME_ZONE='UTC',
++        USE_TZ=True,
++    )
++    django.setup()
++
++import datetime
++from django.utils import dateformat
++
++# Test with both date and datetime objects
++test_cases = [
++    (123, 4, 5),    # Year 123 - date object
++    (99, 4, 5),     # Year 99 - date object
++    (9, 4, 5),      # Year 9 - date object
++    (2023, 4, 5),   # Year 2023 - date object
++]
++
++print("Testing Django dateformat.y() with date objects:")
++print("=" * 50)
++
++for year, month, day in test_cases:
++    # Test with date object
++    d = datetime.date(year, month, day)
++    
++    # Django result
++    django_result = dateformat.format(d, "y")
++    
++    # Python strftime result (using date.strftime)
++    python_result = d.strftime("%y")
++    
++    print(f"Year {year}: Django='{django_result}', Python='{python_result}'")
++    
++    if django_result != python_result:
++        print(f"  MISMATCH!")
++    else:
++        print(f"  MATCH")
++
++print("\nTesting with datetime objects (for comparison):")
++for year, month, day in test_cases:
++    dt = datetime.datetime(year, month, day, 12, 0)
++    
++    # Django result
++    django_result = dateformat.format(dt, "y")
++    
++    # Python strftime result
++    python_result = dt.strftime("%y")
++    
++    print(f"Year {year}: Django='{django_result}', Python='{python_result}'")
++    
++    if django_result != python_result:
++        print(f"  MISMATCH!")
++    else:
++        print(f"  MATCH")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..e96b2995cc
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        TIME_ZONE='UTC',
++        USE_TZ=True,
++    )
++    django.setup()
++
++import datetime
++from django.utils import dateformat
++
++# Edge cases to test
++edge_cases = [
++    (1, 1, 1, 0, 0),      # Year 1
++    (10, 1, 1, 0, 0),     # Year 10
++    (100, 1, 1, 0, 0),    # Year 100
++    (1000, 1, 1, 0, 0),   # Year 1000
++    (2000, 1, 1, 0, 0),   # Year 2000
++    (9999, 12, 31, 23, 59), # Year 9999
++    (0, 1, 1, 0, 0),      # Year 0 (if allowed)
++]
++
++print("Testing edge cases for Django dateformat.y():")
++print("=" * 50)
++
++for year, month, day, hour, minute in edge_cases:
++    try:
++        dt = datetime.datetime(year, month, day, hour, minute)
++        
++        # Django result
++        django_result = dateformat.format(dt, "y")
++        
++        # Python strftime result
++        python_result = dt.strftime("%y")
++        
++        print(f"Year {year:4d}: Django='{django_result}', Python='{python_result}'")
++        
++        if django_result != python_result:
++            print(f"  MISMATCH!")
++        else:
++            print(f"  MATCH")
++    except Exception as e:
++        print(f"Year {year:4d}: ERROR - {e}")
++
++print("\nTesting boundary cases:")
++print("Year 100 -> '00' (century boundary)")
++print("Year 200 -> '00' (century boundary)")
++print("Year 1999 -> '99' (pre-2000)")
++print("Year 2000 -> '00' (year 2000)")

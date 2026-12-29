@@ -1,0 +1,720 @@
+diff --git a/apply_fix.py b/apply_fix.py
+new file mode 100644
+index 0000000000..0a0125755a
+--- /dev/null
++++ b/apply_fix.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python
++
++# Read the file
++with open('/testbed/django/db/models/query.py', 'r') as f:
++    lines = f.readlines()
++
++# Find and replace the empty objects check (line 543)
++for i, line in enumerate(lines):
++    if line.strip() == 'if not objs:' and i > 530 and i < 550:
++        lines[i] = '        if not objs:\n'
++        lines.insert(i+1, '            return 0\n')
++        break
++
++# Find and replace the transaction block
++for i, line in enumerate(lines):
++    if 'with transaction.atomic(using=self.db, savepoint=False):' in line:
++        # Find the end of this block
++        j = i + 1
++        while j < len(lines) and lines[j].strip() != '':
++            j += 1
++        
++        # Replace the block
++        lines[i] = '        with transaction.atomic(using=self.db, savepoint=False):\n'
++        lines.insert(i+1, '            total_rows = 0\n')
++        lines.insert(i+2, '            for pks, update_kwargs in updates:\n')
++        lines.insert(i+3, '                rows_updated = self.filter(pk__in=pks).update(**update_kwargs)\n')
++        lines.insert(i+4, '                total_rows += rows_updated\n')
++        lines.insert(i+5, '            return total_rows\n')
++        
++        # Remove the old lines
++        old_start = i + 6
++        old_end = j
++        del lines[old_start:old_end]
++        break
++
++# Write the file back
++with open('/testbed/django/db/models/query.py', 'w') as f:
++    f.writelines(lines)
++
++print("File updated successfully!")
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index 387deca527..89f8507a6d 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -541,7 +541,7 @@ class QuerySet:
+         if any(f.primary_key for f in fields):
+             raise ValueError('bulk_update() cannot be used with primary key fields.')
+         if not objs:
+-            return
++            return 0
+         # PK is used twice in the resulting update query, once in the filter
+         # and once in the WHEN. Each field will also have one CAST.
+         max_batch_size = connections[self.db].ops.bulk_batch_size(['pk', 'pk'] + fields, objs)
+@@ -564,8 +564,11 @@ class QuerySet:
+                 update_kwargs[field.attname] = case_statement
+             updates.append(([obj.pk for obj in batch_objs], update_kwargs))
+         with transaction.atomic(using=self.db, savepoint=False):
++            total_rows = 0
+             for pks, update_kwargs in updates:
+-                self.filter(pk__in=pks).update(**update_kwargs)
++                rows_updated = self.filter(pk__in=pks).update(**update_kwargs)
++                total_rows += rows_updated
++            return total_rows
+     bulk_update.alters_data = True
+ 
+     def get_or_create(self, defaults=None, **kwargs):
+diff --git a/final_fix.py b/final_fix.py
+new file mode 100644
+index 0000000000..c83249286e
+--- /dev/null
++++ b/final_fix.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python
++
++# Read the entire file
++with open('/testbed/django/db/models/query.py', 'r') as f:
++    content = f.read()
++
++# Make the changes
++content = content.replace(
++    'if not objs:\n            return',
++    'if not objs:\n            return 0'
++)
++
++content = content.replace(
++    '''with transaction.atomic(using=self.db, savepoint=False):
++            for pks, update_kwargs in updates:
++                self.filter(pk__in=pks).update(**update_kwargs)''',
++    '''with transaction.atomic(using=self.db, savepoint=False):
++            total_rows = 0
++            for pks, update_kwargs in updates:
++                rows_updated = self.filter(pk__in=pks).update(**update_kwargs)
++                total_rows += rows_updated
++            return total_rows'''
++)
++
++# Write the file back
++with open('/testbed/django/db/models/query.py', 'w') as f:
++    f.write(content)
++
++print("Final fix applied successfully!")
+diff --git a/fix_bulk_update.py b/fix_bulk_update.py
+new file mode 100644
+index 0000000000..c051199e0d
+--- /dev/null
++++ b/fix_bulk_update.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python
++
++# Read the file
++with open('/testbed/django/db/models/query.py', 'r') as f:
++    content = f.read()
++
++# Replace the empty objects check
++old_empty_check = """        if not objs:
++            return"""
++new_empty_check = """        if not objs:
++            return 0"""
++
++content = content.replace(old_empty_check, new_empty_check)
++
++# Replace the transaction block
++old_transaction = """        with transaction.atomic(using=self.db, savepoint=False):
++            for pks, update_kwargs in updates:
++                self.filter(pk__in=pks).update(**update_kwargs)"""
++                
++new_transaction = """        with transaction.atomic(using=self.db, savepoint=False):
++            total_rows = 0
++            for pks, update_kwargs in updates:
++                rows_updated = self.filter(pk__in=pks).update(**update_kwargs)
++                total_rows += rows_updated
++            return total_rows"""
++
++content = content.replace(old_transaction, new_transaction)
++
++# Write the file back
++with open('/testbed/django/db/models/query.py', 'w') as f:
++    f.write(content)
++
++print("File updated successfully!")
+diff --git a/test_bulk_update.py b/test_bulk_update.py
+new file mode 100644
+index 0000000000..90c81528fe
+--- /dev/null
++++ b/test_bulk_update.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Test current behavior
++print("Testing current bulk_update() behavior...")
++
++# Create some users
++users = []
++for i in range(5):
++    user = User(username=f'user{i}', email=f'user{i}@example.com')
++    user.save()
++    users.append(user)
++
++print(f"Created {len(users)} users")
++
++# Modify users
++for i, user in enumerate(users):
++    user.email = f'updated_user{i}@example.com'
++
++# Test bulk_update - currently returns None
++result = User.objects.bulk_update(users, ['email'])
++print(f"bulk_update() returned: {result}")
++print(f"Type of return value: {type(result)}")
++
++# Test regular update for comparison
++updated_count = User.objects.filter(username__startswith='user').update(email='test@example.com')
++print(f"regular update() returned: {updated_count}")
++print(f"Type of return value: {type(updated_count)}")
++
++print("Test completed.")
+diff --git a/test_consistency.py b/test_consistency.py
+new file mode 100644
+index 0000000000..878e2e58ac
+--- /dev/null
++++ b/test_consistency.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++print("Testing consistency between bulk_update() and update()...")
++
++# Test 1: Both return integers
++print("\nTest 1: Return type consistency")
++users = []
++for i in range(3):
++    user = User(username=f'test{i}', email=f'original{i}@example.com')
++    user.save()
++    users.append(user)
++
++# Test bulk_update
++for user in users:
++    user.email = 'bulk_updated@example.com'
++bulk_result = User.objects.bulk_update(users, ['email'])
++
++# Test regular update
++regular_result = User.objects.filter(username__startswith='test').update(email='regular_updated@example.com')
++
++print(f"bulk_update() returned: {bulk_result} (type: {type(bulk_result)})")
++print(f"regular update() returned: {regular_result} (type: {type(regular_result)})")
++print(f"Both return integers: {isinstance(bulk_result, int) and isinstance(regular_result, int)}")
++
++# Test 2: Both return 0 for no matches
++print("\nTest 2: No matches consistency")
++bulk_no_match = User.objects.bulk_update([], ['email'])
++regular_no_match = User.objects.filter(username='nonexistent').update(email='test@example.com')
++
++print(f"bulk_update([]) returned: {bulk_no_match}")
++print(f"update() with no matches returned: {regular_no_match}")
++print(f"Both return 0: {bulk_no_match == 0 and regular_no_match == 0}")
++
++print("\nConsistency tests completed successfully!")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..bf36cc4759
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,81 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++print("Testing edge cases for bulk_update()...")
++
++# Test 1: Empty list of objects
++print("\nTest 1: Empty list of objects")
++result = User.objects.bulk_update([], ['email'])
++print(f"bulk_update([]) returned: {result}")
++
++# Test 2: No matching records in database
++print("\nTest 2: No matching records in database")
++users = [User(username=f'nonexistent{i}', email=f'user{i}@example.com') for i in range(3)]
++result = User.objects.bulk_update(users, ['email'])
++print(f"bulk_update() with non-existent records returned: {result}")
++
++# Test 3: Multiple batches
++print("\nTest 3: Multiple batches")
++users = []
++for i in range(10):
++    user = User(username=f'batchuser{i}', email=f'original{i}@example.com')
++    user.save()
++    users.append(user)
++
++# Modify all users
++for i, user in enumerate(users):
++    user.email = f'updated{i}@example.com'
++
++# Use small batch size to force multiple batches
++result = User.objects.bulk_update(users, ['email'], batch_size=3)
++print(f"bulk_update() with batch_size=3 returned: {result}")
++
++# Test 4: Partial updates (some records don't exist)
++print("\nTest 4: Partial updates")
++# Create only 3 real users, but try to update 5 objects (2 don't exist)
++real_users = []
++for i in range(3):
++    user = User(username=f'realuser{i}', email=f'real{i}@example.com')
++    user.save()
++    real_users.append(user)
++
++fake_users = [User(username=f'fake{i}', email=f'fake{i}@example.com') for i in range(2)]
++all_users = real_users + fake_users
++
++for i, user in enumerate(all_users):
++    user.email = f'mixed{i}@example.com'
++
++result = User.objects.bulk_update(all_users, ['email'])
++print(f"bulk_update() with mixed existing/non-existing records returned: {result}")
++
++print("\nAll edge case tests completed!")
+diff --git a/test_edge_cases_fixed.py b/test_edge_cases_fixed.py
+new file mode 100644
+index 0000000000..54e5bf5cf8
+--- /dev/null
++++ b/test_edge_cases_fixed.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++print("Testing edge cases for bulk_update()...")
++
++# Test 1: Empty list of objects
++print("\nTest 1: Empty list of objects")
++result = User.objects.bulk_update([], ['email'])
++print(f"bulk_update([]) returned: {result}")
++
++# Test 2: No matching records in database (objects exist but no DB records match)
++print("\nTest 2: No matching records in database")
++users = []
++for i in range(3):
++    user = User(username=f'user{i}', email=f'original{i}@example.com')
++    user.save()
++    users.append(user)
++
++# Delete all users from database
++User.objects.all().delete()
++
++# Now try to update (this should return 0 since no records match)
++for user in users:
++    user.email = f'updated{i}@example.com'
++
++result = User.objects.bulk_update(users, ['email'])
++print(f"bulk_update() with no matching DB records returned: {result}")
++
++# Test 3: Multiple batches
++print("\nTest 3: Multiple batches")
++users = []
++for i in range(10):
++    user = User(username=f'batchuser{i}', email=f'original{i}@example.com')
++    user.save()
++    users.append(user)
++
++# Modify all users
++for i, user in enumerate(users):
++    user.email = f'updated{i}@example.com'
++
++# Use small batch size to force multiple batches
++result = User.objects.bulk_update(users, ['email'], batch_size=3)
++print(f"bulk_update() with batch_size=3 returned: {result}")
++
++# Test 4: Partial updates (some records don't exist)
++print("\nTest 4: Partial updates")
++# Create only 3 real users, but try to update 5 objects (2 don't exist)
++real_users = []
++for i in range(3):
++    user = User(username=f'realuser{i}', email=f'real{i}@example.com')
++    user.save()
++    real_users.append(user)
++
++# Create fake users with IDs that don't exist in DB
++fake_users = []
++for i in range(2):
++    user = User(id=999+i, username=f'fake{i}', email=f'fake{i}@example.com')
++    fake_users.append(user)
++
++all_users = real_users + fake_users
++
++for i, user in enumerate(all_users):
++    user.email = f'mixed{i}@example.com'
++
++result = User.objects.bulk_update(all_users, ['email'])
++print(f"bulk_update() with mixed existing/non-existing records returned: {result}")
++
++print("\nAll edge case tests completed!")
+diff --git a/test_empty_update.py b/test_empty_update.py
+new file mode 100644
+index 0000000000..eb2a7157d8
+--- /dev/null
++++ b/test_empty_update.py
+@@ -0,0 +1,46 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++print("Testing empty update behavior...")
++
++# Test regular update() with no matching records
++print("\nTest: Regular update() with no matching records")
++result = User.objects.filter(username='nonexistent').update(email='test@example.com')
++print(f"update() with no matching records returned: {result}")
++
++# Test bulk_update() with empty list
++print("\nTest: bulk_update() with empty list")
++result = User.objects.bulk_update([], ['email'])
++print(f"bulk_update([]) returned: {result}")
++
++print("\nTest completed!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..85845089ef
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++print("Final verification of bulk_update() fix...")
++
++# Test 1: Basic functionality
++print("\nTest 1: Basic bulk_update functionality")
++users = []
++for i in range(5):
++    user = User(username=f'user{i}', email=f'user{i}@example.com')
++    user.save()
++    users.append(user)
++
++# Modify users
++for i, user in enumerate(users):
++    user.email = f'updated_user{i}@example.com'
++
++result = User.objects.bulk_update(users, ['email'])
++print(f"bulk_update() returned: {result} (expected: 5)")
++
++# Verify the updates worked
++updated_users = User.objects.filter(username__startswith='user').order_by('username')
++for user in updated_users:
++    print(f"  User {user.username}: {user.email}")
++
++# Test 2: Empty list
++print("\nTest 2: Empty list")
++result = User.objects.bulk_update([], ['email'])
++print(f"bulk_update([]) returned: {result} (expected: 0)")
++
++# Test 3: No matching records
++print("\nTest 3: No matching records")
++fake_users = [User(id=999, username='fake', email='fake@example.com')]
++result = User.objects.bulk_update(fake_users, ['email'])
++print(f"bulk_update() with non-existent records returned: {result} (expected: 0)")
++
++# Test 4: Multiple batches
++print("\nTest 4: Multiple batches")
++users = []
++for i in range(10):
++    user = User(username=f'batchuser{i}', email=f'original{i}@example.com')
++    user.save()
++    users.append(user)
++
++for i, user in enumerate(users):
++    user.email = f'updated{i}@example.com'
++
++result = User.objects.bulk_update(users, ['email'], batch_size=3)
++print(f"bulk_update() with batch_size=3 returned: {result} (expected: 10)")
++
++# Test 5: Consistency with regular update()
++print("\nTest 5: Consistency with regular update()")
++User.objects.all().delete()
++users = []
++for i in range(3):
++    user = User(username=f'consistency{i}', email=f'original{i}@example.com')
++    user.save()
++    users.append(user)
++
++# Test bulk_update
++for user in users:
++    user.email = 'bulk_updated@example.com'
++bulk_result = User.objects.bulk_update(users, ['email'])
++
++# Test regular update
++regular_result = User.objects.filter(username__startswith='consistency').update(email='regular_updated@example.com')
++
++print(f"bulk_update() returned: {bulk_result}")
++print(f"regular update() returned: {regular_result}")
++print(f"Both return integers: {isinstance(bulk_result, int) and isinstance(regular_result, int)}")
++
++print("\nAll tests completed successfully!")
+diff --git a/test_simple_edge_cases.py b/test_simple_edge_cases.py
+new file mode 100644
+index 0000000000..4ed2a457d9
+--- /dev/null
++++ b/test_simple_edge_cases.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.models import User
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++print("Testing edge cases for bulk_update()...")
++
++# Test 1: Empty list of objects
++print("\nTest 1: Empty list of objects")
++result = User.objects.bulk_update([], ['email'])
++print(f"bulk_update([]) returned: {result}")
++
++# Test 2: Multiple batches
++print("\nTest 2: Multiple batches")
++users = []
++for i in range(10):
++    user = User(username=f'batchuser{i}', email=f'original{i}@example.com')
++    user.save()
++    users.append(user)
++
++# Modify all users
++for i, user in enumerate(users):
++    user.email = f'updated{i}@example.com'
++
++# Use small batch size to force multiple batches
++result = User.objects.bulk_update(users, ['email'], batch_size=3)
++print(f"bulk_update() with batch_size=3 returned: {result}")
++
++# Test 3: Partial updates (some records don't exist)
++print("\nTest 3: Partial updates")
++# Create only 3 real users, but try to update 5 objects (2 don't exist)
++real_users = []
++for i in range(3):
++    user = User(username=f'realuser{i}', email=f'real{i}@example.com')
++    user.save()
++    real_users.append(user)
++
++# Create fake users with IDs that don't exist in DB
++fake_users = []
++for i in range(2):
++    user = User(id=999+i, username=f'fake{i}', email=f'fake{i}@example.com')
++    fake_users.append(user)
++
++all_users = real_users + fake_users
++
++for i, user in enumerate(all_users):
++    user.email = f'mixed{i}@example.com'
++
++result = User.objects.bulk_update(all_users, ['email'])
++print(f"bulk_update() with mixed existing/non-existing records returned: {result}")
++
++print("\nAll edge case tests completed!")

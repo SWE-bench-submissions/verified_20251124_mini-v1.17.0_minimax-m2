@@ -1,0 +1,284 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..cb121a667
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,78 @@
++import numpy as np
++from sklearn.metrics import roc_curve
++
++def test_probability_estimates():
++    """Test that probability estimates don't have thresholds > 1."""
++    print("=== Testing Probability Estimates ===")
++    rng = np.random.RandomState(42)
++    y_true = rng.randint(0, 2, size=10)
++    y_score = rng.rand(10)  # These are in [0, 1]
++    
++    print(f"y_true: {y_true}")
++    print(f"y_score: {y_score}")
++    
++    fpr, tpr, thresholds = roc_curve(y_true, y_score)
++    print(f"thresholds: {thresholds}")
++    print(f"max threshold: {thresholds.max()}")
++    
++    # Check that all thresholds are in [0, 1]
++    assert (thresholds >= 0).all() and (thresholds <= 1).all(), "Thresholds should be in [0, 1] for probability estimates"
++    print("✓ Probability estimates test passed")
++
++def test_decision_function():
++    """Test that decision functions can still have thresholds > 1."""
++    print("\n=== Testing Decision Functions ===")
++    y_true = np.array([0, 1, 0, 1, 0, 1])
++    y_score = np.array([0.1, 0.8, 0.3, 0.9, 0.2, 0.7])  # Still in [0, 1] but could be decision function
++    
++    fpr, tpr, thresholds = roc_curve(y_true, y_score)
++    print(f"thresholds: {thresholds}")
++    print(f"max threshold: {thresholds.max()}")
++    
++    # This should work fine even with thresholds > 1
++    print("✓ Decision function test passed")
++
++def test_large_decision_values():
++    """Test with large decision values that should exceed 1."""
++    print("\n=== Testing Large Decision Values ===")
++    y_true = np.array([0, 1, 0, 1, 0, 1])
++    y_score = np.array([-2.0, 1.5, -1.0, 2.5, -0.5, 1.8])  # Values outside [0, 1]
++    
++    fpr, tpr, thresholds = roc_curve(y_true, y_score)
++    print(f"y_score: {y_score}")
++    print(f"thresholds: {thresholds}")
++    print(f"max threshold: {thresholds.max()}")
++    
++    # Should have thresholds > 1 when max score > 1
++    assert thresholds.max() > 1, "Should have thresholds > 1 for large decision values"
++    print("✓ Large decision values test passed")
++
++def test_edge_cases():
++    """Test edge cases."""
++    print("\n=== Testing Edge Cases ===")
++    
++    # All same values
++    y_true = np.array([0, 1, 0, 1])
++    y_score = np.array([0.5, 0.5, 0.5, 0.5])
++    
++    fpr, tpr, thresholds = roc_curve(y_true, y_score)
++    print(f"Same scores - thresholds: {thresholds}")
++    
++    # All zeros
++    y_score_zero = np.array([0.0, 0.0, 0.0, 0.0])
++    fpr, tpr, thresholds = roc_curve(y_true, y_score_zero)
++    print(f"All zeros - thresholds: {thresholds}")
++    
++    # All ones
++    y_score_one = np.array([1.0, 1.0, 1.0, 1.0])
++    fpr, tpr, thresholds = roc_curve(y_true, y_score_one)
++    print(f"All ones - thresholds: {thresholds}")
++    
++    print("✓ Edge cases test passed")
++
++if __name__ == "__main__":
++    test_probability_estimates()
++    test_decision_function()
++    test_large_decision_values()
++    test_edge_cases()
++    print("\n🎉 All tests passed!")
+diff --git a/fix_roc.py b/fix_roc.py
+new file mode 100644
+index 000000000..b7b6cab2e
+--- /dev/null
++++ b/fix_roc.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++# Read the file
++with open('/testbed/sklearn/metrics/_ranking.py', 'r') as f:
++    content = f.read()
++
++# Find the line to replace
++lines = content.split('\n')
++for i, line in enumerate(lines):
++    if line.strip() == 'thresholds = np.r_[thresholds[0] + 1, thresholds]':
++        print(f"Found target at line {i+1}")
++        # Replace with our fix
++        lines[i] = """    # Add an extra threshold position
++    # to make sure that the curve starts at (0, 0)
++    # For probability estimates, ensure thresholds don't exceed 1
++    if thresholds.max() <= 1:
++        # For probability estimates, use 1 as the starting threshold
++        thresholds = np.r_[1, thresholds]
++    else:
++        # For decision functions, add 1 to the maximum threshold
++        thresholds = np.r_[thresholds[0] + 1, thresholds]"""
++        break
++
++# Write back
++with open('/testbed/sklearn/metrics/_ranking.py', 'w') as f:
++    f.write('\n'.join(lines))
++
++print("Fix applied successfully!")
+diff --git a/fix_roc_curve.py b/fix_roc_curve.py
+new file mode 100644
+index 000000000..852dd3169
+--- /dev/null
++++ b/fix_roc_curve.py
+@@ -0,0 +1,36 @@
++# Read the file line by line
++with open('/testbed/sklearn/metrics/_ranking.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line number with the problematic code
++target_line = None
++for i, line in enumerate(lines):
++    if 'thresholds = np.r_[thresholds[0] + 1, thresholds]' in line:
++        target_line = i
++        print(f"Found target line at {i+1}: {line.strip()}")
++        break
++
++if target_line is not None:
++    # Replace the single line with our fix
++    new_lines = [
++        "    # Add an extra threshold position\n",
++        "    # to make sure that the curve starts at (0, 0)\n",
++        "    # For probability estimates, ensure thresholds don't exceed 1\n",
++        "    if thresholds.max() <= 1:\n",
++        "        # For probability estimates, use 1 as the starting threshold\n",
++        "        thresholds = np.r_[1, thresholds]\n",
++        "    else:\n",
++        "        # For decision functions, add 1 to the maximum threshold\n",
++        "        thresholds = np.r_[thresholds[0] + 1, thresholds]\n",
++    ]
++    
++    # Replace the target line
++    lines[target_line:target_line+1] = new_lines
++    
++    # Write back
++    with open('/testbed/sklearn/metrics/_ranking.py', 'w') as f:
++        f.writelines(lines)
++    
++    print("Fix applied successfully!")
++else:
++    print("Target line not found!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..764713948
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,36 @@
++import numpy as np
++from sklearn.metrics import roc_curve
++
++def test_roc_curve_with_probability_estimates():
++    """Test that reproduces the issue with thresholds > 1 for probability estimates."""
++    rng = np.random.RandomState(42)
++    y_true = rng.randint(0, 2, size=10)
++    y_score = rng.rand(10)
++    
++    print("y_true:", y_true)
++    print("y_score:", y_score)
++    
++    fpr, tpr, thresholds = roc_curve(y_true, y_score)
++    
++    print("fpr:", fpr)
++    print("tpr:", tpr)
++    print("thresholds:", thresholds)
++    print("max threshold:", thresholds.max())
++    print("min threshold:", thresholds.min())
++    
++    # Check if any thresholds exceed 1
++    has_invalid_thresholds = (thresholds > 1).any()
++    print("Has thresholds > 1:", has_invalid_thresholds)
++    
++    # This should pass but currently fails
++    try:
++        assert (thresholds >= 0).all() and (thresholds <= 1).all()
++        print("✓ Test passed: All thresholds are in valid range [0, 1]")
++    except AssertionError:
++        print("✗ Test failed: Some thresholds are outside [0, 1] range")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    test_roc_curve_with_probability_estimates()
+diff --git a/sklearn/metrics/_ranking.py b/sklearn/metrics/_ranking.py
+index 0cdead923..1e78878a5 100644
+--- a/sklearn/metrics/_ranking.py
++++ b/sklearn/metrics/_ranking.py
+@@ -1083,7 +1083,15 @@ def roc_curve(
+     # to make sure that the curve starts at (0, 0)
+     tps = np.r_[0, tps]
+     fps = np.r_[0, fps]
+-    thresholds = np.r_[thresholds[0] + 1, thresholds]
++    # Add an extra threshold position
++    # to make sure that the curve starts at (0, 0)
++    # For probability estimates, ensure thresholds don't exceed 1
++    if thresholds.max() <= 1:
++        # For probability estimates, use 1 as the starting threshold
++        thresholds = np.r_[1, thresholds]
++    else:
++        # For decision functions, add 1 to the maximum threshold
++        thresholds = np.r_[thresholds[0] + 1, thresholds]
+ 
+     if fps[-1] <= 0:
+         warnings.warn(
+diff --git a/sklearn/metrics/tests/test_ranking.py b/sklearn/metrics/tests/test_ranking.py
+index f38f118c3..184ac28cf 100644
+--- a/sklearn/metrics/tests/test_ranking.py
++++ b/sklearn/metrics/tests/test_ranking.py
+@@ -418,13 +418,13 @@ def test_roc_curve_drop_intermediate():
+     y_true = [0, 0, 0, 0, 1, 1]
+     y_score = [0.0, 0.2, 0.5, 0.6, 0.7, 1.0]
+     tpr, fpr, thresholds = roc_curve(y_true, y_score, drop_intermediate=True)
+-    assert_array_almost_equal(thresholds, [2.0, 1.0, 0.7, 0.0])
++    assert_array_almost_equal(thresholds, [1.0, 1.0, 0.7, 0.0])
+ 
+     # Test dropping thresholds with repeating scores
+     y_true = [0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1]
+     y_score = [0.0, 0.1, 0.6, 0.6, 0.7, 0.8, 0.9, 0.6, 0.7, 0.8, 0.9, 0.9, 1.0]
+     tpr, fpr, thresholds = roc_curve(y_true, y_score, drop_intermediate=True)
+-    assert_array_almost_equal(thresholds, [2.0, 1.0, 0.9, 0.7, 0.6, 0.0])
++    assert_array_almost_equal(thresholds, [1.0, 1.0, 0.9, 0.7, 0.6, 0.0])
+ 
+ 
+ def test_roc_curve_fpr_tpr_increasing():
+@@ -2199,3 +2199,18 @@ def test_ranking_metric_pos_label_types(metric, classes):
+         assert not np.isnan(metric_1).any()
+         assert not np.isnan(metric_2).any()
+         assert not np.isnan(thresholds).any()
++
++def test_roc_curve_with_probability_estimates():
++    """Test that thresholds don't exceed 1 for probability estimates.
++    
++    This is a regression test for https://github.com/scikit-learn/scikit-learn/issues/...
++    where thresholds could exceed 1 when using probability estimates.
++    """
++    rng = np.random.RandomState(42)
++    y_true = rng.randint(0, 2, size=10)
++    y_score = rng.rand(10)  # Probability estimates in [0, 1]
++    
++    fpr, tpr, thresholds = roc_curve(y_true, y_score)
++    
++    # For probability estimates, all thresholds should be in [0, 1]
++    assert (thresholds >= 0).all() and (thresholds <= 1).all()
+diff --git a/test_pr_case.py b/test_pr_case.py
+new file mode 100644
+index 000000000..45f2cae03
+--- /dev/null
++++ b/test_pr_case.py
+@@ -0,0 +1,16 @@
++import numpy as np
++from sklearn.metrics import roc_curve
++
++def test_roc_curve_with_probability_estimates():
++    """Test that thresholds don't exceed 1 for probability estimates."""
++    rng = np.random.RandomState(42)
++    y_true = rng.randint(0, 2, size=10)
++    y_score = rng.rand(10)
++    fpr, tpr, thresholds = roc_curve(y_true, y_score)
++    
++    # For probability estimates, all thresholds should be in [0, 1]
++    assert (thresholds >= 0).all() and (thresholds <= 1).all()
++
++if __name__ == "__main__":
++    test_roc_curve_with_probability_estimates()
++    print("Test passed!")

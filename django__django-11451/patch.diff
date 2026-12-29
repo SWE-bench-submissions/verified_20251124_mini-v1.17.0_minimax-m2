@@ -1,0 +1,920 @@
+diff --git a/django/contrib/auth/backends.py b/django/contrib/auth/backends.py
+index f4b1722757..059c37a056 100644
+--- a/django/contrib/auth/backends.py
++++ b/django/contrib/auth/backends.py
+@@ -39,6 +39,8 @@ class ModelBackend(BaseBackend):
+     def authenticate(self, request, username=None, password=None, **kwargs):
+         if username is None:
+             username = kwargs.get(UserModel.USERNAME_FIELD)
++        if username is None or password is None:
++            return
+         try:
+             user = UserModel._default_manager.get_by_natural_key(username)
+         except UserModel.DoesNotExist:
+@@ -48,7 +50,6 @@ class ModelBackend(BaseBackend):
+         else:
+             if user.check_password(password) and self.user_can_authenticate(user):
+                 return user
+-
+     def user_can_authenticate(self, user):
+         """
+         Reject users with is_active=False. Custom user models that don't have
+diff --git a/django/contrib/auth/backends.py.backup b/django/contrib/auth/backends.py.backup
+new file mode 100644
+index 0000000000..f4b1722757
+--- /dev/null
++++ b/django/contrib/auth/backends.py.backup
+@@ -0,0 +1,208 @@
++import inspect
++import warnings
++
++from django.contrib.auth import get_user_model
++from django.contrib.auth.models import Permission
++from django.utils.deprecation import RemovedInDjango31Warning
++
++UserModel = get_user_model()
++
++
++class BaseBackend:
++    def authenticate(self, request, **kwargs):
++        return None
++
++    def get_user(self, user_id):
++        return None
++
++    def get_user_permissions(self, user_obj, obj=None):
++        return set()
++
++    def get_group_permissions(self, user_obj, obj=None):
++        return set()
++
++    def get_all_permissions(self, user_obj, obj=None):
++        return {
++            *self.get_user_permissions(user_obj, obj=obj),
++            *self.get_group_permissions(user_obj, obj=obj),
++        }
++
++    def has_perm(self, user_obj, perm, obj=None):
++        return perm in self.get_all_permissions(user_obj, obj=obj)
++
++
++class ModelBackend(BaseBackend):
++    """
++    Authenticates against settings.AUTH_USER_MODEL.
++    """
++
++    def authenticate(self, request, username=None, password=None, **kwargs):
++        if username is None:
++            username = kwargs.get(UserModel.USERNAME_FIELD)
++        try:
++            user = UserModel._default_manager.get_by_natural_key(username)
++        except UserModel.DoesNotExist:
++            # Run the default password hasher once to reduce the timing
++            # difference between an existing and a nonexistent user (#20760).
++            UserModel().set_password(password)
++        else:
++            if user.check_password(password) and self.user_can_authenticate(user):
++                return user
++
++    def user_can_authenticate(self, user):
++        """
++        Reject users with is_active=False. Custom user models that don't have
++        that attribute are allowed.
++        """
++        is_active = getattr(user, 'is_active', None)
++        return is_active or is_active is None
++
++    def _get_user_permissions(self, user_obj):
++        return user_obj.user_permissions.all()
++
++    def _get_group_permissions(self, user_obj):
++        user_groups_field = get_user_model()._meta.get_field('groups')
++        user_groups_query = 'group__%s' % user_groups_field.related_query_name()
++        return Permission.objects.filter(**{user_groups_query: user_obj})
++
++    def _get_permissions(self, user_obj, obj, from_name):
++        """
++        Return the permissions of `user_obj` from `from_name`. `from_name` can
++        be either "group" or "user" to return permissions from
++        `_get_group_permissions` or `_get_user_permissions` respectively.
++        """
++        if not user_obj.is_active or user_obj.is_anonymous or obj is not None:
++            return set()
++
++        perm_cache_name = '_%s_perm_cache' % from_name
++        if not hasattr(user_obj, perm_cache_name):
++            if user_obj.is_superuser:
++                perms = Permission.objects.all()
++            else:
++                perms = getattr(self, '_get_%s_permissions' % from_name)(user_obj)
++            perms = perms.values_list('content_type__app_label', 'codename').order_by()
++            setattr(user_obj, perm_cache_name, {"%s.%s" % (ct, name) for ct, name in perms})
++        return getattr(user_obj, perm_cache_name)
++
++    def get_user_permissions(self, user_obj, obj=None):
++        """
++        Return a set of permission strings the user `user_obj` has from their
++        `user_permissions`.
++        """
++        return self._get_permissions(user_obj, obj, 'user')
++
++    def get_group_permissions(self, user_obj, obj=None):
++        """
++        Return a set of permission strings the user `user_obj` has from the
++        groups they belong.
++        """
++        return self._get_permissions(user_obj, obj, 'group')
++
++    def get_all_permissions(self, user_obj, obj=None):
++        if not user_obj.is_active or user_obj.is_anonymous or obj is not None:
++            return set()
++        if not hasattr(user_obj, '_perm_cache'):
++            user_obj._perm_cache = super().get_all_permissions(user_obj)
++        return user_obj._perm_cache
++
++    def has_perm(self, user_obj, perm, obj=None):
++        return user_obj.is_active and super().has_perm(user_obj, perm, obj=obj)
++
++    def has_module_perms(self, user_obj, app_label):
++        """
++        Return True if user_obj has any permissions in the given app_label.
++        """
++        return user_obj.is_active and any(
++            perm[:perm.index('.')] == app_label
++            for perm in self.get_all_permissions(user_obj)
++        )
++
++    def get_user(self, user_id):
++        try:
++            user = UserModel._default_manager.get(pk=user_id)
++        except UserModel.DoesNotExist:
++            return None
++        return user if self.user_can_authenticate(user) else None
++
++
++class AllowAllUsersModelBackend(ModelBackend):
++    def user_can_authenticate(self, user):
++        return True
++
++
++class RemoteUserBackend(ModelBackend):
++    """
++    This backend is to be used in conjunction with the ``RemoteUserMiddleware``
++    found in the middleware module of this package, and is used when the server
++    is handling authentication outside of Django.
++
++    By default, the ``authenticate`` method creates ``User`` objects for
++    usernames that don't already exist in the database.  Subclasses can disable
++    this behavior by setting the ``create_unknown_user`` attribute to
++    ``False``.
++    """
++
++    # Create a User object if not already in the database?
++    create_unknown_user = True
++
++    def authenticate(self, request, remote_user):
++        """
++        The username passed as ``remote_user`` is considered trusted. Return
++        the ``User`` object with the given username. Create a new ``User``
++        object if ``create_unknown_user`` is ``True``.
++
++        Return None if ``create_unknown_user`` is ``False`` and a ``User``
++        object with the given username is not found in the database.
++        """
++        if not remote_user:
++            return
++        user = None
++        username = self.clean_username(remote_user)
++
++        # Note that this could be accomplished in one try-except clause, but
++        # instead we use get_or_create when creating unknown users since it has
++        # built-in safeguards for multiple threads.
++        if self.create_unknown_user:
++            user, created = UserModel._default_manager.get_or_create(**{
++                UserModel.USERNAME_FIELD: username
++            })
++            if created:
++                args = (request, user)
++                try:
++                    inspect.getcallargs(self.configure_user, request, user)
++                except TypeError:
++                    args = (user,)
++                    warnings.warn(
++                        'Update %s.configure_user() to accept `request` as '
++                        'the first argument.'
++                        % self.__class__.__name__, RemovedInDjango31Warning
++                    )
++                user = self.configure_user(*args)
++        else:
++            try:
++                user = UserModel._default_manager.get_by_natural_key(username)
++            except UserModel.DoesNotExist:
++                pass
++        return user if self.user_can_authenticate(user) else None
++
++    def clean_username(self, username):
++        """
++        Perform any cleaning on the "username" prior to using it to get or
++        create the user object.  Return the cleaned username.
++
++        By default, return the username unchanged.
++        """
++        return username
++
++    def configure_user(self, request, user):
++        """
++        Configure a user after creation and return the updated user.
++
++        By default, return the user unmodified.
++        """
++        return user
++
++
++class AllowAllUsersRemoteUserBackend(RemoteUserBackend):
++    def user_can_authenticate(self, user):
++        return True
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..2d3b2fb1d2
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test to verify the fix works correctly
++"""
++import os
++import sys
++
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++        AUTHENTICATION_BACKENDS=[
++            'django.contrib.auth.backends.ModelBackend',
++        ],
++    )
++
++django.setup()
++
++# Run tests to verify our fix doesn't break existing functionality
++from django.contrib.auth import get_user_model
++from django.contrib.auth.backends import ModelBackend
++from django.db import connection
++
++UserModel = get_user_model()
++backend = ModelBackend()
++
++print('Testing basic authentication functionality...')
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++# Create test user
++user = UserModel.objects.create_user(username='testuser', password='testpass')
++
++# Test 1: Valid credentials
++result = backend.authenticate(None, username='testuser', password='testpass')
++assert result == user, f'Expected {user}, got {result}'
++print('PASS: Valid credentials test passed')
++
++# Test 2: Invalid credentials
++result = backend.authenticate(None, username='testuser', password='wrongpass')
++assert result is None, f'Expected None, got {result}'
++print('PASS: Invalid credentials test passed')
++
++# Test 3: None username (our fix)
++connection.queries.clear()
++baseline = len(connection.queries)
++result = backend.authenticate(None, username=None, password='testpass')
++additional = len(connection.queries) - baseline
++assert result is None, f'Expected None, got {result}'
++assert additional == 0, f'Expected 0 additional queries, got {additional}'
++print('PASS: None username test passed (no database query made)')
++
++# Test 4: None password (our fix)
++connection.queries.clear()
++baseline = len(connection.queries)
++result = backend.authenticate(None, username='testuser', password=None)
++additional = len(connection.queries) - baseline
++assert result is None, f'Expected None, got {result}'
++assert additional == 0, f'Expected 0 additional queries, got {additional}'
++print('PASS: None password test passed (no database query made)')
++
++# Test 5: Both None
++connection.queries.clear()
++baseline = len(connection.queries)
++result = backend.authenticate(None, username=None, password=None)
++additional = len(connection.queries) - baseline
++assert result is None, f'Expected None, got {result}'
++assert additional == 0, f'Expected 0 additional queries, got {additional}'
++print('PASS: Both None test passed (no database query made)')
++
++print('\nAll tests passed! The fix is working correctly.')
++print('The ModelBackend.authenticate() method now returns early')
++print('when username or password is None, avoiding unnecessary database queries.')
+diff --git a/new_authenticate_method.py b/new_authenticate_method.py
+new file mode 100644
+index 0000000000..fe41d8671b
+--- /dev/null
++++ b/new_authenticate_method.py
+@@ -0,0 +1,21 @@
++#!/usr/bin/env python3
++"""
++Script to generate the new authenticate method for ModelBackend
++"""
++
++new_method = '''    def authenticate(self, request, username=None, password=None, **kwargs):
++        if username is None:
++            username = kwargs.get(UserModel.USERNAME_FIELD)
++        if username is None or password is None:
++            return
++        try:
++            user = UserModel._default_manager.get_by_natural_key(username)
++        except UserModel.DoesNotExist:
++            # Run the default password hasher once to reduce the timing
++            # difference between an existing and a nonexistent user (#20760).
++            UserModel().set_password(password)
++        else:
++            if user.check_password(password) and self.user_can_authenticate(user):
++                return user'''
++
++print(new_method)
+diff --git a/replace_method.py b/replace_method.py
+new file mode 100644
+index 0000000000..b0ee7c9b2e
+--- /dev/null
++++ b/replace_method.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python3
++"""
++Script to replace the authenticate method in ModelBackend
++"""
++
++# Read the original file
++with open('/testbed/django/contrib/auth/backends.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the start and end of the authenticate method
++start_line = None
++end_line = None
++indent_level = None
++
++for i, line in enumerate(lines):
++    if 'def authenticate(self, request, username=None, password=None, **kwargs):' in line:
++        start_line = i
++        indent_level = len(line) - len(line.lstrip())
++    elif start_line is not None and line.strip() and not line.startswith(' ' * (indent_level + 4)) and not line.startswith(' ' * (indent_level + 8)):
++        end_line = i
++        break
++
++if start_line is not None and end_line is not None:
++    print(f"Found method from line {start_line + 1} to {end_line}")
++    
++    # New method content
++    new_method = [
++        '    def authenticate(self, request, username=None, password=None, **kwargs):\n',
++        '        if username is None:\n',
++        '            username = kwargs.get(UserModel.USERNAME_FIELD)\n',
++        '        if username is None or password is None:\n',
++        '            return\n',
++        '        try:\n',
++        '            user = UserModel._default_manager.get_by_natural_key(username)\n',
++        '        except UserModel.DoesNotExist:\n',
++        '            # Run the default password hasher once to reduce the timing\n',
++        '            # difference between an existing and a nonexistent user (#20760).\n',
++        '            UserModel().set_password(password)\n',
++        '        else:\n',
++        '            if user.check_password(password) and self.user_can_authenticate(user):\n',
++        '                return user\n'
++    ]
++    
++    # Replace the method
++    new_lines = lines[:start_line] + new_method + lines[end_line:]
++    
++    # Write back to file
++    with open('/testbed/django/contrib/auth/backends.py', 'w') as f:
++        f.writelines(new_lines)
++    
++    print("Method replaced successfully")
++else:
++    print("Could not find the method to replace")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b6656d16b2
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python
++"""
++Script to reproduce the issue where ModelBackend.authenticate() 
++makes a database query when username is None.
++"""
++import os
++import sys
++
++# Configure Django settings BEFORE importing any Django modules
++if not os.environ.get('DJANGO_SETTINGS_MODULE'):
++    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.db import connection
++
++# Configure Django settings if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.auth import get_user_model
++from django.contrib.auth.backends import ModelBackend
++
++UserModel = get_user_model()
++
++# Create a test user
++UserModel.objects.create_user(username='testuser', password='testpass')
++
++# Test the issue
++backend = ModelBackend()
++
++print("Testing ModelBackend.authenticate() with username=None...")
++print("This should NOT make a database query, but currently it does.")
++
++# Enable query logging
++connection.queries.clear()
++
++# This should not make a database query, but currently it does
++result = backend.authenticate(None, username=None, password='somepass')
++
++print(f"Result: {result}")
++print(f"Number of queries executed: {len(connection.queries)}")
++print("Queries executed:")
++for i, query in enumerate(connection.queries, 1):
++    print(f"  {i}. {query['sql']}")
++
++print("\nExpected: 0 queries (should return early)")
++print("Actual: {} queries".format(len(connection.queries)))
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 0000000000..14e9aec4b8
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,30 @@
++import re
++
++# Read the original file
++with open('/testbed/django/contrib/auth/backends.py', 'r') as f:
++    content = f.read()
++
++# Find the ModelBackend.authenticate method and replace it
++pattern = r'(    def authenticate\(self, request, username=None, password=None, \*\*kwargs\):)\n(        if username is None:\n            username = kwargs\.get\(UserModel\.USERNAME_FIELD\))\n(        try:)\n(            user = UserModel\._default_manager\.get_by_natural_key\(username\))\n(        except UserModel\.DoesNotExist:)\n(            # Run the default password hasher once to reduce the timing\n            # difference between an existing and a nonexistent user \(#20760\)\.\)\n(            UserModel\(\)\.set_password\(password\))\n(        else:)\n(            if user\.check_password\(password\) and self\.user_can_authenticate\(user\):)\n(                return user)'
++
++replacement = r'''\1
++        if username is None or password is None:
++            return
++\2
++\3
++\4
++\5
++\6
++\7
++\8
++\9
++\10'''
++
++# Apply the replacement
++new_content = re.sub(pattern, replacement, content)
++
++# Write the modified content back
++with open('/testbed/django/contrib/auth/backends.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/test_baseline.py b/test_baseline.py
+new file mode 100644
+index 0000000000..3229da6e19
+--- /dev/null
++++ b/test_baseline.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python
++"""
++Check baseline queries from Django setup
++"""
++import os
++import sys
++
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.auth import get_user_model
++from django.contrib.auth.backends import ModelBackend
++from django.db import connection
++
++UserModel = get_user_model()
++backend = ModelBackend()
++
++# Create a test user to establish baseline
++UserModel.objects.create_user(username='testuser', password='testpass')
++
++# Clear queries and get baseline
++connection.queries.clear()
++baseline_queries = len(connection.queries)
++print(f"Baseline queries after setup: {baseline_queries}")
++
++# Now test the actual authenticate call
++result = backend.authenticate(None, username=None, password=None)
++additional_queries = len(connection.queries) - baseline_queries
++
++print(f"Result: {result}")
++print(f"Additional queries made: {additional_queries}")
++
++if additional_queries == 0:
++    print("SUCCESS: No additional queries made when username=None and password=None")
++else:
++    print(f"FAILED: {additional_queries} additional queries were made")
++    
++    # Show the additional queries
++    print("Additional queries:")
++    for i, query in enumerate(connection.queries[baseline_queries:], 1):
++        print(f"  {i}. {query['sql']}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..a64dbff4cc
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++"""
++Test edge cases for the ModelBackend.authenticate() fix
++"""
++import os
++import sys
++
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.auth import get_user_model
++from django.contrib.auth.backends import ModelBackend
++from django.db import connection
++
++UserModel = get_user_model()
++backend = ModelBackend()
++
++# Create a test user
++UserModel.objects.create_user(username='testuser', password='testpass')
++
++print("=== Edge Case Tests ===")
++
++# Test 1: Both username and password are None
++print("\n1. Testing with both username=None and password=None")
++connection.queries.clear()
++result = backend.authenticate(None, username=None, password=None)
++print(f"   Result: {result}")
++print(f"   Queries made: {len(connection.queries)}")
++
++# Test 2: username from kwargs is None
++print("\n2. Testing with username from kwargs being None")
++connection.queries.clear()
++result = backend.authenticate(None, password='testpass')
++print(f"   Result: {result}")
++print(f"   Queries made: {len(connection.queries)}")
++
++# Test 3: Invalid username (should still run password hasher for timing attack protection)
++print("\n3. Testing with invalid username but valid password")
++connection.queries.clear()
++result = backend.authenticate(None, username='nonexistent', password='testpass')
++print(f"   Result: {result}")
++print(f"   Queries made: {len(connection.queries)}")
++
++# Test 4: Valid username but wrong password
++print("\n4. Testing with valid username but wrong password")
++connection.queries.clear()
++result = backend.authenticate(None, username='testuser', password='wrongpass')
++print(f"   Result: {result}")
++print(f"   Queries made: {len(connection.queries)}")
++
++# Test 5: Empty string username
++print("\n5. Testing with empty string username")
++connection.queries.clear()
++result = backend.authenticate(None, username='', password='testpass')
++print(f"   Result: {result}")
++print(f"   Queries made: {len(connection.queries)}")
++
++print("\n=== All edge case tests completed ===")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..bd803efc51
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python
++"""
++Focused test to demonstrate the fix for ModelBackend.authenticate() 
++when username is None.
++"""
++import os
++import sys
++
++# Configure Django settings BEFORE importing any Django modules
++if not os.environ.get('DJANGO_SETTINGS_MODULE'):
++    os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++from django.db import connection
++
++# Configure Django settings if not already configured
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.auth import get_user_model
++from django.contrib.auth.backends import ModelBackend
++
++UserModel = get_user_model()
++
++# Create a test user
++UserModel.objects.create_user(username='testuser', password='testpass')
++
++# Test the fix
++backend = ModelBackend()
++
++print("=== Testing ModelBackend.authenticate() with username=None ===")
++print("This should NOT make a database query after the fix.")
++
++# Clear query log and enable query logging
++connection.queries.clear()
++
++# This should not make a database query after the fix
++result = backend.authenticate(None, username=None, password='somepass')
++
++print(f"Result: {result}")
++print(f"Number of queries executed: {len(connection.queries)}")
++
++# Check if the problematic query was executed
++problematic_query_found = any('WHERE "auth_user"."username" IS NULL' in query['sql'] for query in connection.queries)
++
++if problematic_query_found:
++    print("❌ FAILED: The problematic query was still executed!")
++else:
++    print("✅ SUCCESS: The problematic query was NOT executed!")
++
++print("\n=== Testing ModelBackend.authenticate() with valid credentials ===")
++print("This should work normally and make database queries.")
++
++# Clear query log
++connection.queries.clear()
++
++# This should work normally
++result = backend.authenticate(None, username='testuser', password='testpass')
++
++print(f"Result: {result}")
++print(f"Number of queries executed: {len(connection.queries)}")
++
++if result is not None:
++    print("✅ SUCCESS: Authentication with valid credentials works!")
++else:
++    print("❌ FAILED: Authentication with valid credentials failed!")
++
++print("\n=== Testing ModelBackend.authenticate() with password=None ===")
++print("This should also return early without making database queries.")
++
++# Clear query log
++connection.queries.clear()
++
++# This should also return early
++result = backend.authenticate(None, username='testuser', password=None)
++
++print(f"Result: {result}")
++print(f"Number of queries executed: {len(connection.queries)}")
++
++problematic_query_found = any('WHERE "auth_user"."username" IS NULL' in query['sql'] for query in connection.queries)
++
++if problematic_query_found:
++    print("❌ FAILED: The problematic query was still executed!")
++else:
++    print("✅ SUCCESS: The problematic query was NOT executed!")
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 0000000000..2656803d21
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python
++"""
++Simple test to demonstrate the fix for ModelBackend.authenticate() 
++when username is None.
++"""
++import os
++import sys
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++import django
++from django.conf import settings
++
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++
++from django.contrib.auth import get_user_model
++from django.contrib.auth.backends import ModelBackend
++from django.db import connection
++
++UserModel = get_user_model()
++
++# Create a test user
++UserModel.objects.create_user(username='testuser', password='testpass')
++
++# Test the fix
++backend = ModelBackend()
++
++print("=== Testing ModelBackend.authenticate() with username=None ===")
++print("This should NOT make a database query after the fix.")
++
++# Clear query log and get baseline
++connection.queries.clear()
++baseline_queries = len(connection.queries)
++
++# This should not make a database query after the fix
++result = backend.authenticate(None, username=None, password='somepass')
++
++after_queries = len(connection.queries)
++queries_made = after_queries - baseline_queries
++
++print(f"Result: {result}")
++print(f"Additional queries made: {queries_made}")
++
++# Check if the problematic query was executed
++problematic_query_found = any('WHERE "auth_user"."username" IS NULL' in query['sql'] for query in connection.queries)
++
++if problematic_query_found:
++    print("FAILED: The problematic query was still executed!")
++else:
++    print("SUCCESS: The problematic query was NOT executed!")
++
++print("\n=== Testing ModelBackend.authenticate() with valid credentials ===")
++print("This should work normally and make database queries.")
++
++# Clear query log
++connection.queries.clear()
++baseline_queries = len(connection.queries)
++
++# This should work normally
++result = backend.authenticate(None, username='testuser', password='testpass')
++
++after_queries = len(connection.queries)
++queries_made = after_queries - baseline_queries
++
++print(f"Result: {result}")
++print(f"Additional queries made: {queries_made}")
++
++if result is not None:
++    print("SUCCESS: Authentication with valid credentials works!")
++else:
++    print("FAILED: Authentication with valid credentials failed!")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..d323e90eb6
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,16 @@
++"""
++Django settings for testing
++"""
++DEBUG = True
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++INSTALLED_APPS = [
++    'django.contrib.auth',
++    'django.contrib.contenttypes',
++]
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True

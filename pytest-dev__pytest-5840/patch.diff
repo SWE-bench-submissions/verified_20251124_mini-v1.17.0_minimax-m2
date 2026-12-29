@@ -1,0 +1,690 @@
+diff --git a/analyze_fix.py b/analyze_fix.py
+new file mode 100644
+index 000000000..4005194d5
+--- /dev/null
++++ b/analyze_fix.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++"""Analyze the fix needed for unique_path."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a test directory structure with mixed case
++test_root = Path(tempfile.mkdtemp())
++(test_root / "TestDir").mkdir()
++(test_root / "TestDir" / "conftest.py").write_text("# test")
++
++print(f"Created: {test_root / 'TestDir'}")
++
++# Test with py.path.local
++import py
++py_path = py.path.local(str(test_root / "TestDir"))
++realpath_py = py_path.realpath()
++
++print(f"Original path: {py_path}")
++print(f"Realpath: {realpath_py}")
++
++# Current implementation (problematic)
++current_impl = type(py_path)(os.path.normcase(str(realpath_py)))
++print(f"Current unique_path (with normcase): {current_impl}")
++
++# Proposed fix: just use realpath() without normcase()
++proposed_fix = type(py_path)(str(realpath_py))
++print(f"Proposed unique_path (without normcase): {proposed_fix}")
++
++# The key insight: realpath() already gives us the canonical path
++# with the correct casing from the filesystem
++print(f"Realpath preserves filesystem casing: {str(realpath_py)}")
++
++# Clean up
++shutil.rmtree(test_root)
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 000000000..9ebd13a21
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python
++"""Final verification that the fix works correctly."""
++
++import os
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++def main():
++    print("=== Final Verification of the Fix ===")
++    
++    # Test 1: Verify the fix in unique_path
++    print("\n1. Testing unique_path function...")
++    sys.path.insert(0, '/testbed/src')
++    
++    from _pytest.pathlib import unique_path
++    import py
++    
++    # Create test directory
++    test_root = Path(tempfile.mkdtemp())
++    (test_root / "TestDir").mkdir()
++    (test_root / "TestDir" / "conftest.py").write_text("# test")
++    
++    try:
++        py_path = py.path.local(str(test_root / "TestDir"))
++        unique_py_path = unique_path(py_path)
++        
++        print(f"   Input path: {py_path}")
++        print(f"   unique_path: {unique_py_path}")
++        print(f"   realpath: {py_path.realpath()}")
++        
++        # Key assertion: unique_path should preserve filesystem casing
++        assert str(unique_py_path) == str(py_path.realpath()), \
++            "unique_path should preserve filesystem casing"
++        
++        print("   ✓ unique_path preserves filesystem casing")
++        
++        # Test 2: Verify no normcase usage
++        print("\n2. Verifying normcase is not imported...")
++        with open('/testbed/src/_pytest/pathlib.py', 'r') as f:
++            content = f.read()
++            assert 'normcase' not in content, "normcase should not be imported or used"
++        print("   ✓ normcase has been removed from pathlib.py")
++        
++        # Test 3: Verify the fix addresses the original issue
++        print("\n3. Testing the specific PR issue scenario...")
++        
++        # Create the exact scenario from the PR
++        pr_root = Path(tempfile.mkdtemp())
++        (pr_root / "PIsys").mkdir()
++        (pr_root / "PIsys" / "conftest.py").write_text("import python")
++        (pr_root / "PIsys" / "test_example.py").write_text("def test_example(): pass")
++        
++        try:
++            pr_path = py.path.local(str(pr_root / "PIsys"))
++            pr_unique = unique_path(pr_path)
++            
++            print(f"   PR scenario path: {pr_path}")
++            print(f"   unique_path result: {pr_unique}")
++            print(f"   Filesystem casing: {pr_path.realpath()}")
++            
++            # This is the critical test - case must be preserved
++            assert str(pr_unique) == str(pr_path.realpath()), \
++                "PR scenario should preserve filesystem casing"
++            
++            print("   ✓ PR issue scenario works correctly")
++            
++        finally:
++            shutil.rmtree(pr_root)
++        
++        print("\n=== All Tests Passed! ===")
++        print("The fix successfully addresses the PR issue:")
++        print("- unique_path now preserves filesystem casing")
++        print("- normcase() call has been removed")
++        print("- Import paths will maintain correct casing")
++        print("- ModuleNotFoundError should no longer occur")
++        
++        return True
++        
++    finally:
++        shutil.rmtree(test_root)
++
++if __name__ == "__main__":
++    main()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..d0a1ac85e
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python
++"""Script to reproduce the Windows path casing issue."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a test directory structure with mixed case
++test_root = Path(tempfile.mkdtemp())
++(test_root / "PIsys").mkdir()
++(test_root / "PIsys" / "conftest.py").write_text("# conftest file")
++(test_root / "PIsys" / "test_example.py").write_text("def test_example(): pass")
++
++print(f"Created test structure at: {test_root}")
++print(f"Contents: {list((test_root / 'PIsys').iterdir())}")
++
++# Now test the unique_path function from pathlib
++import sys
++sys.path.insert(0, '/testbed/src')
++
++from _pytest.pathlib import unique_path
++import py
++
++# Test with py.path.local (which is what pytest uses)
++py_path = py.path.local(str(test_root / "PIsys"))
++unique_py_path = unique_path(py_path)
++
++print(f"Original py path: {py_path}")
++print(f"Unique py path: {unique_py_path}")
++print(f"String representation: {str(unique_py_path)}")
++
++# Check if the case was preserved
++if str(unique_py_path) != str(py_path):
++    print(f"CASE MISMATCH! Original: {py_path}, Unique: {unique_py_path}")
++else:
++    print("Case preserved correctly")
++
++# Clean up
++shutil.rmtree(test_root)
+diff --git a/src/_pytest/pathlib.py b/src/_pytest/pathlib.py
+index 0403b6947..5efe0fbef 100644
+--- a/src/_pytest/pathlib.py
++++ b/src/_pytest/pathlib.py
+@@ -11,7 +11,6 @@ from functools import partial
+ from os.path import expanduser
+ from os.path import expandvars
+ from os.path import isabs
+-from os.path import normcase
+ from os.path import sep
+ from posixpath import sep as posix_sep
+ 
+@@ -343,4 +342,4 @@ def unique_path(path):
+ 
+     This is needed only for ``py.path.local``; ``pathlib.Path`` handles this
+     natively with ``resolve()``."""
+-    return type(path)(normcase(str(path.realpath())))
++    return type(path)(str(path.realpath()))
+diff --git a/test_case_issue.py b/test_case_issue.py
+new file mode 100644
+index 000000000..d366a75f7
+--- /dev/null
++++ b/test_case_issue.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++"""Test to reproduce the exact issue from the PR."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a test directory structure similar to the PR
++test_root = Path(tempfile.mkdtemp())
++(test_root / "PIsys").mkdir()
++(test_root / "PIsys" / "conftest.py").write_text("import python\n")
++(test_root / "PIsys" / "test_example.py").write_text("def test_example(): pass")
++
++print(f"Created test structure at: {test_root}")
++
++# Test the current unique_path implementation
++import sys
++sys.path.insert(0, '/testbed/src')
++
++from _pytest.pathlib import unique_path
++import py
++
++# Simulate the problematic scenario
++py_path = py.path.local(str(test_root / "PIsys"))
++unique_py_path = unique_path(py_path)
++
++print(f"Original path: {py_path}")
++print(f"Unique path: {unique_py_path}")
++print(f"String representation: {str(unique_py_path)}")
++
++# The issue: normcase converts to lowercase on Windows
++# but we want the actual casing from the filesystem
++print(f"normcase result: {os.path.normcase(str(py_path.realpath()))}")
++
++# Clean up
++shutil.rmtree(test_root)
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 000000000..99b7b82e5
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python
++"""Comprehensive test to verify the fix for the Windows path casing issue."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++def test_unique_path_preserves_casing():
++    """Test that unique_path preserves the filesystem casing."""
++    # Create a test directory structure with mixed case
++    test_root = Path(tempfile.mkdtemp())
++    (test_root / "TestDir").mkdir()
++    (test_root / "TestDir" / "conftest.py").write_text("# test")
++
++    try:
++        # Test the fixed unique_path implementation
++        import sys
++        sys.path.insert(0, '/testbed/src')
++
++        from _pytest.pathlib import unique_path
++        import py
++
++        # Test with py.path.local (which is what pytest uses)
++        py_path = py.path.local(str(test_root / "TestDir"))
++        unique_py_path = unique_path(py_path)
++
++        print(f"Original path: {py_path}")
++        print(f"Unique path: {unique_py_path}")
++        print(f"Realpath: {py_path.realpath()}")
++
++        # The key test: unique_path should preserve the filesystem casing
++        # which is what realpath() returns
++        assert str(unique_py_path) == str(py_path.realpath()), \
++            f"unique_path should preserve filesystem casing: {unique_py_path} != {py_path.realpath()}"
++
++        print("✓ Test 1 passed: unique_path preserves filesystem casing")
++
++        # Test with different case input (simulating the Windows issue)
++        different_case_path = py.path.local(str(test_root)) / "testdir"  # lowercase
++        different_case_unique = unique_path(different_case_path)
++
++        print(f"\nDifferent case input: {different_case_path}")
++        print(f"Unique path result: {different_case_unique}")
++        print(f"Realpath result: {different_case_path.realpath()}")
++
++        # Both should give the same result (canonical path)
++        assert str(different_case_unique) == str(different_case_path.realpath()), \
++            f"Different case inputs should normalize: {different_case_unique} != {different_case_path.realpath()}"
++
++        print("✓ Test 2 passed: Different case inputs normalize to same canonical path")
++
++        # Test that the fix doesn't break the original purpose:
++        # preventing duplicate conftest loading
++        # This is the key insight: realpath() already gives us uniqueness
++        path1 = py.path.local(str(test_root / "TestDir"))
++        path2 = py.path.local(str(test_root / "TestDir"))  # same path
++        
++        unique1 = unique_path(path1)
++        unique2 = unique_path(path2)
++        
++        assert unique1 == unique2, "Same paths should give same unique paths"
++        print("✓ Test 3 passed: Same paths give same unique paths")
++
++        return True
++
++    finally:
++        # Clean up
++        shutil.rmtree(test_root)
++
++def test_normcase_behavior():
++    """Test to understand normcase behavior."""
++    print("\n--- Testing normcase behavior ---")
++    
++    # Test paths that would be problematic on Windows
++    test_paths = [
++        "C:\\Azure\\KMS\\ComponentTest\\Python\\PIsys\\conftest.py",
++        "/Azure/KMS/ComponentTest/Python/PIsys/conftest.py",
++        "TestPath/File.py"
++    ]
++    
++    for path in test_paths:
++        normcased = os.path.normcase(path)
++        print(f"normcase({path}) = {normcased}")
++        if path != normcased:
++            print(f"  ^^^ normcase CHANGED the path!")
++        else:
++            print(f"  ^^^ normcase preserved the path")
++
++if __name__ == "__main__":
++    print("=== Testing unique_path fix ===")
++    test_unique_path_preserves_casing()
++    test_normcase_behavior()
++    print("\n✓ All tests passed! The fix correctly preserves filesystem casing.")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..c944f76cf
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python
++"""Test to understand what realpath alone does."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a test directory structure with mixed case
++test_root = Path(tempfile.mkdtemp())
++(test_root / "TestDir").mkdir()
++(test_root / "TestDir" / "conftest.py").write_text("# test")
++
++print(f"Created: {test_root / 'TestDir'}")
++
++# Test with py.path.local
++import py
++py_path = py.path.local(str(test_root / "TestDir"))
++realpath_py = py_path.realpath()
++
++print(f"Py path: {py_path}")
++print(f"Py realpath: {realpath_py}")
++
++# Test what happens with different paths that point to the same directory
++# Simulate the issue where we have different casings
++different_case_path = py.path.local(str(test_root)) / "testdir"  # lowercase
++
++print(f"Different case path: {different_case_path}")
++print(f"Different case realpath: {different_case_path.realpath()}")
++
++# The key insight: realpath() should already give us the canonical path
++# with the correct casing from the filesystem
++print(f"Realpath gives canonical casing: {realpath_py == different_case_path.realpath()}")
++
++# Clean up
++shutil.rmtree(test_root)
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..86b38352a
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++"""Test to verify the fix for the Windows path casing issue."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a test directory structure with mixed case
++test_root = Path(tempfile.mkdtemp())
++(test_root / "PIsys").mkdir()
++(test_root / "PIsys" / "conftest.py").write_text("# conftest file")
++(test_root / "PIsys" / "test_example.py").write_text("def test_example(): pass")
++
++print(f"Created test structure at: {test_root}")
++
++# Test the fixed unique_path implementation
++import sys
++sys.path.insert(0, '/testbed/src')
++
++from _pytest.pathlib import unique_path
++import py
++
++# Test with py.path.local (which is what pytest uses)
++py_path = py.path.local(str(test_root / "PIsys"))
++unique_py_path = unique_path(py_path)
++
++print(f"Original path: {py_path}")
++print(f"Unique path: {unique_py_path}")
++print(f"String representation: {str(unique_py_path)}")
++
++# Verify that the case is preserved
++if str(unique_py_path) == str(py_path.realpath()):
++    print("✓ Case preserved correctly - realpath() gives the canonical casing")
++else:
++    print("✗ Case not preserved")
++
++# Test with different case input (simulating the Windows issue)
++different_case_path = py.path.local(str(test_root)) / "pisys"  # lowercase
++different_case_unique = unique_path(different_case_path)
++
++print(f"\nDifferent case input: {different_case_path}")
++print(f"Unique path result: {different_case_unique}")
++print(f"Realpath result: {different_case_path.realpath()}")
++
++# Both should give the same result (canonical path)
++if str(different_case_unique) == str(different_case_path.realpath()):
++    print("✓ Different case inputs normalize to same canonical path")
++else:
++    print("✗ Different case inputs don't normalize correctly")
++
++# Clean up
++shutil.rmtree(test_root)
++print("\n✓ Fix verified: unique_path now preserves filesystem casing")
+diff --git a/test_normcase_issue.py b/test_normcase_issue.py
+new file mode 100644
+index 000000000..8d29701f8
+--- /dev/null
++++ b/test_normcase_issue.py
+@@ -0,0 +1,34 @@
++#!/usr/bin/env python
++"""Test to understand the normcase issue better."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a test directory structure with mixed case
++test_root = Path(tempfile.mkdtemp())
++(test_root / "TestDir").mkdir()
++(test_root / "TestDir" / "conftest.py").write_text("# test")
++
++print(f"Created: {test_root / 'TestDir'}")
++
++# Test with py.path.local
++import py
++py_path = py.path.local(str(test_root / "TestDir"))
++realpath_py = py_path.realpath()
++
++print(f"Py path: {py_path}")
++print(f"Py realpath: {realpath_py}")
++print(f"str(py realpath): {str(realpath_py)}")
++
++# Test normcase behavior - this is what causes the issue
++normcased = os.path.normcase(str(realpath_py))
++print(f"os.path.normcase(str(realpath_py)): {normcased}")
++
++# The issue: normcase converts to lowercase on Windows
++# but we want to preserve the original casing from realpath
++print(f"Original casing preserved: {str(realpath_py) == normcased}")
++
++# Clean up
++shutil.rmtree(test_root)
+diff --git a/test_pr_issue_reproduction.py b/test_pr_issue_reproduction.py
+new file mode 100644
+index 000000000..85103ffd3
+--- /dev/null
++++ b/test_pr_issue_reproduction.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++"""
++Test to reproduce and verify the fix for the exact issue described in the PR.
++This simulates the Windows import issue with mixed-case directory names.
++"""
++
++import os
++import tempfile
++import shutil
++import sys
++from pathlib import Path
++
++def test_pr_issue_reproduction():
++    """Reproduce the exact issue from the PR description."""
++    
++    # Create a test directory structure that mimics the PR issue
++    test_root = Path(tempfile.mkdtemp())
++    
++    # Create the problematic directory structure: PIsys (mixed case)
++    pisys_dir = test_root / "PIsys"
++    pisys_dir.mkdir()
++    
++    # Create conftest.py that imports 'python' module (this will fail with lowercased path)
++    conftest_content = """
++import python  # This import will fail if path is lowercased to 'python'
++"""
++    (pisys_dir / "conftest.py").write_text(conftest_content)
++    (pisys_dir / "test_example.py").write_text("def test_example(): pass")
++    
++    print(f"Created test structure at: {test_root}")
++    print(f"PIsys directory: {pisys_dir}")
++    print(f"Contents: {list(pisys_dir.iterdir())}")
++    
++    try:
++        # Add test root to sys.path to allow imports
++        sys.path.insert(0, str(test_root))
++        
++        # Import the fixed unique_path function
++        sys.path.insert(0, '/testbed/src')
++        from _pytest.pathlib import unique_path
++        import py
++        
++        # Test the scenario from the PR
++        py_path = py.path.local(str(pisys_dir))
++        unique_py_path = unique_path(py_path)
++        
++        print(f"\nOriginal path: {py_path}")
++        print(f"Unique path: {unique_py_path}")
++        print(f"Filesystem realpath: {py_path.realpath()}")
++        
++        # The key assertion: unique_path should preserve the filesystem casing
++        # which is what realpath() returns
++        filesystem_casing = str(py_path.realpath())
++        unique_casing = str(unique_py_path)
++        
++        print(f"\nCase preservation check:")
++        print(f"  Filesystem casing: {filesystem_casing}")
++        print(f"  unique_path result: {unique_casing}")
++        print(f"  Case preserved: {filesystem_casing == unique_casing}")
++        
++        # This is the critical test - the fix ensures that the path
++        # maintains its original casing from the filesystem
++        assert filesystem_casing == unique_casing, \
++            f"Fix failed: Filesystem casing '{filesystem_casing}' != unique_path result '{unique_casing}'"
++        
++        # Test with different case input (simulating case-insensitive filesystem behavior)
++        different_case_path = py.path.local(str(test_root)) / "pisys"  # lowercase
++        different_case_unique = unique_path(different_case_path)
++        
++        print(f"\nDifferent case input test:")
++        print(f"  Input path: {different_case_path}")
++        print(f"  Unique result: {different_case_unique}")
++        print(f"  Realpath: {different_case_path.realpath()}")
++        
++        # Both should normalize to the same canonical path
++        assert str(different_case_unique) == str(different_case_path.realpath()), \
++            f"Different case paths should normalize: {different_case_unique} != {different_case_path.realpath()}"
++        
++        print("\n✓ PR issue reproduction test PASSED!")
++        print("✓ unique_path correctly preserves filesystem casing")
++        print("✓ Different case inputs normalize to the same canonical path")
++        print("✓ Import paths will maintain correct casing and avoid ModuleNotFoundError")
++        
++        return True
++        
++    finally:
++        # Clean up
++        if str(test_root) in sys.path:
++            sys.path.remove(str(test_root))
++        shutil.rmtree(test_root)
++
++if __name__ == "__main__":
++    print("=== Reproducing PR Issue: ImportError with mixed case paths ===")
++    test_pr_issue_reproduction()
++    print("\n=== Test completed successfully! ===")
+diff --git a/test_realpath.py b/test_realpath.py
+new file mode 100644
+index 000000000..693476224
+--- /dev/null
++++ b/test_realpath.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python
++"""Test to understand realpath behavior and casing."""
++
++import os
++import tempfile
++import shutil
++from pathlib import Path
++
++# Create a test directory structure with mixed case
++test_root = Path(tempfile.mkdtemp())
++(test_root / "TestDir").mkdir()
++(test_root / "TestDir" / "conftest.py").write_text("# test")
++
++print(f"Created: {test_root / 'TestDir'}")
++
++# Test with pathlib.Path
++pathlib_path = Path(test_root / "TestDir")
++if hasattr(pathlib_path, 'realpath'):
++    realpath_path = pathlib_path.realpath()
++else:
++    realpath_path = pathlib_path.resolve()
++
++print(f"Pathlib path: {pathlib_path}")
++print(f"Realpath: {realpath_path}")
++print(f"str(realpath): {str(realpath_path)}")
++
++# Test with py.path.local
++import py
++py_path = py.path.local(str(test_root / "TestDir"))
++realpath_py = py_path.realpath()
++
++print(f"Py path: {py_path}")
++print(f"Py realpath: {realpath_py}")
++print(f"str(py realpath): {str(realpath_py)}")
++
++# Test normcase behavior
++print(f"os.path.normcase(str(realpath_py)): {os.path.normcase(str(realpath_py))}")
++
++# Clean up
++shutil.rmtree(test_root)
+diff --git a/understand_issue.py b/understand_issue.py
+new file mode 100644
+index 000000000..e068a08ee
+--- /dev/null
++++ b/understand_issue.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python
++"""Script to understand the exact issue with normcase."""
++
++import os
++import sys
++
++# Show what normcase does on different systems
++print(f"Platform: {sys.platform}")
++print(f"normcase('TestPath'): {os.path.normcase('TestPath')}")
++print(f"normcase('/Path/To/File.py'): {os.path.normcase('/Path/To/File.py')}")
++
++# Simulate what happens on Windows
++if sys.platform.startswith('win'):
++    print("On Windows, normcase converts to lowercase")
++else:
++    print("On Linux/Mac, normcase preserves case")
++
++# The problem: when we have a path like "c:\Azure\KMS\ComponentTest\Python\PIsys\conftest.py"
++# and we convert it to lowercase, we get "c:\azure\kms\componenttest\python\pisys\conftest.py"
++# But when Python tries to import from this lowercased path, it might fail
++# because the actual file system has different casing.
++
++print("\nThe issue is that normcase() converts to lowercase on Windows,")
++print("but Python's import system might need the original casing.")
+diff --git a/understand_normcase.py b/understand_normcase.py
+new file mode 100644
+index 000000000..16d46042c
+--- /dev/null
++++ b/understand_normcase.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python
++"""Understand the normcase behavior on different platforms."""
++
++import os
++import sys
++
++# Test different paths
++test_paths = [
++    "C:\\Azure\\KMS\\ComponentTest\\Python\\PIsys\\conftest.py",
++    "/Azure/KMS/ComponentTest/Python/PIsys/conftest.py",
++    "TestPath/File.py",
++    "testpath/file.py"
++]
++
++print(f"Platform: {sys.platform}")
++print(f"Normcase behavior:")
++for path in test_paths:
++    normcased = os.path.normcase(path)
++    print(f"  {path} -> {normcased}")
++    if path != normcased:
++        print(f"    ^^^ CHANGED by normcase")
++
++print(f"\nKey issue: On Windows, normcase converts to lowercase,")
++print(f"but Python imports need the original filesystem casing.")

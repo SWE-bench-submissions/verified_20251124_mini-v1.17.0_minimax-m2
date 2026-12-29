@@ -1,0 +1,461 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..1351cd1a8e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,177 @@
++#!/usr/bin/env python
++import os
++import sys
++import tempfile
++import shutil
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++def test_models_model_import():
++    """Test that models.Model is properly imported in migrations"""
++    from django.db.migrations.serializer import TypeSerializer
++    from django.db import models
++    
++    # Test the serializer for models.Model
++    serializer = TypeSerializer(models.Model)
++    result, imports = serializer.serialize()
++    
++    print("Testing models.Model serialization:")
++    print(f"  Result: {result}")
++    print(f"  Imports: {imports}")
++    
++    # Check that models is imported
++    expected_import = "from django.db import models"
++    if expected_import in imports:
++        print("  ✅ PASS: models.Model correctly includes import")
++        return True
++    else:
++        print("  ❌ FAIL: models.Model missing import")
++        return False
++
++def test_other_types():
++    """Test that other types still work correctly"""
++    from django.db.migrations.serializer import TypeSerializer
++    
++    test_cases = [
++        (str, "str"),
++        (int, "int"),
++        (type(None), "type(None)"),
++    ]
++    
++    print("\nTesting other types:")
++    all_passed = True
++    for type_obj, expected in test_cases:
++        serializer = TypeSerializer(type_obj)
++        result, imports = serializer.serialize()
++        print(f"  {type_obj.__name__}: {result} (imports: {imports})")
++        if type_obj == type(None):
++            expected = "type(None)"
++        if str(result) == expected:
++            print(f"    ✅ PASS")
++        else:
++            print(f"    ❌ FAIL: expected {expected}")
++            all_passed = False
++    
++    return all_passed
++
++def test_migration_generation():
++    """Test actual migration generation"""
++    # Create a temporary Django project
++    temp_dir = tempfile.mkdtemp()
++    project_dir = os.path.join(temp_dir, 'test_project')
++    app_dir = os.path.join(project_dir, 'test_app')
++    
++    try:
++        os.makedirs(project_dir)
++        os.makedirs(app_dir)
++        os.makedirs(os.path.join(app_dir, 'migrations'))
++        
++        # Create __init__.py files
++        for path in [project_dir, app_dir, os.path.join(app_dir, 'migrations')]:
++            with open(os.path.join(path, '__init__.py'), 'w') as f:
++                f.write('')
++        
++        # Create models.py
++        models_content = '''from django.db import models
++
++class MyField(models.TextField):
++    pass
++
++class MyBaseModel(models.Model):
++    class Meta:
++        abstract = True
++
++class MyMixin:
++    pass
++
++class MyModel(MyMixin, MyBaseModel):
++    name = MyField(primary_key=True)
++'''
++        with open(os.path.join(app_dir, 'models.py'), 'w') as f:
++            f.write(models_content)
++        
++        # Create settings.py
++        settings_content = f'''
++import os
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'test_app',
++]
++DATABASES = {{
++    'default': {{
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }}
++}}
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True
++'''
++        with open(os.path.join(project_dir, 'settings.py'), 'w') as f:
++            f.write(settings_content)
++        
++        # Change to project directory and test migration generation
++        original_cwd = os.getcwd()
++        os.chdir(project_dir)
++        
++        # Setup Django
++        os.environ['DJANGO_SETTINGS_MODULE'] = 'test_project.settings'
++        sys.path.insert(0, project_dir)
++        
++        import django
++        django.setup()
++        
++        # Generate migration
++        from django.core.management import execute_from_command_line
++        try:
++            execute_from_command_line(['manage.py', 'makemigrations', 'test_app'])
++            print("\n✅ Migration generation successful!")
++            
++            # Check the generated migration file
++            migration_file = os.path.join(app_dir, 'migrations', '0001_initial.py')
++            if os.path.exists(migration_file):
++                with open(migration_file, 'r') as f:
++                    content = f.read()
++                
++                print("\nGenerated migration content:")
++                print(content)
++                
++                # Check for the fix
++                if 'from django.db import migrations, models' in content or 'from django.db import models' in content:
++                    print("\n✅ PASS: models import is included in migration")
++                    return True
++                else:
++                    print("\n❌ FAIL: models import is missing from migration")
++                    return False
++            else:
++                print("\n❌ FAIL: Migration file was not created")
++                return False
++                
++        except Exception as e:
++            print(f"\n❌ FAIL: Error during migration generation: {e}")
++            import traceback
++            traceback.print_exc()
++            return False
++            
++    finally:
++        os.chdir(original_cwd)
++        shutil.rmtree(temp_dir)
++
++if __name__ == '__main__':
++    print("Running comprehensive tests for Django migration fix...\n")
++    
++    test1_passed = test_models_model_import()
++    test2_passed = test_other_types()
++    test3_passed = test_migration_generation()
++    
++    print(f"\n{'='*50}")
++    print("Test Summary:")
++    print(f"  Test 1 (models.Model import): {'PASS' if test1_passed else 'FAIL'}")
++    print(f"  Test 2 (other types): {'PASS' if test2_passed else 'FAIL'}")
++    print(f"  Test 3 (migration generation): {'PASS' if test3_passed else 'FAIL'}")
++    
++    if all([test1_passed, test2_passed, test3_passed]):
++        print("\n🎉 All tests passed! The fix is working correctly.")
++    else:
++        print("\n❌ Some tests failed. Please check the implementation.")
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index e19c881cda..072a2efc14 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -273,7 +273,7 @@ class TupleSerializer(BaseSequenceSerializer):
+ class TypeSerializer(BaseSerializer):
+     def serialize(self):
+         special_cases = [
+-            (models.Model, "models.Model", []),
++            (models.Model, "models.Model", ["from django.db import models"]),
+             (type(None), 'type(None)', []),
+         ]
+         for case, string, imports in special_cases:
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..65ccb53417
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,151 @@
++#!/usr/bin/env python
++import os
++import sys
++import tempfile
++import shutil
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++def test_edge_cases():
++    """Test edge cases for the models.Model import fix"""
++    from django.db.migrations.serializer import TypeSerializer
++    from django.db import models
++    
++    print("Testing edge cases for models.Model import fix...\n")
++    
++    # Test 1: Direct models.Model reference
++    print("Test 1: Direct models.Model reference")
++    serializer = TypeSerializer(models.Model)
++    result, imports = serializer.serialize()
++    print(f"  Result: {result}")
++    print(f"  Imports: {imports}")
++    assert "from django.db import models" in imports
++    assert result == "models.Model"
++    print("  ✅ PASS\n")
++    
++    # Test 2: Verify other Django types still work
++    print("Test 2: Other Django types")
++    from django.db.models import CharField, IntegerField, ForeignKey
++    
++    field_types = [CharField, IntegerField, ForeignKey]
++    for field_type in field_types:
++        serializer = TypeSerializer(field_type)
++        result, imports = serializer.serialize()
++        print(f"  {field_type.__name__}: {result}")
++        # Field types should import their module
++        assert "import" in str(imports)
++    print("  ✅ PASS\n")
++    
++    print("All edge case tests passed! ✅")
++
++def test_migration_with_complex_inheritance():
++    """Test migration generation with complex inheritance patterns"""
++    temp_dir = tempfile.mkdtemp()
++    project_dir = os.path.join(temp_dir, 'test_project')
++    app_dir = os.path.join(project_dir, 'test_app')
++    
++    try:
++        os.makedirs(project_dir)
++        os.makedirs(app_dir)
++        os.makedirs(os.path.join(app_dir, 'migrations'))
++        
++        # Create __init__.py files
++        for path in [project_dir, app_dir, os.path.join(app_dir, 'migrations')]:
++            with open(os.path.join(path, '__init__.py'), 'w') as f:
++                f.write('')
++        
++        # Create models.py with complex inheritance
++        models_content = '''from django.db import models
++
++class CustomField(models.TextField):
++    pass
++
++class AbstractBase(models.Model):
++    class Meta:
++        abstract = True
++
++class Mixin1:
++    pass
++
++class Mixin2:
++    pass
++
++class ComplexModel(Mixin1, Mixin2, AbstractBase):
++    name = CustomField(primary_key=True)
++    age = models.IntegerField()
++'''
++        with open(os.path.join(app_dir, 'models.py'), 'w') as f:
++            f.write(models_content)
++        
++        # Create settings.py
++        settings_content = f'''
++import os
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'test_app',
++]
++DATABASES = {{
++    'default': {{
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }}
++}}
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True
++'''
++        with open(os.path.join(project_dir, 'settings.py'), 'w') as f:
++            f.write(settings_content)
++        
++        # Change to project directory and test migration generation
++        original_cwd = os.getcwd()
++        os.chdir(project_dir)
++        
++        # Setup Django
++        os.environ['DJANGO_SETTINGS_MODULE'] = 'test_project.settings'
++        sys.path.insert(0, project_dir)
++        
++        import django
++        django.setup()
++        
++        # Generate migration
++        from django.core.management import execute_from_command_line
++        try:
++            execute_from_command_line(['manage.py', 'makemigrations', 'test_app'])
++            print("Migration generation successful!")
++            
++            # Check the generated migration file
++            migration_file = os.path.join(app_dir, 'migrations', '0001_initial.py')
++            if os.path.exists(migration_file):
++                with open(migration_file, 'r') as f:
++                    content = f.read()
++                
++                print("\nGenerated migration content:")
++                print(content)
++                
++                # Check for the fix
++                if 'from django.db import migrations, models' in content or 'from django.db import models' in content:
++                    print("\n✅ PASS: models import is included in complex migration")
++                    return True
++                else:
++                    print("\n❌ FAIL: models import is missing from complex migration")
++                    return False
++            else:
++                print("\n❌ FAIL: Migration file was not created")
++                return False
++                
++        except Exception as e:
++            print(f"\n❌ FAIL: Error during migration generation: {e}")
++            import traceback
++            traceback.print_exc()
++            return False
++            
++    finally:
++        os.chdir(original_cwd)
++        shutil.rmtree(temp_dir)
++
++if __name__ == '__main__':
++    test_edge_cases()
++    print("\n" + "="*50)
++    test_migration_with_complex_inheritance()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..5585542372
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Add testbed to path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_project.settings')
++sys.path.insert(0, '/testbed/test_project')
++
++# Setup Django
++django.setup()
++
++# Change to test project directory
++os.chdir('/testbed/test_project')
++
++# Run makemigrations
++try:
++    execute_from_command_line(['manage.py', 'makemigrations', 'test_app'])
++    print("Makemigrations completed successfully")
++except Exception as e:
++    print(f"Error during makemigrations: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_project/settings.py b/test_project/settings.py
+new file mode 100644
+index 0000000000..b9e4fd665d
+--- /dev/null
++++ b/test_project/settings.py
+@@ -0,0 +1,14 @@
++import os
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'test_app',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++SECRET_KEY = 'test-secret-key'
++USE_TZ = True
+diff --git a/test_project/test_app/migrations/0001_initial.py b/test_project/test_app/migrations/0001_initial.py
+new file mode 100644
+index 0000000000..0766f03a77
+--- /dev/null
++++ b/test_project/test_app/migrations/0001_initial.py
+@@ -0,0 +1,25 @@
++# Generated by Django 4.0.dev20210701101319 on 2025-11-25 02:20
++
++from django.db import migrations, models
++import test_app.models
++
++
++class Migration(migrations.Migration):
++
++    initial = True
++
++    dependencies = [
++    ]
++
++    operations = [
++        migrations.CreateModel(
++            name='MyModel',
++            fields=[
++                ('name', test_app.models.MyField(primary_key=True, serialize=False)),
++            ],
++            options={
++                'abstract': False,
++            },
++            bases=(test_app.models.MyMixin, models.Model),
++        ),
++    ]
+diff --git a/test_project/test_app/migrations/__init__.py b/test_project/test_app/migrations/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/test_project/test_app/models.py b/test_project/test_app/models.py
+new file mode 100644
+index 0000000000..2547eab593
+--- /dev/null
++++ b/test_project/test_app/models.py
+@@ -0,0 +1,14 @@
++from django.db import models
++
++class MyField(models.TextField):
++    pass
++
++class MyBaseModel(models.Model):
++    class Meta:
++        abstract = True
++
++class MyMixin:
++    pass
++
++class MyModel(MyMixin, MyBaseModel):
++    name = MyField(primary_key=True)

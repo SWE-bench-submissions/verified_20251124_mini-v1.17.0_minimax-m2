@@ -1,0 +1,722 @@
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 00000000..0762a456
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,63 @@
++import numpy as np
++import xarray as xr
++
++def test_edge_cases():
++    """Test edge cases to ensure robustness."""
++    
++    print("=== Testing edge cases ===")
++    
++    # Test 1: All False boolean weights (should return NaN)
++    print("\n1. All False boolean weights:")
++    dta1 = xr.DataArray([1., 2., 3.])
++    wgt1 = xr.DataArray(np.array([False, False, False], dtype=np.bool_))
++    result1 = dta1.weighted(wgt1).mean()
++    print(f"   Result: {result1.values} (should be NaN)")
++    assert np.isnan(result1.values)
++    
++    # Test 2: Single True boolean weight
++    print("\n2. Single True boolean weight:")
++    dta2 = xr.DataArray([1., 2., 3.])
++    wgt2 = xr.DataArray(np.array([False, True, False], dtype=np.bool_))
++    result2 = dta2.weighted(wgt2).mean()
++    expected2 = 2.0
++    print(f"   Result: {result2.values} (expected: {expected2})")
++    assert np.isclose(result2.values, expected2)
++    
++    # Test 3: Multi-dimensional boolean weights
++    print("\n3. Multi-dimensional boolean weights:")
++    dta3 = xr.DataArray([[1., 2.], [3., 4.]])
++    wgt3 = xr.DataArray(np.array([[True, False], [True, True]], dtype=np.bool_))
++    result3 = dta3.weighted(wgt3).mean()
++    # Expected: (1*1 + 2*0 + 3*1 + 4*1) / (1+0+1+1) = (1+0+3+4)/3 = 8/3
++    expected3 = 8.0/3.0
++    print(f"   Result: {result3.values} (expected: {expected3})")
++    assert np.isclose(result3.values, expected3)
++    
++    # Test 4: Boolean weights with different dimensions
++    print("\n4. Boolean weights with dimension reduction:")
++    dta4 = xr.DataArray([1., 2., 3., 4.], dims=['x'])
++    wgt4 = xr.DataArray(np.array([True, False, True, True], dtype=np.bool_), dims=['x'])
++    result4 = dta4.weighted(wgt4).mean()
++    expected4 = (1.0 + 3.0 + 4.0) / 3.0
++    print(f"   Result: {result4.values} (expected: {expected4})")
++    assert np.isclose(result4.values, expected4)
++    
++    # Test 5: Verify that integer and float weights still work correctly
++    print("\n5. Verify integer/float weights still work:")
++    dta5 = xr.DataArray([1., 2., 3.])
++    wgt5_int = xr.DataArray(np.array([1, 0, 1], dtype=int))
++    wgt5_float = xr.DataArray(np.array([1., 0., 1.], dtype=float))
++    
++    result5_int = dta5.weighted(wgt5_int).mean()
++    result5_float = dta5.weighted(wgt5_float).mean()
++    expected5 = (1.0 + 3.0) / 2.0
++    
++    print(f"   Integer weights result: {result5_int.values} (expected: {expected5})")
++    print(f"   Float weights result: {result5_float.values} (expected: {expected5})")
++    assert np.isclose(result5_int.values, expected5)
++    assert np.isclose(result5_float.values, expected5)
++    
++    print("\n=== All edge case tests passed! ===")
++
++if __name__ == "__main__":
++    test_edge_cases()
+diff --git a/implement_fix.py b/implement_fix.py
+new file mode 100644
+index 00000000..fc48f95b
+--- /dev/null
++++ b/implement_fix.py
+@@ -0,0 +1,55 @@
++import numpy as np
++import xarray as xr
++
++# Let's implement the fix by modifying the _sum_of_weights method
++# The issue is that when both mask and weights are boolean, xr.dot returns boolean
++# We need to ensure weights are converted to numeric type
++
++def test_approaches():
++    dta = xr.DataArray([1., 1., 1.])
++    wgt = xr.DataArray(np.array([1, 1, 0], dtype=np.bool_))
++    mask = dta.notnull()
++    
++    print("Testing different approaches to fix the boolean weights issue:")
++    
++    # Current approach (broken)
++    result_current = xr.dot(mask, wgt)
++    print(f"Current: {result_current} (dtype: {result_current.dtype})")
++    
++    # Approach 1: Convert weights to float
++    result1 = xr.dot(mask, wgt * 1.0)
++    print(f"weights * 1.0: {result1} (dtype: {result1.dtype})")
++    
++    # Approach 2: Convert weights to int
++    result2 = xr.dot(mask, wgt * 1)
++    print(f"weights * 1: {result2} (dtype: {result2.dtype})")
++    
++    # Approach 3: Use astype
++    result3 = xr.dot(mask, wgt.astype(float))
++    print(f"weights.astype(float): {result3} (dtype: {result3.dtype})")
++    
++    # Approach 4: Use xr.where to ensure numeric
++    result4 = xr.dot(mask, xr.where(wgt, 1.0, 0.0))
++    print(f"xr.where(wgt, 1.0, 0.0): {result4} (dtype: {result4.dtype})")
++    
++    return result2  # Using * 1 approach as it's simple and effective
++
++result = test_approaches()
++print(f"\nSelected fix approach result: {result}")
++
++# Test the full weighted mean with the fix
++dta = xr.DataArray([1., 1., 1.])
++wgt = xr.DataArray(np.array([1, 1, 0], dtype=np.bool_))
++
++# Simulate the fixed _sum_of_weights method
++mask = dta.notnull()
++weighted_sum = xr.dot(dta, wgt)
++sum_of_weights = xr.dot(mask, wgt * 1)  # This is our fix
++mean_fixed = weighted_sum / sum_of_weights
++
++print(f"\nFull test with fix:")
++print(f"weighted_sum: {weighted_sum}")
++print(f"sum_of_weights: {sum_of_weights}")
++print(f"mean: {mean_fixed}")
++print(f"Expected: 1.0")
++print(f"✓ PASS" if np.isclose(mean_fixed.values, 1.0) else "✗ FAIL")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..4c0ecba7
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,35 @@
++import numpy as np
++import xarray as xr
++
++print("Testing boolean weights issue...")
++
++# Create test data
++dta = xr.DataArray([1., 1., 1.])
++wgt = xr.DataArray(np.array([1, 1, 0], dtype=np.bool))
++
++print(f"Data: {dta}")
++print(f"Weights: {wgt}")
++print(f"Weights dtype: {wgt.dtype}")
++
++# This should return 1.0 but currently returns 2.0
++result = dta.weighted(wgt).mean()
++print(f"Result: {result}")
++print(f"Expected: 1.0")
++
++# Let's also check what happens internally
++print("\n--- Debugging internal behavior ---")
++mask = dta.notnull()
++print(f"mask (dta.notnull()): {mask}")
++print(f"mask dtype: {mask.dtype}")
++print(f"weights: {wgt}")
++print(f"weights dtype: {wgt.dtype}")
++
++# This is what happens internally and causes the issue
++sum_of_weights = xr.dot(mask, wgt)
++print(f"sum_of_weights (xr.dot(mask, wgt)): {sum_of_weights}")
++print(f"sum_of_weights dtype: {sum_of_weights.dtype}")
++
++# This is the suggested fix
++sum_of_weights_fixed = xr.dot(mask, wgt * 1)
++print(f"sum_of_weights_fixed (xr.dot(mask, wgt * 1)): {sum_of_weights_fixed}")
++print(f"sum_of_weights_fixed dtype: {sum_of_weights_fixed.dtype}")
+diff --git a/test_boolean_weights_fix.py b/test_boolean_weights_fix.py
+new file mode 100644
+index 00000000..750db5c3
+--- /dev/null
++++ b/test_boolean_weights_fix.py
+@@ -0,0 +1,37 @@
++import numpy as np
++import xarray as xr
++import pytest
++
++def test_boolean_weights_fix():
++    """Test that boolean weights work correctly in weighted mean."""
++    # Test case from the PR description
++    dta = xr.DataArray([1., 1., 1.])
++    wgt = xr.DataArray(np.array([1, 1, 0], dtype=np.bool_))
++    
++    result = dta.weighted(wgt).mean()
++    expected = 1.0
++    
++    assert np.isclose(result.values, expected), f"Expected {expected}, got {result.values}"
++    
++    # Test with different boolean patterns
++    dta2 = xr.DataArray([2., 3., 4.])
++    wgt2 = xr.DataArray(np.array([True, False, True], dtype=np.bool_))
++    
++    result2 = dta2.weighted(wgt2).mean()
++    expected2 = (2.0 + 4.0) / 2  # Only first and third elements count
++    
++    assert np.isclose(result2.values, expected2), f"Expected {expected2}, got {result2.values}"
++    
++    # Test with NaN data and boolean weights
++    dta3 = xr.DataArray([1., np.nan, 1.])
++    wgt3 = xr.DataArray(np.array([True, True, False], dtype=np.bool_))
++    
++    result3 = dta3.weighted(wgt3).mean()
++    expected3 = 1.0  # Only first element should count (second is NaN, third has False weight)
++    
++    assert np.isclose(result3.values, expected3), f"Expected {expected3}, got {result3.values}"
++    
++    print("All boolean weights tests passed!")
++
++if __name__ == "__main__":
++    test_boolean_weights_fix()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..8428e183
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,62 @@
++import numpy as np
++import xarray as xr
++
++print("Testing comprehensive scenarios...")
++
++# Test case 1: Boolean weights (original issue)
++print("\n=== Test case 1: Boolean weights ===")
++dta1 = xr.DataArray([1., 1., 1.])
++wgt1 = xr.DataArray(np.array([1, 1, 0], dtype=np.bool_))
++result1 = dta1.weighted(wgt1).mean()
++print(f"Data: {dta1.values}")
++print(f"Weights: {wgt1.values} (dtype: {wgt1.dtype})")
++print(f"Result: {result1.values}")
++print(f"Expected: 1.0")
++print(f"✓ PASS" if np.isclose(result1.values, 1.0) else "✗ FAIL")
++
++# Test case 2: Integer weights (should still work)
++print("\n=== Test case 2: Integer weights ===")
++dta2 = xr.DataArray([1., 1., 1.])
++wgt2 = xr.DataArray(np.array([1, 1, 0], dtype=int))
++result2 = dta2.weighted(wgt2).mean()
++print(f"Data: {dta2.values}")
++print(f"Weights: {wgt2.values} (dtype: {wgt2.dtype})")
++print(f"Result: {result2.values}")
++print(f"Expected: 1.0")
++print(f"✓ PASS" if np.isclose(result2.values, 1.0) else "✗ FAIL")
++
++# Test case 3: Float weights (should still work)
++print("\n=== Test case 3: Float weights ===")
++dta3 = xr.DataArray([1., 1., 1.])
++wgt3 = xr.DataArray(np.array([1., 1., 0.], dtype=float))
++result3 = dta3.weighted(wgt3).mean()
++print(f"Data: {dta3.values}")
++print(f"Weights: {wgt3.values} (dtype: {wgt3.dtype})")
++print(f"Result: {result3.values}")
++print(f"Expected: 1.0")
++print(f"✓ PASS" if np.isclose(result3.values, 1.0) else "✗ FAIL")
++
++# Test case 4: Boolean weights with NaN data
++print("\n=== Test case 4: Boolean weights with NaN data ===")
++dta4 = xr.DataArray([1., np.nan, 1.])
++wgt4 = xr.DataArray(np.array([1, 1, 0], dtype=np.bool_))
++result4 = dta4.weighted(wgt4).mean()
++print(f"Data: {dta4.values}")
++print(f"Weights: {wgt4.values} (dtype: {wgt4.dtype})")
++print(f"Result: {result4.values}")
++print(f"Expected: 1.0 (only first element should count)")
++print(f"✓ PASS" if np.isclose(result4.values, 1.0) else "✗ FAIL")
++
++# Test case 5: All False boolean weights
++print("\n=== Test case 5: All False boolean weights ===")
++dta5 = xr.DataArray([1., 1., 1.])
++wgt5 = xr.DataArray(np.array([0, 0, 0], dtype=np.bool_))
++try:
++    result5 = dta5.weighted(wgt5).mean()
++    print(f"Result: {result5.values}")
++    print("✗ FAIL - Should have raised an error for zero weights")
++except Exception as e:
++    print(f"✓ PASS - Correctly raised error: {type(e).__name__}")
++
++print("\n=== Summary ===")
++print("All tests completed.")
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 00000000..41cec9af
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,56 @@
++import numpy as np
++import xarray as xr
++
++def test_comprehensive_weights():
++    """Test that the fix works for all weight types and doesn't break existing functionality."""
++    
++    print("=== Testing boolean weights (the fix) ===")
++    # Boolean weights - this was the original issue
++    dta_bool = xr.DataArray([1., 1., 1.])
++    wgt_bool = xr.DataArray(np.array([1, 1, 0], dtype=np.bool_))
++    result_bool = dta_bool.weighted(wgt_bool).mean()
++    print(f"Boolean weights: {result_bool.values} (expected: 1.0)")
++    assert np.isclose(result_bool.values, 1.0)
++    
++    print("\n=== Testing integer weights (should still work) ===")
++    # Integer weights - should still work
++    dta_int = xr.DataArray([1., 1., 1.])
++    wgt_int = xr.DataArray(np.array([1, 1, 0], dtype=int))
++    result_int = dta_int.weighted(wgt_int).mean()
++    print(f"Integer weights: {result_int.values} (expected: 1.0)")
++    assert np.isclose(result_int.values, 1.0)
++    
++    print("\n=== Testing float weights (should still work) ===")
++    # Float weights - should still work
++    dta_float = xr.DataArray([1., 1., 1.])
++    wgt_float = xr.DataArray(np.array([1., 1., 0.], dtype=float))
++    result_float = dta_float.weighted(wgt_float).mean()
++    print(f"Float weights: {result_float.values} (expected: 1.0)")
++    assert np.isclose(result_float.values, 1.0)
++    
++    print("\n=== Testing weighted sum with boolean weights ===")
++    # Test weighted sum as well
++    result_sum = dta_bool.weighted(wgt_bool).sum()
++    expected_sum = 2.0  # 1*1 + 1*1 + 1*0
++    print(f"Boolean weights sum: {result_sum.values} (expected: {expected_sum})")
++    assert np.isclose(result_sum.values, expected_sum)
++    
++    print("\n=== Testing sum_of_weights with boolean weights ===")
++    # Test sum_of_weights
++    result_sow = dta_bool.weighted(wgt_bool).sum_of_weights()
++    expected_sow = 2  # True + True + False = 2
++    print(f"Boolean weights sum_of_weights: {result_sow.values} (expected: {expected_sow})")
++    assert np.isclose(result_sow.values, expected_sow)
++    
++    print("\n=== Testing with Dataset ===")
++    # Test with Dataset
++    ds = xr.Dataset({'var1': dta_bool, 'var2': dta_bool * 2})
++    result_ds = ds.weighted(wgt_bool).mean()
++    print(f"Dataset weighted mean: {result_ds}")
++    assert np.isclose(result_ds['var1'].values, 1.0)
++    assert np.isclose(result_ds['var2'].values, 2.0)
++    
++    print("\n=== All tests passed! ===")
++
++if __name__ == "__main__":
++    test_comprehensive_weights()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..fca9afef
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,51 @@
++import numpy as np
++import xarray as xr
++
++# Test the fix approach
++dta = xr.DataArray([1., 1., 1.])
++wgt = xr.DataArray(np.array([1, 1, 0], dtype=np.bool_))  # Using np.bool_ to avoid deprecation warning
++
++print("Testing different approaches to fix the issue:")
++
++# Current problematic approach
++mask = dta.notnull()
++print(f"mask: {mask}")
++print(f"weights: {wgt}")
++
++# Current approach (problematic)
++result_current = xr.dot(mask, wgt)
++print(f"Current approach - xr.dot(mask, wgt): {result_current} (dtype: {result_current.dtype})")
++
++# Approach 1: Convert weights to int
++result1 = xr.dot(mask, wgt * 1)
++print(f"Approach 1 - xr.dot(mask, wgt * 1): {result1} (dtype: {result1.dtype})")
++
++# Approach 2: Convert weights to float
++result2 = xr.dot(mask, wgt * 1.0)
++print(f"Approach 2 - xr.dot(mask, wgt * 1.0): {result2} (dtype: {result2.dtype})")
++
++# Approach 3: Use .astype(int)
++result3 = xr.dot(mask, wgt.astype(int))
++print(f"Approach 3 - xr.dot(mask, wgt.astype(int)): {result3} (dtype: {result3.dtype})")
++
++# Approach 4: Use .astype(float)
++result4 = xr.dot(mask, wgt.astype(float))
++print(f"Approach 4 - xr.dot(mask, wgt.astype(float)): {result4} (dtype: {result4.dtype})")
++
++# Let's see what happens with the weighted mean using each approach
++print("\n--- Testing weighted mean with different approaches ---")
++
++# Current (broken)
++weighted_sum_current = xr.dot(dta, wgt)
++sum_of_weights_current = xr.dot(mask, wgt)
++mean_current = weighted_sum_current / sum_of_weights_current
++print(f"Current (broken) - mean: {mean_current}")
++
++# Fixed with * 1
++weighted_sum_fixed = xr.dot(dta, wgt)
++sum_of_weights_fixed = xr.dot(mask, wgt * 1)
++mean_fixed = weighted_sum_fixed / sum_of_weights_fixed
++print(f"Fixed with * 1 - mean: {mean_fixed}")
++
++# Expected result
++print(f"Expected mean: 1.0")
+diff --git a/test_pr_issue_exact.py b/test_pr_issue_exact.py
+new file mode 100644
+index 00000000..5c140c8a
+--- /dev/null
++++ b/test_pr_issue_exact.py
+@@ -0,0 +1,39 @@
++import numpy as np
++import xarray as xr
++
++def test_exact_pr_issue():
++    """Test the exact issue from the PR description."""
++    
++    print("=== Testing exact PR issue ===")
++    
++    # Exact code from PR description
++    dta = xr.DataArray([1., 1., 1.])
++    wgt = xr.DataArray(np.array([1, 1, 0], dtype=np.bool))
++    
++    result = dta.weighted(wgt).mean()
++    
++    print(f"Result: {result}")
++    print(f"Result value: {result.values}")
++    print(f"Expected: 1.0")
++    
++    # The PR showed it was returning 2.0 before the fix
++    # Now it should return 1.0
++    assert np.isclose(result.values, 1.0), f"Expected 1.0, got {result.values}"
++    
++    print("✓ PR issue is FIXED!")
++    
++    # Also verify the internal behavior is correct
++    print("\n=== Verifying internal behavior ===")
++    mask = dta.notnull()
++    print(f"mask: {mask.values}")
++    print(f"weights: {wgt.values}")
++    
++    # This should now work correctly
++    sum_of_weights = xr.dot(mask, wgt * 1)
++    print(f"sum_of_weights (with fix): {sum_of_weights.values}")
++    assert sum_of_weights.values == 2
++    
++    print("✓ Internal behavior is correct!")
++
++if __name__ == "__main__":
++    test_exact_pr_issue()
+diff --git a/xarray/core/weighted.py b/xarray/core/weighted.py
+index 996d2e4c..09cb6471 100644
+--- a/xarray/core/weighted.py
++++ b/xarray/core/weighted.py
+@@ -142,7 +142,9 @@ class Weighted:
+         # we need to mask data values that are nan; else the weights are wrong
+         mask = da.notnull()
+ 
+-        sum_of_weights = self._reduce(mask, self.weights, dim=dim, skipna=False)
++        # Convert boolean weights to numeric to ensure proper summation
++        numeric_weights = self.weights * 1
++        sum_of_weights = self._reduce(mask, numeric_weights, dim=dim, skipna=False)
+ 
+         # 0-weights are not valid
+         valid_weights = sum_of_weights != 0.0
+diff --git a/xarray/core/weighted.py.backup b/xarray/core/weighted.py.backup
+new file mode 100644
+index 00000000..996d2e4c
+--- /dev/null
++++ b/xarray/core/weighted.py.backup
+@@ -0,0 +1,255 @@
++from typing import TYPE_CHECKING, Hashable, Iterable, Optional, Union, overload
++
++from .computation import dot
++from .options import _get_keep_attrs
++
++if TYPE_CHECKING:
++    from .dataarray import DataArray, Dataset
++
++_WEIGHTED_REDUCE_DOCSTRING_TEMPLATE = """
++    Reduce this {cls}'s data by a weighted ``{fcn}`` along some dimension(s).
++
++    Parameters
++    ----------
++    dim : str or sequence of str, optional
++        Dimension(s) over which to apply the weighted ``{fcn}``.
++    skipna : bool, optional
++        If True, skip missing values (as marked by NaN). By default, only
++        skips missing values for float dtypes; other dtypes either do not
++        have a sentinel missing value (int) or skipna=True has not been
++        implemented (object, datetime64 or timedelta64).
++    keep_attrs : bool, optional
++        If True, the attributes (``attrs``) will be copied from the original
++        object to the new one.  If False (default), the new object will be
++        returned without attributes.
++
++    Returns
++    -------
++    reduced : {cls}
++        New {cls} object with weighted ``{fcn}`` applied to its data and
++        the indicated dimension(s) removed.
++
++    Notes
++    -----
++        Returns {on_zero} if the ``weights`` sum to 0.0 along the reduced
++        dimension(s).
++    """
++
++_SUM_OF_WEIGHTS_DOCSTRING = """
++    Calculate the sum of weights, accounting for missing values in the data
++
++    Parameters
++    ----------
++    dim : str or sequence of str, optional
++        Dimension(s) over which to sum the weights.
++    keep_attrs : bool, optional
++        If True, the attributes (``attrs``) will be copied from the original
++        object to the new one.  If False (default), the new object will be
++        returned without attributes.
++
++    Returns
++    -------
++    reduced : {cls}
++        New {cls} object with the sum of the weights over the given dimension.
++    """
++
++
++class Weighted:
++    """An object that implements weighted operations.
++
++    You should create a Weighted object by using the ``DataArray.weighted`` or
++    ``Dataset.weighted`` methods.
++
++    See Also
++    --------
++    Dataset.weighted
++    DataArray.weighted
++    """
++
++    __slots__ = ("obj", "weights")
++
++    @overload
++    def __init__(self, obj: "DataArray", weights: "DataArray") -> None:
++        ...
++
++    @overload  # noqa: F811
++    def __init__(self, obj: "Dataset", weights: "DataArray") -> None:  # noqa: F811
++        ...
++
++    def __init__(self, obj, weights):  # noqa: F811
++        """
++        Create a Weighted object
++
++        Parameters
++        ----------
++        obj : DataArray or Dataset
++            Object over which the weighted reduction operation is applied.
++        weights : DataArray
++            An array of weights associated with the values in the obj.
++            Each value in the obj contributes to the reduction operation
++            according to its associated weight.
++
++        Notes
++        -----
++        ``weights`` must be a ``DataArray`` and cannot contain missing values.
++        Missing values can be replaced by ``weights.fillna(0)``.
++        """
++
++        from .dataarray import DataArray
++
++        if not isinstance(weights, DataArray):
++            raise ValueError("`weights` must be a DataArray")
++
++        if weights.isnull().any():
++            raise ValueError(
++                "`weights` cannot contain missing values. "
++                "Missing values can be replaced by `weights.fillna(0)`."
++            )
++
++        self.obj = obj
++        self.weights = weights
++
++    @staticmethod
++    def _reduce(
++        da: "DataArray",
++        weights: "DataArray",
++        dim: Optional[Union[Hashable, Iterable[Hashable]]] = None,
++        skipna: Optional[bool] = None,
++    ) -> "DataArray":
++        """reduce using dot; equivalent to (da * weights).sum(dim, skipna)
++
++            for internal use only
++        """
++
++        # need to infer dims as we use `dot`
++        if dim is None:
++            dim = ...
++
++        # need to mask invalid values in da, as `dot` does not implement skipna
++        if skipna or (skipna is None and da.dtype.kind in "cfO"):
++            da = da.fillna(0.0)
++
++        # `dot` does not broadcast arrays, so this avoids creating a large
++        # DataArray (if `weights` has additional dimensions)
++        # maybe add fasttrack (`(da * weights).sum(dims=dim, skipna=skipna)`)
++        return dot(da, weights, dims=dim)
++
++    def _sum_of_weights(
++        self, da: "DataArray", dim: Optional[Union[Hashable, Iterable[Hashable]]] = None
++    ) -> "DataArray":
++        """ Calculate the sum of weights, accounting for missing values """
++
++        # we need to mask data values that are nan; else the weights are wrong
++        mask = da.notnull()
++
++        sum_of_weights = self._reduce(mask, self.weights, dim=dim, skipna=False)
++
++        # 0-weights are not valid
++        valid_weights = sum_of_weights != 0.0
++
++        return sum_of_weights.where(valid_weights)
++
++    def _weighted_sum(
++        self,
++        da: "DataArray",
++        dim: Optional[Union[Hashable, Iterable[Hashable]]] = None,
++        skipna: Optional[bool] = None,
++    ) -> "DataArray":
++        """Reduce a DataArray by a by a weighted ``sum`` along some dimension(s)."""
++
++        return self._reduce(da, self.weights, dim=dim, skipna=skipna)
++
++    def _weighted_mean(
++        self,
++        da: "DataArray",
++        dim: Optional[Union[Hashable, Iterable[Hashable]]] = None,
++        skipna: Optional[bool] = None,
++    ) -> "DataArray":
++        """Reduce a DataArray by a weighted ``mean`` along some dimension(s)."""
++
++        weighted_sum = self._weighted_sum(da, dim=dim, skipna=skipna)
++
++        sum_of_weights = self._sum_of_weights(da, dim=dim)
++
++        return weighted_sum / sum_of_weights
++
++    def _implementation(self, func, dim, **kwargs):
++
++        raise NotImplementedError("Use `Dataset.weighted` or `DataArray.weighted`")
++
++    def sum_of_weights(
++        self,
++        dim: Optional[Union[Hashable, Iterable[Hashable]]] = None,
++        keep_attrs: Optional[bool] = None,
++    ) -> Union["DataArray", "Dataset"]:
++
++        return self._implementation(
++            self._sum_of_weights, dim=dim, keep_attrs=keep_attrs
++        )
++
++    def sum(
++        self,
++        dim: Optional[Union[Hashable, Iterable[Hashable]]] = None,
++        skipna: Optional[bool] = None,
++        keep_attrs: Optional[bool] = None,
++    ) -> Union["DataArray", "Dataset"]:
++
++        return self._implementation(
++            self._weighted_sum, dim=dim, skipna=skipna, keep_attrs=keep_attrs
++        )
++
++    def mean(
++        self,
++        dim: Optional[Union[Hashable, Iterable[Hashable]]] = None,
++        skipna: Optional[bool] = None,
++        keep_attrs: Optional[bool] = None,
++    ) -> Union["DataArray", "Dataset"]:
++
++        return self._implementation(
++            self._weighted_mean, dim=dim, skipna=skipna, keep_attrs=keep_attrs
++        )
++
++    def __repr__(self):
++        """provide a nice str repr of our Weighted object"""
++
++        klass = self.__class__.__name__
++        weight_dims = ", ".join(self.weights.dims)
++        return f"{klass} with weights along dimensions: {weight_dims}"
++
++
++class DataArrayWeighted(Weighted):
++    def _implementation(self, func, dim, **kwargs):
++
++        keep_attrs = kwargs.pop("keep_attrs")
++        if keep_attrs is None:
++            keep_attrs = _get_keep_attrs(default=False)
++
++        weighted = func(self.obj, dim=dim, **kwargs)
++
++        if keep_attrs:
++            weighted.attrs = self.obj.attrs
++
++        return weighted
++
++
++class DatasetWeighted(Weighted):
++    def _implementation(self, func, dim, **kwargs) -> "Dataset":
++
++        return self.obj.map(func, dim=dim, **kwargs)
++
++
++def _inject_docstring(cls, cls_name):
++
++    cls.sum_of_weights.__doc__ = _SUM_OF_WEIGHTS_DOCSTRING.format(cls=cls_name)
++
++    cls.sum.__doc__ = _WEIGHTED_REDUCE_DOCSTRING_TEMPLATE.format(
++        cls=cls_name, fcn="sum", on_zero="0"
++    )
++
++    cls.mean.__doc__ = _WEIGHTED_REDUCE_DOCSTRING_TEMPLATE.format(
++        cls=cls_name, fcn="mean", on_zero="NaN"
++    )
++
++
++_inject_docstring(DataArrayWeighted, "DataArray")
++_inject_docstring(DatasetWeighted, "Dataset")

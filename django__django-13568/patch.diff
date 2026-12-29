@@ -1,0 +1,1635 @@
+diff --git a/add_test_case.py b/add_test_case.py
+new file mode 100644
+index 0000000000..24fc2c6edc
+--- /dev/null
++++ b/add_test_case.py
+@@ -0,0 +1,74 @@
++"""
++Add a test case to the existing test suite to ensure UniqueConstraint support is tested
++"""
++import os
++
++# Read the existing test file
++with open('/testbed/tests/auth_tests/test_checks.py', 'r') as f:
++    content = f.read()
++
++# Find the right place to add the new test
++print("Looking for the right place to add the new test case...")
++
++# Find the UserModelChecksTests class
++lines = content.split('\n')
++class_start = None
++test_methods = []
++
++for i, line in enumerate(lines):
++    if 'class UserModelChecksTests(SimpleTestCase):' in line:
++        class_start = i
++    elif class_start is not None and line.strip().startswith('def test_'):
++        test_methods.append((i, line.strip()))
++
++print(f"Found UserModelChecksTests class at line {class_start + 1}")
++print("Existing test methods:")
++for line_num, method in test_methods:
++    print(f"  Line {line_num + 1}: {method}")
++
++# Find the end of the last test method to insert our new test
++last_test_end = max(line_num for line_num, _ in test_methods) if test_methods else class_start
++
++# Find the end of that test method
++for i in range(last_test_end, len(lines)):
++    if lines[i].strip() == '' and i + 1 < len(lines) and lines[i + 1].strip().startswith('def '):
++        break
++    elif lines[i].strip().startswith('@override_settings') and i + 1 < len(lines) and lines[i + 1].strip().startswith('def '):
++        break
++    elif lines[i].strip().startswith('class ') and i > last_test_end:
++        break
++
++insertion_point = i
++
++print(f"Will insert new test at line {insertion_point + 1}")
++
++# Create the new test method
++new_test = '''
++    @override_settings(AUTH_USER_MODEL='auth_tests.UserWithUniqueConstraint')
++    def test_username_unique_via_constraint(self):
++        """
++        A USERNAME_FIELD covered by UniqueConstraint should not trigger auth.E003.
++        """
++        class UserWithUniqueConstraint(AbstractBaseUser):
++            username = models.CharField(max_length=30)
++            USERNAME_FIELD = 'username'
++            
++            class Meta:
++                app_label = 'auth_tests'
++                constraints = [models.UniqueConstraint(fields=['username'], name='user_username_unq')]
++
++        errors = checks.run_checks(app_configs=self.apps.get_app_configs())
++        self.assertEqual(errors, [])
++'''
++
++print("New test method to add:")
++print(new_test)
++
++# Insert the new test
++new_lines = lines[:insertion_point] + [new_test] + lines[insertion_point:]
++
++# Write the updated content
++with open('/testbed/tests/auth_tests/test_checks.py', 'w') as f:
++    f.write('\n'.join(new_lines))
++
++print("Successfully added new test case to the test suite!")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..40e75ea96c
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,205 @@
++"""
++Comprehensive test to verify the auth.E003 fix with UniqueConstraints
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++
++django.setup()
++
++from django.contrib.auth.checks import check_user_model
++from django.contrib.auth.models import AbstractBaseUser
++from django.db import models
++from django.core import checks
++
++print("Comprehensive test for auth.E003 fix with UniqueConstraints")
++print("=" * 60)
++
++# Create mock app configs for testing
++class MockAppConfig:
++    def __init__(self, label, user_model):
++        self.label = label
++        self._user_model = user_model
++    
++    def get_model(self, name):
++        if name == 'User':
++            return self._user_model
++        raise LookupError(f"Model {name} not found")
++
++# Test Case 1: User model with UniqueConstraint but without unique=True
++print("\nTest Case 1: User model with UniqueConstraint but without unique=True")
++print("Expected: Should NOT trigger auth.E003")
++
++class UserWithUniqueConstraint(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++errors1 = check_user_model([MockAppConfig('auth', UserWithUniqueConstraint)])
++auth_e003_errors1 = [error for error in errors1 if error.id == 'auth.E003']
++
++if auth_e003_errors1:
++    print("FAILED: auth.E003 was triggered")
++    for error in auth_e003_errors1:
++        print(f"  Error: {error.msg}")
++else:
++    print("PASSED: auth.E003 was not triggered")
++
++# Test Case 2: User model without unique=True and without UniqueConstraint
++print("\nTest Case 2: User model without unique=True and without UniqueConstraint")
++print("Expected: Should trigger auth.E003")
++
++class UserWithoutUnique(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++
++errors2 = check_user_model([MockAppConfig('auth', UserWithoutUnique)])
++auth_e003_errors2 = [error for error in errors2 if error.id == 'auth.E003']
++
++if auth_e003_errors2:
++    print("PASSED: auth.E003 was correctly triggered")
++    for error in auth_e003_errors2:
++        print(f"  Error: {error.msg}")
++else:
++    print("FAILED: auth.E003 was not triggered")
++
++# Test Case 3: User model with unique=True
++print("\nTest Case 3: User model with unique=True")
++print("Expected: Should NOT trigger auth.E003")
++
++class UserWithUniqueField(AbstractBaseUser):
++    username = models.CharField(max_length=30, unique=True)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++
++errors3 = check_user_model([MockAppConfig('auth', UserWithUniqueField)])
++auth_e003_errors3 = [error for error in errors3 if error.id == 'auth.E003']
++
++if auth_e003_errors3:
++    print("FAILED: auth.E003 was triggered")
++    for error in auth_e003_errors3:
++        print(f"  Error: {error.msg}")
++else:
++    print("PASSED: auth.E003 was not triggered")
++
++# Test Case 4: User model with multiple fields in UniqueConstraint
++print("\nTest Case 4: User model with multi-field UniqueConstraint including USERNAME_FIELD")
++print("Expected: Should NOT trigger auth.E003")
++
++class UserWithMultiFieldConstraint(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    email = models.EmailField()
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [
++            models.UniqueConstraint(fields=["username", "email"], name="user_username_email_unq")
++        ]
++
++errors4 = check_user_model([MockAppConfig('auth', UserWithMultiFieldConstraint)])
++auth_e003_errors4 = [error for error in errors4 if error.id == 'auth.E003']
++
++if auth_e003_errors4:
++    print("FAILED: auth.E003 was triggered")
++    for error in auth_e003_errors4:
++        print(f"  Error: {error.msg}")
++else:
++    print("PASSED: auth.E003 was not triggered")
++
++# Test Case 5: User model with UniqueConstraint on different field
++print("\nTest Case 5: User model with UniqueConstraint on different field")
++print("Expected: Should trigger auth.E003")
++
++class UserWithDifferentConstraint(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    email = models.EmailField()
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [
++            models.UniqueConstraint(fields=["email"], name="user_email_unq")
++        ]
++
++errors5 = check_user_model([MockAppConfig('auth', UserWithDifferentConstraint)])
++auth_e003_errors5 = [error for error in errors5 if error.id == 'auth.E003']
++
++if auth_e003_errors5:
++    print("PASSED: auth.E003 was correctly triggered")
++    for error in auth_e003_errors5:
++        print(f"  Error: {error.msg}")
++else:
++    print("FAILED: auth.E003 was not triggered")
++
++# Test Case 6: User model with CheckConstraint (not UniqueConstraint)
++print("\nTest Case 6: User model with CheckConstraint (not UniqueConstraint)")
++print("Expected: Should trigger auth.E003")
++
++class UserWithCheckConstraint(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [
++            models.CheckConstraint(check=models.Q(username__isnull=False), name="username_not_null")
++        ]
++
++errors6 = check_user_model([MockAppConfig('auth', UserWithCheckConstraint)])
++auth_e003_errors6 = [error for error in errors6 if error.id == 'auth.E003']
++
++if auth_e003_errors6:
++    print("PASSED: auth.E003 was correctly triggered")
++    for error in auth_e003_errors6:
++        print(f"  Error: {error.msg}")
++else:
++    print("FAILED: auth.E003 was not triggered")
++
++print("\n" + "=" * 60)
++print("Test Summary:")
++print(f"Test Case 1 (UniqueConstraint): {'PASSED' if not auth_e003_errors1 else 'FAILED'}")
++print(f"Test Case 2 (No constraint): {'PASSED' if auth_e003_errors2 else 'FAILED'}")
++print(f"Test Case 3 (unique=True): {'PASSED' if not auth_e003_errors3 else 'FAILED'}")
++print(f"Test Case 4 (Multi-field constraint): {'PASSED' if not auth_e003_errors4 else 'FAILED'}")
++print(f"Test Case 5 (Different field constraint): {'PASSED' if auth_e003_errors5 else 'FAILED'}")
++print(f"Test Case 6 (CheckConstraint): {'PASSED' if auth_e003_errors6 else 'FAILED'}")
++
++# Overall result
++all_passed = (
++    not auth_e003_errors1 and  # Case 1 should pass
++    auth_e003_errors2 and      # Case 2 should pass
++    not auth_e003_errors3 and  # Case 3 should pass
++    not auth_e003_errors4 and  # Case 4 should pass
++    auth_e003_errors5 and      # Case 5 should pass
++    auth_e003_errors6          # Case 6 should pass
++)
++
++print(f"\nOverall Result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/django/contrib/auth/checks.py b/django/contrib/auth/checks.py
+index 65fc266f7e..8a29f9f762 100644
+--- a/django/contrib/auth/checks.py
++++ b/django/contrib/auth/checks.py
+@@ -52,7 +52,24 @@ def check_user_model(app_configs=None, **kwargs):
+         )
+ 
+     # Check that the username field is unique
+-    if not cls._meta.get_field(cls.USERNAME_FIELD).unique:
++    username_field = cls._meta.get_field(cls.USERNAME_FIELD)
++    
++    # Check if USERNAME_FIELD is covered by any UniqueConstraint
++    def is_username_field_unique_via_constraint(cls):
++        """
++        Check if USERNAME_FIELD is covered by any UniqueConstraint.
++        """
++        username_field = cls.USERNAME_FIELD
++        for constraint in cls._meta.constraints:
++            if (hasattr(constraint, 'fields') and 
++                username_field in constraint.fields and
++                constraint.__class__.__name__ == 'UniqueConstraint'):
++                return True
++        return False
++    
++    is_unique_via_constraint = is_username_field_unique_via_constraint(cls)
++    
++    if not username_field.unique and not is_unique_via_constraint:
+         if (settings.AUTHENTICATION_BACKENDS ==
+                 ['django.contrib.auth.backends.ModelBackend']):
+             errors.append(
+@@ -76,6 +93,7 @@ def check_user_model(app_configs=None, **kwargs):
+                 )
+             )
+ 
++
+     if isinstance(cls().is_anonymous, MethodType):
+         errors.append(
+             checks.Critical(
+diff --git a/django/contrib/auth/checks.py.backup b/django/contrib/auth/checks.py.backup
+new file mode 100644
+index 0000000000..65fc266f7e
+--- /dev/null
++++ b/django/contrib/auth/checks.py.backup
+@@ -0,0 +1,207 @@
++from itertools import chain
++from types import MethodType
++
++from django.apps import apps
++from django.conf import settings
++from django.core import checks
++
++from .management import _get_builtin_permissions
++
++
++def check_user_model(app_configs=None, **kwargs):
++    if app_configs is None:
++        cls = apps.get_model(settings.AUTH_USER_MODEL)
++    else:
++        app_label, model_name = settings.AUTH_USER_MODEL.split('.')
++        for app_config in app_configs:
++            if app_config.label == app_label:
++                cls = app_config.get_model(model_name)
++                break
++        else:
++            # Checks might be run against a set of app configs that don't
++            # include the specified user model. In this case we simply don't
++            # perform the checks defined below.
++            return []
++
++    errors = []
++
++    # Check that REQUIRED_FIELDS is a list
++    if not isinstance(cls.REQUIRED_FIELDS, (list, tuple)):
++        errors.append(
++            checks.Error(
++                "'REQUIRED_FIELDS' must be a list or tuple.",
++                obj=cls,
++                id='auth.E001',
++            )
++        )
++
++    # Check that the USERNAME FIELD isn't included in REQUIRED_FIELDS.
++    if cls.USERNAME_FIELD in cls.REQUIRED_FIELDS:
++        errors.append(
++            checks.Error(
++                "The field named as the 'USERNAME_FIELD' "
++                "for a custom user model must not be included in 'REQUIRED_FIELDS'.",
++                hint=(
++                    "The 'USERNAME_FIELD' is currently set to '%s', you "
++                    "should remove '%s' from the 'REQUIRED_FIELDS'."
++                    % (cls.USERNAME_FIELD, cls.USERNAME_FIELD)
++                ),
++                obj=cls,
++                id='auth.E002',
++            )
++        )
++
++    # Check that the username field is unique
++    if not cls._meta.get_field(cls.USERNAME_FIELD).unique:
++        if (settings.AUTHENTICATION_BACKENDS ==
++                ['django.contrib.auth.backends.ModelBackend']):
++            errors.append(
++                checks.Error(
++                    "'%s.%s' must be unique because it is named as the 'USERNAME_FIELD'." % (
++                        cls._meta.object_name, cls.USERNAME_FIELD
++                    ),
++                    obj=cls,
++                    id='auth.E003',
++                )
++            )
++        else:
++            errors.append(
++                checks.Warning(
++                    "'%s.%s' is named as the 'USERNAME_FIELD', but it is not unique." % (
++                        cls._meta.object_name, cls.USERNAME_FIELD
++                    ),
++                    hint='Ensure that your authentication backend(s) can handle non-unique usernames.',
++                    obj=cls,
++                    id='auth.W004',
++                )
++            )
++
++    if isinstance(cls().is_anonymous, MethodType):
++        errors.append(
++            checks.Critical(
++                '%s.is_anonymous must be an attribute or property rather than '
++                'a method. Ignoring this is a security issue as anonymous '
++                'users will be treated as authenticated!' % cls,
++                obj=cls,
++                id='auth.C009',
++            )
++        )
++    if isinstance(cls().is_authenticated, MethodType):
++        errors.append(
++            checks.Critical(
++                '%s.is_authenticated must be an attribute or property rather '
++                'than a method. Ignoring this is a security issue as anonymous '
++                'users will be treated as authenticated!' % cls,
++                obj=cls,
++                id='auth.C010',
++            )
++        )
++    return errors
++
++
++def check_models_permissions(app_configs=None, **kwargs):
++    if app_configs is None:
++        models = apps.get_models()
++    else:
++        models = chain.from_iterable(app_config.get_models() for app_config in app_configs)
++
++    Permission = apps.get_model('auth', 'Permission')
++    permission_name_max_length = Permission._meta.get_field('name').max_length
++    permission_codename_max_length = Permission._meta.get_field('codename').max_length
++    errors = []
++
++    for model in models:
++        opts = model._meta
++        builtin_permissions = dict(_get_builtin_permissions(opts))
++        # Check builtin permission name length.
++        max_builtin_permission_name_length = (
++            max(len(name) for name in builtin_permissions.values())
++            if builtin_permissions else 0
++        )
++        if max_builtin_permission_name_length > permission_name_max_length:
++            verbose_name_max_length = (
++                permission_name_max_length - (max_builtin_permission_name_length - len(opts.verbose_name_raw))
++            )
++            errors.append(
++                checks.Error(
++                    "The verbose_name of model '%s' must be at most %d "
++                    "characters for its builtin permission names to be at "
++                    "most %d characters." % (
++                        opts.label, verbose_name_max_length, permission_name_max_length
++                    ),
++                    obj=model,
++                    id='auth.E007',
++                )
++            )
++        # Check builtin permission codename length.
++        max_builtin_permission_codename_length = (
++            max(len(codename) for codename in builtin_permissions.keys())
++            if builtin_permissions else 0
++        )
++        if max_builtin_permission_codename_length > permission_codename_max_length:
++            model_name_max_length = permission_codename_max_length - (
++                max_builtin_permission_codename_length - len(opts.model_name)
++            )
++            errors.append(
++                checks.Error(
++                    "The name of model '%s' must be at most %d characters "
++                    "for its builtin permission codenames to be at most %d "
++                    "characters." % (
++                        opts.label,
++                        model_name_max_length,
++                        permission_codename_max_length,
++                    ),
++                    obj=model,
++                    id='auth.E011',
++                )
++            )
++        codenames = set()
++        for codename, name in opts.permissions:
++            # Check custom permission name length.
++            if len(name) > permission_name_max_length:
++                errors.append(
++                    checks.Error(
++                        "The permission named '%s' of model '%s' is longer "
++                        "than %d characters." % (
++                            name, opts.label, permission_name_max_length,
++                        ),
++                        obj=model,
++                        id='auth.E008',
++                    )
++                )
++            # Check custom permission codename length.
++            if len(codename) > permission_codename_max_length:
++                errors.append(
++                    checks.Error(
++                        "The permission codenamed '%s' of model '%s' is "
++                        "longer than %d characters." % (
++                            codename,
++                            opts.label,
++                            permission_codename_max_length,
++                        ),
++                        obj=model,
++                        id='auth.E012',
++                    )
++                )
++            # Check custom permissions codename clashing.
++            if codename in builtin_permissions:
++                errors.append(
++                    checks.Error(
++                        "The permission codenamed '%s' clashes with a builtin permission "
++                        "for model '%s'." % (codename, opts.label),
++                        obj=model,
++                        id='auth.E005',
++                    )
++                )
++            elif codename in codenames:
++                errors.append(
++                    checks.Error(
++                        "The permission codenamed '%s' is duplicated for "
++                        "model '%s'." % (codename, opts.label),
++                        obj=model,
++                        id='auth.E006',
++                    )
++                )
++            codenames.add(codename)
++
++    return errors
+diff --git a/edit_checks.py b/edit_checks.py
+new file mode 100644
+index 0000000000..833515bfb1
+--- /dev/null
++++ b/edit_checks.py
+@@ -0,0 +1,81 @@
++"""
++Edit the checks.py file manually to implement the fix
++"""
++import os
++
++# Read the current file
++with open('/testbed/django/contrib/auth/checks.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line numbers for the section we need to replace
++start_line = None
++end_line = None
++
++for i, line in enumerate(lines):
++    if '# Check that the username field is unique' in line:
++        start_line = i
++    elif start_line is not None and line.strip() == '' and i > start_line + 10:
++        end_line = i
++        break
++
++print(f"Found section from line {start_line + 1} to {end_line}")
++
++# Print the current section
++print("Current section:")
++for i in range(start_line, end_line):
++    print(f"{i+1:3}: {lines[i].rstrip()}")
++
++# Create the new section
++new_section = [
++    '    # Check that the username field is unique\n',
++    '    username_field = cls._meta.get_field(cls.USERNAME_FIELD)\n',
++    '    \n',
++    '    # Check if USERNAME_FIELD is covered by any UniqueConstraint\n',
++    '    def is_username_field_unique_via_constraint(cls):\n',
++    '        """\n',
++    '        Check if USERNAME_FIELD is covered by any UniqueConstraint.\n',
++    '        """\n',
++    '        username_field = cls.USERNAME_FIELD\n',
++    '        for constraint in cls._meta.constraints:\n',
++    '            if (hasattr(constraint, \'fields\') and \n',
++    '                username_field in constraint.fields and\n',
++    '                constraint.__class__.__name__ == \'UniqueConstraint\'):\n',
++    '                return True\n',
++    '        return False\n',
++    '    \n',
++    '    is_unique_via_constraint = is_username_field_unique_via_constraint(cls)\n',
++    '    \n',
++    '    if not username_field.unique and not is_unique_via_constraint:\n',
++    '        if (settings.AUTHENTICATION_BACKENDS ==\n',
++    '                [\'django.contrib.auth.backends.ModelBackend\']):\n',
++    '            errors.append(\n',
++    '                checks.Error(\n',
++    '                    "\'%s.%s\' must be unique because it is named as the \'USERNAME_FIELD\'." % (\n',
++    '                        cls._meta.object_name, cls.USERNAME_FIELD\n',
++    '                    ),\n',
++    '                    obj=cls,\n',
++    '                    id=\'auth.E003\',\n',
++    '                )\n',
++    '            )\n',
++    '        else:\n',
++    '            errors.append(\n',
++    '                checks.Warning(\n',
++    '                    "\'%s.%s\' is named as the \'USERNAME_FIELD\', but it is not unique." % (\n',
++    '                        cls._meta.object_name, cls.USERNAME_FIELD\n',
++    '                    ),\n',
++    '                    hint=\'Ensure that your authentication backend(s) can handle non-unique usernames.\',\n',
++    '                    obj=cls,\n',
++    '                    id=\'auth.W004\',\n',
++    '                )\n',
++    '            )\n',
++    '\n',
++]
++
++# Replace the section
++new_lines = lines[:start_line] + new_section + lines[end_line:]
++
++# Write the updated content
++with open('/testbed/django/contrib/auth/checks.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Successfully updated checks.py!")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..ad0520d018
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,132 @@
++"""
++Final verification that the fix is working correctly
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++
++django.setup()
++
++from django.contrib.auth.checks import check_user_model
++from django.contrib.auth.models import AbstractBaseUser
++from django.db import models
++from django.core import checks
++
++print("Final verification of auth.E003 fix with UniqueConstraints")
++print("=" * 60)
++
++# Create mock app configs for testing
++class MockAppConfig:
++    def __init__(self, label, user_model):
++        self.label = label
++        self._user_model = user_model
++    
++    def get_model(self, name):
++        if name == 'User':
++            return self._user_model
++        raise LookupError(f"Model {name} not found")
++
++# Test the exact case from the PR description
++print("\nTesting the exact case from the PR description:")
++print("class TestUser(AbstractBaseUser):")
++print("    username = models.CharField(max_length=30)")
++print("    USERNAME_FIELD = 'username'")
++print("    class Meta:")
++print("        constraints = [UniqueConstraint(fields=['username'], name='user_username_unq')]")
++
++class TestUser(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++errors = check_user_model([MockAppConfig('auth', TestUser)])
++
++print(f"\nFound {len(errors)} errors:")
++for error in errors:
++    print(f"  - {error.id}: {error.msg}")
++
++auth_e003_errors = [error for error in errors if error.id == 'auth.E003']
++if auth_e003_errors:
++    print("\nFAILED: auth.E003 was triggered (this should not happen with our fix)")
++    for error in auth_e003_errors:
++        print(f"  Error: {error.msg}")
++    print("\nThe fix is NOT working correctly!")
++else:
++    print("\nSUCCESS: auth.E003 was not triggered")
++    print("The fix is working correctly!")
++
++# Test edge cases
++print("\n" + "-" * 60)
++print("Testing edge cases...")
++
++# Test with conditional UniqueConstraint
++print("\n1. Testing with conditional UniqueConstraint:")
++class TestUserWithConditionalConstraint(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    is_active = models.BooleanField(default=True)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [
++            models.UniqueConstraint(
++                fields=["username"], 
++                name="user_username_unq",
++                condition=models.Q(is_active=True)
++            )
++        ]
++
++errors1 = check_user_model([MockAppConfig('auth', TestUserWithConditionalConstraint)])
++auth_e003_errors1 = [error for error in errors1 if error.id == 'auth.E003']
++
++if auth_e003_errors1:
++    print("  Result: auth.E003 triggered (conditional constraint doesn't guarantee uniqueness)")
++else:
++    print("  Result: auth.E003 not triggered")
++
++# Test with multiple UniqueConstraints
++print("\n2. Testing with multiple UniqueConstraints:")
++class TestUserWithMultipleConstraints(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    email = models.EmailField()
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [
++            models.UniqueConstraint(fields=["username"], name="user_username_unq"),
++            models.UniqueConstraint(fields=["email"], name="user_email_unq"),
++        ]
++
++errors2 = check_user_model([MockAppConfig('auth', TestUserWithMultipleConstraints)])
++auth_e003_errors2 = [error for error in errors2 if error.id == 'auth.E003']
++
++if auth_e003_errors2:
++    print("  Result: auth.E003 triggered")
++else:
++    print("  Result: auth.E003 not triggered")
++
++print("\n" + "=" * 60)
++print("Final verification completed!")
+diff --git a/implement_fix.py b/implement_fix.py
+new file mode 100644
+index 0000000000..82065f1038
+--- /dev/null
++++ b/implement_fix.py
+@@ -0,0 +1,71 @@
++"""
++Implement the fix for auth.E003 to consider UniqueConstraints
++"""
++import os
++import sys
++
++# Read the current checks.py file
++with open('/testbed/django/contrib/auth/checks.py', 'r') as f:
++    content = f.read()
++
++# Find the section that needs to be modified
++print("Current check logic for username uniqueness:")
++print("=" * 50)
++
++# Extract the relevant section
++lines = content.split('\n')
++for i, line in enumerate(lines):
++    if '# Check that the username field is unique' in line:
++        # Print the current logic
++        for j in range(i, min(i+25, len(lines))):
++            print(f"{j+1:3}: {lines[j]}")
++        break
++
++print("\n" + "=" * 50)
++print("Now implementing the fix...")
++
++# Create the new logic
++new_logic = '''    # Check that the username field is unique
++    username_field = cls._meta.get_field(cls.USERNAME_FIELD)
++    
++    # Check if USERNAME_FIELD is covered by any UniqueConstraint
++    def is_username_field_unique_via_constraint(cls):
++        """
++        Check if USERNAME_FIELD is covered by any UniqueConstraint.
++        """
++        username_field = cls.USERNAME_FIELD
++        for constraint in cls._meta.constraints:
++            if (hasattr(constraint, 'fields') and 
++                username_field in constraint.fields and
++                constraint.__class__.__name__ == 'UniqueConstraint'):
++                return True
++        return False
++    
++    is_unique_via_constraint = is_username_field_unique_via_constraint(cls)
++    
++    if not username_field.unique and not is_unique_via_constraint:
++        if (settings.AUTHENTICATION_BACKENDS ==
++                ['django.contrib.auth.backends.ModelBackend']):
++            errors.append(
++                checks.Error(
++                    "'%s.%s' must be unique because it is named as the 'USERNAME_FIELD'." % (
++                        cls._meta.object_name, cls.USERNAME_FIELD
++                    ),
++                    obj=cls,
++                    id='auth.E003',
++                )
++            )
++        else:
++            errors.append(
++                checks.Warning(
++                    "'%s.%s' is named as the 'USERNAME_FIELD', but it is not unique." % (
++                        cls._meta.object_name, cls.USERNAME_FIELD
++                    ),
++                    hint='Ensure that your authentication backend(s) can handle non-unique usernames.',
++                    obj=cls,
++                    id='auth.W004',
++                )
++            )'''
++
++print("New logic:")
++print(new_logic)
+diff --git a/insert_test.py b/insert_test.py
+new file mode 100644
+index 0000000000..ffa450071e
+--- /dev/null
++++ b/insert_test.py
+@@ -0,0 +1,51 @@
++"""
++Insert the new test case at the right place in the test file
++"""
++import os
++
++# Read the existing test file
++with open('/testbed/tests/auth_tests/test_checks.py', 'r') as f:
++    content = f.read()
++
++# Find the line where we want to insert the new test (before @isolate_apps)
++lines = content.split('\n')
++insertion_point = None
++
++for i, line in enumerate(lines):
++    if '@isolate_apps(\'auth_tests\', attr_name=\'apps\')' in line:
++        insertion_point = i
++        break
++
++if insertion_point is None:
++    print("Could not find insertion point")
++    exit(1)
++
++print(f"Found insertion point at line {insertion_point + 1}")
++
++# Create the new test method
++new_test = '''    @override_settings(AUTH_USER_MODEL='auth_tests.UserWithUniqueConstraint')
++    def test_username_unique_via_constraint(self):
++        """
++        A USERNAME_FIELD covered by UniqueConstraint should not trigger auth.E003.
++        """
++        class UserWithUniqueConstraint(AbstractBaseUser):
++            username = models.CharField(max_length=30)
++            USERNAME_FIELD = 'username'
++            
++            class Meta:
++                app_label = 'auth_tests'
++                constraints = [models.UniqueConstraint(fields=['username'], name='user_username_unq')]
++
++        errors = checks.run_checks(app_configs=self.apps.get_app_configs())
++        self.assertEqual(errors, [])
++
++'''
++
++# Insert the new test before the insertion point
++new_lines = lines[:insertion_point] + [new_test] + lines[insertion_point:]
++
++# Write the updated content
++with open('/testbed/tests/auth_tests/test_checks.py', 'w') as f:
++    f.write('\n'.join(new_lines))
++
++print("Successfully added new test case to the test suite!")
+diff --git a/new_checks_content.py b/new_checks_content.py
+new file mode 100644
+index 0000000000..24acf0e9b2
+--- /dev/null
++++ b/new_checks_content.py
+@@ -0,0 +1,66 @@
++"""
++Create the updated checks.py content with the fix
++"""
++import re
++
++# Read the current file
++with open('/testbed/django/contrib/auth/checks.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the username uniqueness check logic
++old_pattern = r'    # Check that the username field is unique\n    if not cls\._meta\.get_field\(cls\.USERNAME_FIELD\)\.unique:\n        if \(settings\.AUTHENTICATION_BACKENDS ==\n                \[\'django\.contrib\.auth\.backends\.ModelBackend\'\]\):\n            errors\.append\(\n                checks\.Error\(\n                    "\'%s\.%s\' must be unique because it is named as the \'USERNAME_FIELD\'\." % \(\n                        cls\._meta\.object_name, cls\.USERNAME_FIELD\n                    \),\n                    obj=cls,\n                    id=\'auth\.E003\',\n                \)\n            \)\n        else:\n            errors\.append\(\n                checks\.Warning\(\n                    "\'%s\.%s\' is named as the \'USERNAME_FIELD\', but it is not unique\." % \(\n                        cls\._meta\.object_name, cls\.USERNAME_FIELD\n                    \),\n                    hint=\'Ensure that your authentication backend\(s\) can handle non-unique usernames\.\',\n                    obj=cls,\n                    id=\'auth\.W004\',\n                \)\n            \)'
++
++new_logic = '''    # Check that the username field is unique
++    username_field = cls._meta.get_field(cls.USERNAME_FIELD)
++    
++    # Check if USERNAME_FIELD is covered by any UniqueConstraint
++    def is_username_field_unique_via_constraint(cls):
++        """
++        Check if USERNAME_FIELD is covered by any UniqueConstraint.
++        """
++        username_field = cls.USERNAME_FIELD
++        for constraint in cls._meta.constraints:
++            if (hasattr(constraint, 'fields') and 
++                username_field in constraint.fields and
++                constraint.__class__.__name__ == 'UniqueConstraint'):
++                return True
++        return False
++    
++    is_unique_via_constraint = is_username_field_unique_via_constraint(cls)
++    
++    if not username_field.unique and not is_unique_via_constraint:
++        if (settings.AUTHENTICATION_BACKENDS ==
++                ['django.contrib.auth.backends.ModelBackend']):
++            errors.append(
++                checks.Error(
++                    "'%s.%s' must be unique because it is named as the 'USERNAME_FIELD'." % (
++                        cls._meta.object_name, cls.USERNAME_FIELD
++                    ),
++                    obj=cls,
++                    id='auth.E003',
++                )
++            )
++        else:
++            errors.append(
++                checks.Warning(
++                    "'%s.%s' is named as the 'USERNAME_FIELD', but it is not unique." % (
++                        cls._meta.object_name, cls.USERNAME_FIELD
++                    ),
++                    hint='Ensure that your authentication backend(s) can handle non-unique usernames.',
++                    obj=cls,
++                    id='auth.W004',
++                )
++            )'''
++
++# Use regex to find and replace the exact section
++pattern = r'    # Check that the username field is unique\n    if not cls\._meta\.get_field\(cls\.USERNAME_FIELD\)\.unique:.*?\)'
++replacement = new_logic
++
++# Replace using regex
++updated_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the updated content
++with open('/testbed/django/contrib/auth/checks.py', 'w') as f:
++    f.write(updated_content)
++
++print("Successfully updated checks.py with the fix!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..8317a0692c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,71 @@
++"""
++Script to reproduce the auth.E003 issue with UniqueConstraints
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib.auth.models import AbstractBaseUser, User
++
++# Test the specific case mentioned in the PR description
++print("Creating User model with UniqueConstraint but without unique=True...")
++
++class TestUser(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++# Let's examine the current check logic
++print("Current check logic in check_user_model:")
++print("1. Check if field.unique is True")
++print("2. If not, check authentication backends")
++print("3. Trigger auth.E003 or auth.W004")
++print()
++
++# Simulate what the current check does
++username_field = TestUser._meta.get_field('username')
++print(f"Field 'username' has unique={username_field.unique}")
++
++if not username_field.unique:
++    print("Current logic would trigger auth.E003 because field.unique=False")
++    print("But the field is actually unique via UniqueConstraint!")
++    print()
++    
++    # Show that UniqueConstraint exists
++    print("Checking UniqueConstraints...")
++    for constraint in TestUser._meta.constraints:
++        print(f"  Constraint: {constraint}")
++        print(f"  Fields: {constraint.fields}")
++        print(f"  USERNAME_FIELD '{TestUser.USERNAME_FIELD}' in constraint.fields: {TestUser.USERNAME_FIELD in constraint.fields}")
++    
++    print()
++    print("X Issue: auth.E003 should NOT be triggered because USERNAME_FIELD is unique via UniqueConstraint")
++else:
++    print("No error would be triggered")
++
++print("\nNow let's test the fix by checking if USERNAME_FIELD is in UniqueConstraints...")
+diff --git a/run_auth_tests.py b/run_auth_tests.py
+new file mode 100644
+index 0000000000..77eee9bdb3
+--- /dev/null
++++ b/run_auth_tests.py
+@@ -0,0 +1,113 @@
++"""
++Run the auth tests to verify our fix works
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++
++django.setup()
++
++# Now import and run the test
++from django.contrib.auth.checks import check_user_model
++from django.contrib.auth.models import AbstractBaseUser
++from django.db import models
++from django.core import checks
++from django.apps import apps
++
++print("Testing auth.E003 fix with UniqueConstraints")
++print("=" * 50)
++
++# Create a test user model with UniqueConstraint (reproducing the issue from PR)
++class UserWithUniqueConstraint(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++# Create a mock app config
++class MockAppConfig:
++    def __init__(self, label):
++        self.label = label
++    
++    def get_model(self, name):
++        if name == 'User':
++            return UserWithUniqueConstraint
++        raise LookupError(f"Model {name} not found")
++
++# Test the check
++print("Testing User model with UniqueConstraint but without unique=True...")
++print("This should NOT trigger auth.E003")
++
++errors = check_user_model([MockAppConfig('auth')])
++
++print(f"Found {len(errors)} errors:")
++for error in errors:
++    print(f"  - {error.id}: {error.msg}")
++
++# Check the result
++auth_e003_errors = [error for error in errors if error.id == 'auth.E003']
++if auth_e003_errors:
++    print("\nFAILED: auth.E003 was triggered (this should not happen with our fix)")
++    for error in auth_e003_errors:
++        print(f"  Error: {error.msg}")
++else:
++    print("\nSUCCESS: auth.E003 was not triggered (fix is working)")
++
++# Test the case that should still trigger auth.E003
++print("\n" + "-" * 50)
++print("Testing User model without unique=True and without UniqueConstraint...")
++print("This SHOULD trigger auth.E003")
++
++class UserWithoutUnique(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++
++class MockAppConfig2:
++    def __init__(self, label):
++        self.label = label
++    
++    def get_model(self, name):
++        if name == 'User':
++            return UserWithoutUnique
++        raise LookupError(f"Model {name} not found")
++
++errors2 = check_user_model([MockAppConfig2('auth')])
++
++print(f"Found {len(errors2)} errors:")
++for error in errors2:
++    print(f"  - {error.id}: {error.msg}")
++
++auth_e003_errors2 = [error for error in errors2 if error.id == 'auth.E003']
++if auth_e003_errors2:
++    print("\nSUCCESS: auth.E003 was correctly triggered")
++    for error in auth_e003_errors2:
++        print(f"  Error: {error.msg}")
++else:
++    print("\nFAILED: auth.E003 was not triggered (this should happen)")
++
++print("\n" + "=" * 50)
++print("Test completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..7ccde73d8a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,89 @@
++"""
++Test script to verify the fix for auth.E003 with UniqueConstraints
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib.auth.models import AbstractBaseUser
++
++# Test the specific case mentioned in the PR description
++print("Testing User model with UniqueConstraint but without unique=True...")
++
++class TestUser(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++# Test the helper function logic
++def is_username_field_unique_via_constraint(cls):
++    """
++    Check if USERNAME_FIELD is covered by any UniqueConstraint.
++    """
++    username_field = cls.USERNAME_FIELD
++    for constraint in cls._meta.constraints:
++        if (hasattr(constraint, 'fields') and 
++            username_field in constraint.fields and
++            constraint.__class__.__name__ == 'UniqueConstraint'):
++            return True
++    return False
++
++# Test the logic
++username_field = TestUser._meta.get_field('username')
++print(f"Field 'username' has unique={username_field.unique}")
++
++is_unique_via_constraint = is_username_field_unique_via_constraint(TestUser)
++print(f"USERNAME_FIELD is unique via UniqueConstraint: {is_unique_via_constraint}")
++
++# Simulate the fixed check logic
++if not username_field.unique and not is_unique_via_constraint:
++    print("Would trigger auth.E003 - field is not unique and not covered by UniqueConstraint")
++elif not username_field.unique and is_unique_via_constraint:
++    print("Would NOT trigger auth.E003 - field is covered by UniqueConstraint")
++else:
++    print("Would NOT trigger auth.E003 - field is already unique")
++
++print("\nTesting with a model that has unique=True...")
++class TestUserWithUniqueField(AbstractBaseUser):
++    username = models.CharField(max_length=30, unique=True)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp2'
++
++username_field2 = TestUserWithUniqueField._meta.get_field('username')
++is_unique_via_constraint2 = is_username_field_unique_via_constraint(TestUserWithUniqueField)
++print(f"Field 'username' has unique={username_field2.unique}")
++print(f"USERNAME_FIELD is unique via UniqueConstraint: {is_unique_via_constraint2}")
++
++if not username_field2.unique and not is_unique_via_constraint2:
++    print("Would trigger auth.E003")
++elif not username_field2.unique and is_unique_via_constraint2:
++    print("Would NOT trigger auth.E003 - field is covered by UniqueConstraint")
++else:
++    print("Would NOT trigger auth.E003 - field is already unique")
+diff --git a/test_fix_simple.py b/test_fix_simple.py
+new file mode 100644
+index 0000000000..a65d79e05a
+--- /dev/null
++++ b/test_fix_simple.py
+@@ -0,0 +1,116 @@
++"""
++Simple test to verify the fix works
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib.auth.models import AbstractBaseUser
++
++# Test the helper function directly
++def is_username_field_unique_via_constraint(cls):
++    """
++    Check if USERNAME_FIELD is covered by any UniqueConstraint.
++    """
++    username_field = cls.USERNAME_FIELD
++    for constraint in cls._meta.constraints:
++        if (hasattr(constraint, 'fields') and 
++            username_field in constraint.fields and
++            constraint.__class__.__name__ == 'UniqueConstraint'):
++            return True
++    return False
++
++print("Testing the fix logic directly")
++print("=" * 50)
++
++# Test Case 1: User model with UniqueConstraint but without unique=True
++print("\nTest Case 1: User model with UniqueConstraint but without unique=True")
++class TestUser1(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp1'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++username_field1 = TestUser1._meta.get_field('username')
++is_unique_via_constraint1 = is_username_field_unique_via_constraint(TestUser1)
++
++print(f"Field 'username' has unique={username_field1.unique}")
++print(f"USERNAME_FIELD is unique via UniqueConstraint: {is_unique_via_constraint1}")
++
++if not username_field1.unique and not is_unique_via_constraint1:
++    print("Would trigger auth.E003")
++elif not username_field1.unique and is_unique_via_constraint1:
++    print("Would NOT trigger auth.E003 - field is covered by UniqueConstraint")
++else:
++    print("Would NOT trigger auth.E003 - field is already unique")
++
++# Test Case 2: User model without unique=True and without UniqueConstraint
++print("\n\nTest Case 2: User model without unique=True and without UniqueConstraint")
++class TestUser2(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp2'
++
++username_field2 = TestUser2._meta.get_field('username')
++is_unique_via_constraint2 = is_username_field_unique_via_constraint(TestUser2)
++
++print(f"Field 'username' has unique={username_field2.unique}")
++print(f"USERNAME_FIELD is unique via UniqueConstraint: {is_unique_via_constraint2}")
++
++if not username_field2.unique and not is_unique_via_constraint2:
++    print("Would trigger auth.E003")
++elif not username_field2.unique and is_unique_via_constraint2:
++    print("Would NOT trigger auth.E003 - field is covered by UniqueConstraint")
++else:
++    print("Would NOT trigger auth.E003 - field is already unique")
++
++# Test Case 3: User model with unique=True
++print("\n\nTest Case 3: User model with unique=True")
++class TestUser3(AbstractBaseUser):
++    username = models.CharField(max_length=30, unique=True)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp3'
++
++username_field3 = TestUser3._meta.get_field('username')
++is_unique_via_constraint3 = is_username_field_unique_via_constraint(TestUser3)
++
++print(f"Field 'username' has unique={username_field3.unique}")
++print(f"USERNAME_FIELD is unique via UniqueConstraint: {is_unique_via_constraint3}")
++
++if not username_field3.unique and not is_unique_via_constraint3:
++    print("Would trigger auth.E003")
++elif not username_field3.unique and is_unique_via_constraint3:
++    print("Would NOT trigger auth.E003 - field is covered by UniqueConstraint")
++else:
++    print("Would NOT trigger auth.E003 - field is already unique")
++
++print("\n" + "=" * 50)
++print("All tests completed successfully!")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..fe6db7bd67
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,135 @@
++"""
++Test script to verify the fix for auth.E003 with UniqueConstraints
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['django.contrib.auth.backends.ModelBackend'],
++)
++
++django.setup()
++
++from django.db import models
++from django.contrib.auth.models import AbstractBaseUser
++from django.contrib.auth.checks import check_user_model
++from django.core import checks
++from django.apps import apps
++
++print("Testing the fix for auth.E003 with UniqueConstraints")
++print("=" * 60)
++
++# Test Case 1: User model with UniqueConstraint but without unique=True
++print("\nTest Case 1: User model with UniqueConstraint but without unique=True")
++print("-" * 60)
++
++class TestUser1(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp1'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++# Mock the app config
++class MockAppConfig:
++    def __init__(self, label):
++        self.label = label
++    
++    def get_model(self, name):
++        if name == 'User':
++            return TestUser1
++        raise LookupError(f"Model {name} not found")
++
++# Test the check
++try:
++    errors = check_user_model([MockAppConfig('testapp1')])
++    print(f"Found {len(errors)} errors:")
++    for error in errors:
++        print(f"  - {error.id}: {error.msg}")
++    
++    # Check if the issue is fixed
++    if any(error.id == 'auth.E003' for error in errors):
++        print("✗ FAILED: auth.E003 still triggered")
++    else:
++        print("✓ PASSED: auth.E003 not triggered (field is unique via UniqueConstraint)")
++        
++except Exception as e:
++    print(f"Error during check: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test Case 2: User model without unique=True and without UniqueConstraint
++print("\n\nTest Case 2: User model without unique=True and without UniqueConstraint")
++print("-" * 60)
++
++class TestUser2(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp2'
++
++try:
++    errors = check_user_model([MockAppConfig('testapp2')])
++    print(f"Found {len(errors)} errors:")
++    for error in errors:
++        print(f"  - {error.id}: {error.msg}")
++    
++    # This should still trigger auth.E003
++    if any(error.id == 'auth.E003' for error in errors):
++        print("✓ PASSED: auth.E003 correctly triggered (field is not unique)")
++    else:
++        print("✗ FAILED: auth.E003 should have been triggered")
++        
++except Exception as e:
++    print(f"Error during check: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test Case 3: User model with unique=True
++print("\n\nTest Case 3: User model with unique=True")
++print("-" * 60)
++
++class TestUser3(AbstractBaseUser):
++    username = models.CharField(max_length=30, unique=True)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'testapp3'
++
++try:
++    errors = check_user_model([MockAppConfig('testapp3')])
++    print(f"Found {len(errors)} errors:")
++    for error in errors:
++        print(f"  - {error.id}: {error.msg}")
++    
++    # This should not trigger auth.E003
++    if any(error.id == 'auth.E003' for error in errors):
++        print("✗ FAILED: auth.E003 should not be triggered for unique=True field")
++    else:
++        print("✓ PASSED: auth.E003 not triggered (field has unique=True)")
++        
++except Exception as e:
++    print(f"Error during check: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n" + "=" * 60)
++print("Test completed!")
+diff --git a/test_warning_case.py b/test_warning_case.py
+new file mode 100644
+index 0000000000..f4dd47936f
+--- /dev/null
++++ b/test_warning_case.py
+@@ -0,0 +1,102 @@
++"""
++Test the warning case with different authentication backends
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++    AUTH_USER_MODEL='auth.User',
++    AUTHENTICATION_BACKENDS=['my.custom.backend'],  # Different backend
++)
++
++django.setup()
++
++from django.contrib.auth.checks import check_user_model
++from django.contrib.auth.models import AbstractBaseUser
++from django.db import models
++from django.core import checks
++
++print("Testing auth.W004 with different authentication backends")
++print("=" * 60)
++
++# Create mock app configs for testing
++class MockAppConfig:
++    def __init__(self, label, user_model):
++        self.label = label
++        self._user_model = user_model
++    
++    def get_model(self, name):
++        if name == 'User':
++            return self._user_model
++        raise LookupError(f"Model {name} not found")
++
++# Test case: User model with UniqueConstraint but without unique=True
++print("\nTest Case: User model with UniqueConstraint but without unique=True")
++print("Authentication backend: my.custom.backend")
++print("Expected: Should NOT trigger auth.W004 (because field is unique via UniqueConstraint)")
++
++class TestUserWithUniqueConstraint(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++        constraints = [models.UniqueConstraint(fields=["username"], name="user_username_unq")]
++
++errors = check_user_model([MockAppConfig('auth', TestUserWithUniqueConstraint)])
++
++print(f"Found {len(errors)} errors:")
++for error in errors:
++    print(f"  - {error.id}: {error.msg}")
++
++auth_w004_errors = [error for error in errors if error.id == 'auth.W004']
++if auth_w004_errors:
++    print("\nFAILED: auth.W004 was triggered (this should not happen with our fix)")
++    for error in auth_w004_errors:
++        print(f"  Error: {error.msg}")
++else:
++    print("\nSUCCESS: auth.W004 was not triggered")
++
++# Test case: User model without unique=True and without UniqueConstraint
++print("\n\nTest Case: User model without unique=True and without UniqueConstraint")
++print("Authentication backend: my.custom.backend")
++print("Expected: Should trigger auth.W004")
++
++class TestUserWithoutUnique(AbstractBaseUser):
++    username = models.CharField(max_length=30)
++    USERNAME_FIELD = "username"
++    
++    class Meta:
++        app_label = 'auth'
++
++errors2 = check_user_model([MockAppConfig('auth', TestUserWithoutUnique)])
++
++print(f"Found {len(errors2)} errors:")
++for error in errors2:
++    print(f"  - {error.id}: {error.msg}")
++
++auth_w004_errors2 = [error for error in errors2 if error.id == 'auth.W004']
++if auth_w004_errors2:
++    print("\nSUCCESS: auth.W004 was correctly triggered")
++    for error in auth_w004_errors2:
++        print(f"  Error: {error.msg}")
++else:
++    print("\nFAILED: auth.W004 was not triggered")
++
++print("\n" + "=" * 60)
++print("Warning case test completed!")

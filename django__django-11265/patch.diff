@@ -1,0 +1,773 @@
+diff --git a/add_comprehensive_test.py b/add_comprehensive_test.py
+new file mode 100644
+index 0000000000..227cef1fba
+--- /dev/null
++++ b/add_comprehensive_test.py
+@@ -0,0 +1,44 @@
++import re
++
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    content = f.read()
++
++# Find the location to insert the test in FilteredRelationTests class
++pattern = r'(    def test_exclude_bug_reproduction\(self\):.*?\[\])'
++replacement = r'''\1
++
++
++    def test_exclude_with_filteredrelation_comprehensive(self):
++        """Comprehensive test for exclude with FilteredRelation annotation"""
++        # Test basic exclude with FilteredRelation annotation
++        result = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).exclude(book_alice__isnull=False)
++        
++        # Should return author2 (Jane) since she doesn't have a book titled "Poem by Alice"
++        self.assertSequenceEqual(result, [self.author2])
++        
++        # Test with more complex condition
++        result2 = Author.objects.annotate(
++            alice_books=FilteredRelation('book', condition=Q(book__title__icontains='alice')),
++        ).exclude(alice_books__isnull=False)
++        
++        # Should return author2 (Jane) since she doesn't have books containing "alice"
++        self.assertSequenceEqual(result2, [self.author2])
++        
++        # Test that filter still works
++        result3 = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).filter(book_alice__isnull=False)
++        
++        # Should return author1 (Alice) since she has a book titled "Poem by Alice"
++        self.assertSequenceEqual(result3, [self.author1])'''
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Comprehensive test added to FilteredRelationTests")
+diff --git a/add_test.py b/add_test.py
+new file mode 100644
+index 0000000000..7fe9ead5be
+--- /dev/null
++++ b/add_test.py
+@@ -0,0 +1,28 @@
++import re
++
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    content = f.read()
++
++# Find the location to insert the test
++pattern = r'(def test_with_generic_foreign_key\(self\):.*?\[self\.book1\]\s*\))'
++replacement = r'''\1
++
++
++    def test_exclude_bug_reproduction(self):
++        """Test case that reproduces the bug from the PR description"""
++        # This is the exact failing case from the PR
++        self.assertSequenceEqual(
++            Author.objects.annotate(
++                book_alice=FilteredRelation("book", condition=Q(book__title__iexact="poem by alice")),
++            ).exclude(book_alice__isnull=False),
++            []
++        )'''
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Test method added successfully")
+diff --git a/clean_tests.py b/clean_tests.py
+new file mode 100644
+index 0000000000..46ab511192
+--- /dev/null
++++ b/clean_tests.py
+@@ -0,0 +1,17 @@
++import re
++
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    content = f.read()
++
++# Remove any duplicate or misplaced comprehensive tests
++pattern = r'(    def test_exclude_with_filteredrelation_comprehensive\(self\):.*?self\.assertSequenceEqual\(result3, \[self\.author1\]\))'
++replacement = ''
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Cleaned up test file")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..4de03f8934
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,63 @@
++from django.test import TestCase
++from tests.filtered_relation.models import Author, Book
++from django.db.models import Q, FilteredRelation
++
++class TestFilteredRelationExcludeFix(TestCase):
++    def setUp(self):
++        self.author1 = Author.objects.create(name='Alice')
++        self.author2 = Author.objects.create(name='Jane')
++        self.book1 = Book.objects.create(title='Poem by Alice', author=self.author1)
++        self.book2 = Book.objects.create(title='The book by Jane', author=self.author2)
++        self.book3 = Book.objects.create(title='Another poem by Alice', author=self.author1)
++    
++    def test_exclude_with_filteredrelation_basic(self):
++        """Test basic exclude with FilteredRelation annotation"""
++        # This should return authors who don't have books matching the condition
++        result = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).exclude(book_alice__isnull=False)
++        
++        # Should return author2 (Jane) since she doesn't have a book titled "Poem by Alice"
++        self.assertSequenceEqual(result, [self.author2])
++    
++    def test_exclude_with_filteredrelation_complex_condition(self):
++        """Test exclude with more complex FilteredRelation condition"""
++        result = Author.objects.annotate(
++            alice_books=FilteredRelation('book', condition=Q(book__title__icontains='alice')),
++        ).exclude(alice_books__isnull=False)
++        
++        # Should return author2 (Jane) since she doesn't have books containing "alice"
++        self.assertSequenceEqual(result, [self.author2])
++    
++    def test_filter_with_filteredrelation_still_works(self):
++        """Ensure filter still works after our fix"""
++        result = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).filter(book_alice__isnull=False)
++        
++        # Should return author1 (Alice) since she has a book titled "Poem by Alice"
++        self.assertSequenceEqual(result, [self.author1])
++    
++    def test_exclude_with_multiple_filtered_relations(self):
++        """Test exclude with multiple FilteredRelation annotations"""
++        result = Author.objects.annotate(
++            alice_books=FilteredRelation('book', condition=Q(book__title__icontains='alice')),
++            jane_books=FilteredRelation('book', condition=Q(book__title__icontains='jane')),
++        ).exclude(alice_books__isnull=False)
++        
++        # Should return author2 (Jane) since she doesn't have books containing "alice"
++        self.assertSequenceEqual(result, [self.author2])
++    
++    def test_chained_exclude_and_filter(self):
++        """Test chaining exclude and filter operations"""
++        qs = Author.objects.annotate(
++            alice_books=FilteredRelation('book', condition=Q(book__title__icontains='alice')),
++        )
++        
++        # First exclude, then filter
++        result1 = qs.exclude(alice_books__isnull=False).filter(name='Jane')
++        self.assertSequenceEqual(result1, [self.author2])
++        
++        # First filter, then exclude
++        result2 = qs.filter(alice_books__isnull=False).exclude(name='Jane')
++        self.assertSequenceEqual(result2, [self.author1])
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index d69c24419b..ba8b8278e0 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1666,6 +1666,7 @@ class Query(BaseExpression):
+             filter_expr = (filter_lhs, OuterRef(filter_rhs.name))
+         # Generate the inner query.
+         query = Query(self.model)
++        query._filtered_relations = self._filtered_relations.copy()
+         query.add_filter(filter_expr)
+         query.clear_ordering(True)
+         # Try to have as simple as possible subquery -> trim leading joins from
+diff --git a/fix_split_exclude.py b/fix_split_exclude.py
+new file mode 100644
+index 0000000000..c289118e1a
+--- /dev/null
++++ b/fix_split_exclude.py
+@@ -0,0 +1,18 @@
++import re
++
++# Read the file
++with open('/testbed/django/db/models/sql/query.py', 'r') as f:
++    content = f.read()
++
++# Find the line and add the fix
++pattern = r'(        query = Query\(self\.model\))'
++replacement = r'''\1
++        query._filtered_relations = self._filtered_relations.copy()'''
++
++new_content = re.sub(pattern, replacement, content)
++
++# Write the file back
++with open('/testbed/django/db/models/sql/query.py', 'w') as f:
++    f.write(new_content)
++
++print("Fix applied successfully")
+diff --git a/fix_tests.py b/fix_tests.py
+new file mode 100644
+index 0000000000..10b71fd8d0
+--- /dev/null
++++ b/fix_tests.py
+@@ -0,0 +1,17 @@
++import re
++
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    content = f.read()
++
++# Remove the comprehensive test from FilteredRelationAggregationTests
++pattern = r'(    def test_exclude_with_filteredrelation_comprehensive\(self\):.*?self\.assertSequenceEqual\(result3, \[self\.author1\]\))'
++replacement = ''
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Comprehensive test removed from wrong class")
+diff --git a/remove_all_comprehensive_tests.py b/remove_all_comprehensive_tests.py
+new file mode 100644
+index 0000000000..9133e64bb4
+--- /dev/null
++++ b/remove_all_comprehensive_tests.py
+@@ -0,0 +1,17 @@
++import re
++
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    content = f.read()
++
++# Remove all comprehensive tests
++pattern = r'(    def test_exclude_with_filteredrelation_comprehensive\(self\):.*?self\.assertSequenceEqual\(result3, \[self\.author1\]\))'
++replacement = ''
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("All comprehensive tests removed")
+diff --git a/remove_comprehensive.py b/remove_comprehensive.py
+new file mode 100644
+index 0000000000..7d9d3832b2
+--- /dev/null
++++ b/remove_comprehensive.py
+@@ -0,0 +1,22 @@
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    lines = f.readlines()
++
++# Find and remove the comprehensive test
++new_lines = []
++skip_lines = False
++for i, line in enumerate(lines):
++    if 'def test_exclude_with_filteredrelation_comprehensive(self):' in line:
++        skip_lines = True
++        continue
++    elif skip_lines and line.strip() == '' and i + 1 < len(lines) and lines[i + 1].strip().startswith('def '):
++        skip_lines = False
++        new_lines.append(line)
++    elif not skip_lines:
++        new_lines.append(line)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Comprehensive test removed")
+diff --git a/remove_comprehensive_test.py b/remove_comprehensive_test.py
+new file mode 100644
+index 0000000000..b98ee7a352
+--- /dev/null
++++ b/remove_comprehensive_test.py
+@@ -0,0 +1,17 @@
++import re
++
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    content = f.read()
++
++# Remove the comprehensive test from FilteredRelationAggregationTests
++pattern = r'(    def test_exclude_with_filteredrelation_comprehensive\(self\):.*?self\.assertSequenceEqual\(result3, \[self\.author1\]\))'
++replacement = r'\1'
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Comprehensive test removed")
+diff --git a/remove_duplicate_test.py b/remove_duplicate_test.py
+new file mode 100644
+index 0000000000..21893cf237
+--- /dev/null
++++ b/remove_duplicate_test.py
+@@ -0,0 +1,17 @@
++import re
++
++# Read the file
++with open('/testbed/tests/filtered_relation/tests.py', 'r') as f:
++    content = f.read()
++
++# Remove the duplicate test method from FilteredRelationAggregationTests
++pattern = r'(class FilteredRelationAggregationTests.*?def test_exclude_bug_reproduction\(self\):.*?\[\])'
++replacement = r'\1'
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the file back
++with open('/testbed/tests/filtered_relation/tests.py', 'w') as f:
++    f.write(new_content)
++
++print("Duplicate test removed successfully")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b1efa555e6
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,68 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++# Create minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.filtered_relation',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connection
++from tests.filtered_relation.models import Author, Book
++from django.db.models import Q, FilteredRelation
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name='Alice')
++author2 = Author.objects.create(name='Jane')
++book1 = Book.objects.create(title='Poem by Alice', author=author1)
++book2 = Book.objects.create(title='The book by Jane', author=author2)
++
++print("Reproducing the issue...")
++
++# This should work (using filter)
++print("Testing with filter (should work):")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).filter(book_alice__isnull=False)
++    print(f"Filter result: {list(result)}")
++except Exception as e:
++    print(f"Filter error: {e}")
++
++# This should fail (using exclude)
++print("\nTesting with exclude (should fail):")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).exclude(book_alice__isnull=False)
++    print(f"Exclude result: {list(result)}")
++except Exception as e:
++    print(f"Exclude error: {e}")
++
++print("Done.")
+diff --git a/test_exclude_bug.py b/test_exclude_bug.py
+new file mode 100644
+index 0000000000..e4ab92608b
+--- /dev/null
++++ b/test_exclude_bug.py
+@@ -0,0 +1,35 @@
++from django.test import TestCase
++from tests.filtered_relation.models import Author, Book
++from django.db.models import Q, FilteredRelation
++
++class TestFilteredRelationExclude(TestCase):
++    def setUp(self):
++        self.author1 = Author.objects.create(name='Alice')
++        self.author2 = Author.objects.create(name='Jane')
++        self.book1 = Book.objects.create(title='Poem by Alice', author=self.author1)
++        self.book2 = Book.objects.create(title='The book by Jane', author=self.author2)
++    
++    def test_exclude_bug_reproduction(self):
++        """Test case that reproduces the bug from the PR description"""
++        # This is the exact failing case from the PR
++        try:
++            result = Author.objects.annotate(
++                book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++            ).exclude(book_alice__isnull=False)
++            print(f"Exclude result: {list(result)}")
++            return True
++        except Exception as e:
++            print(f"Exclude error: {e}")
++            return False
++    
++    def test_filter_works(self):
++        """Test that filter works (should pass)"""
++        try:
++            result = Author.objects.annotate(
++                book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++            ).filter(book_alice__isnull=False)
++            print(f"Filter result: {list(result)}")
++            return True
++        except Exception as e:
++            print(f"Filter error: {e}")
++            return False
+diff --git a/test_exclude_issue.py b/test_exclude_issue.py
+new file mode 100644
+index 0000000000..11c2e1c8f6
+--- /dev/null
++++ b/test_exclude_issue.py
+@@ -0,0 +1,68 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_sqlite')
++
++# Create minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.filtered_relation',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connection
++from tests.filtered_relation.models import Author, Book
++from django.db.models import Q, FilteredRelation
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name='Alice')
++author2 = Author.objects.create(name='Jane')
++book1 = Book.objects.create(title='Poem by Alice', author=author1)
++book2 = Book.objects.create(title='The book by Jane', author=author2)
++
++print("Reproducing the issue...")
++
++# This should work (using filter)
++print("Testing with filter (should work):")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).filter(book_alice__isnull=False)
++    print(f"Filter result: {list(result)}")
++except Exception as e:
++    print(f"Filter error: {e}")
++
++# This should fail (using exclude)
++print("\nTesting with exclude (should fail):")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).exclude(book_alice__isnull=False)
++    print(f"Exclude result: {list(result)}")
++except Exception as e:
++    print(f"Exclude error: {e}")
++
++print("Done.")
+diff --git a/test_exclude_simple.py b/test_exclude_simple.py
+new file mode 100644
+index 0000000000..b5847a17a7
+--- /dev/null
++++ b/test_exclude_simple.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Set up Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_sqlite')
++import django
++django.setup()
++
++# Import after Django setup
++from django.test import TestCase
++from tests.filtered_relation.models import Author, Book
++from django.db.models import Q, FilteredRelation
++
++# Create a simple test to reproduce the issue
++class TestFilteredRelationExclude(TestCase):
++    def setUp(self):
++        self.author1 = Author.objects.create(name='Alice')
++        self.author2 = Author.objects.create(name='Jane')
++        self.book1 = Book.objects.create(title='Poem by Alice', author=self.author1)
++        self.book2 = Book.objects.create(title='The book by Jane', author=self.author2)
++    
++    def test_filter_works(self):
++        """This should work"""
++        result = Author.objects.annotate(
++            book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++        ).filter(book_alice__isnull=False)
++        print(f"Filter result count: {result.count()}")
++        
++    def test_exclude_fails(self):
++        """This should fail with FieldError"""
++        try:
++            result = Author.objects.annotate(
++                book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++            ).exclude(book_alice__isnull=False)
++            print(f"Exclude result count: {result.count()}")
++        except Exception as e:
++            print(f"Exclude error: {e}")
++            return str(e)
++        return None
++
++if __name__ == '__main__':
++    from django.test.utils import get_runner
++    from django.conf import settings
++    
++    TestRunner = get_runner(settings)
++    test_runner = TestRunner(verbosity=2, interactive=True, keepdb=False)
++    
++    # Create test instance and run methods
++    test = TestFilteredRelationExclude()
++    test.setUp()
++    
++    print("=== Testing filter (should work) ===")
++    test.test_filter_works()
++    
++    print("\n=== Testing exclude (should fail) ===")
++    error = test.test_exclude_fails()
++    
++    if error:
++        print(f"\nConfirmed: exclude() fails with error: {error}")
++    else:
++        print("\nUnexpected: exclude() worked without error")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..74f390b58a
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,71 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_sqlite')
++
++# Create minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.filtered_relation',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connection
++from tests.filtered_relation.models import Author, Book
++from django.db.models import Q, FilteredRelation
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name='Alice')
++author2 = Author.objects.create(name='Jane')
++book1 = Book.objects.create(title='Poem by Alice', author=author1)
++book2 = Book.objects.create(title='The book by Jane', author=author2)
++
++print("Testing the fix for FilteredRelation with exclude()...")
++
++# This should work (using filter)
++print("Testing with filter (should work):")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).filter(book_alice__isnull=False)
++    print(f"Filter result: {list(result)}")
++    print("✓ Filter works correctly")
++except Exception as e:
++    print(f"✗ Filter error: {e}")
++
++# This should now work with our fix (using exclude)
++print("\nTesting with exclude (should now work with our fix):")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).exclude(book_alice__isnull=False)
++    print(f"Exclude result: {list(result)}")
++    print("✓ Exclude works correctly - fix successful!")
++except Exception as e:
++    print(f"✗ Exclude error: {e}")
++
++print("\nTest completed.")
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..cce628163a
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python
++"""
++Simple test to verify the FilteredRelation exclude() fix works correctly.
++This reproduces the exact issue from the PR description.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_sqlite')
++
++# Create minimal Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++        'tests.filtered_relation',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import connection
++from tests.filtered_relation.models import Author, Book
++from django.db.models import Q, FilteredRelation
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name='Alice')
++author2 = Author.objects.create(name='Jane')
++book1 = Book.objects.create(title='Poem by Alice', author=author1)
++book2 = Book.objects.create(title='The book by Jane', author=author2)
++
++print("Testing the fix for FilteredRelation with exclude()...")
++print("=" * 60)
++
++# Test 1: Filter should work (baseline)
++print("Test 1: Filter with FilteredRelation (should work)")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).filter(book_alice__isnull=False)
++    print(f"✓ Filter result: {[str(r) for r in result]}")
++    print(f"  Expected: ['Alice'], Got: {[str(r) for r in result]}")
++    assert list(result) == [author1], "Filter test failed"
++except Exception as e:
++    print(f"✗ Filter error: {e}")
++    sys.exit(1)
++
++print()
++
++# Test 2: Exclude should now work with our fix
++print("Test 2: Exclude with FilteredRelation (should now work with our fix)")
++try:
++    result = Author.objects.annotate(
++        book_alice=FilteredRelation('book', condition=Q(book__title__iexact='poem by alice')),
++    ).exclude(book_alice__isnull=False)
++    print(f"✓ Exclude result: {[str(r) for r in result]}")
++    print(f"  Expected: ['Jane'], Got: {[str(r) for r in result]}")
++    assert list(result) == [author2], "Exclude test failed"
++except Exception as e:
++    print(f"✗ Exclude error: {e}")
++    sys.exit(1)
++
++print()
++
++# Test 3: More complex condition
++print("Test 3: Exclude with more complex FilteredRelation condition")
++try:
++    result = Author.objects.annotate(
++        alice_books=FilteredRelation('book', condition=Q(book__title__icontains='alice')),
++    ).exclude(alice_books__isnull=False)
++    print(f"✓ Complex exclude result: {[str(r) for r in result]}")
++    print(f"  Expected: ['Jane'], Got: {[str(r) for r in result]}")
++    assert list(result) == [author2], "Complex exclude test failed"
++except Exception as e:
++    print(f"✗ Complex exclude error: {e}")
++    sys.exit(1)
++
++print()
++print("=" * 60)
++print("🎉 All tests passed! The fix is working correctly.")
++print("The issue described in the PR has been resolved.")

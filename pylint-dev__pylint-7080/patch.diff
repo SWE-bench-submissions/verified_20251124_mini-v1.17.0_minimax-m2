@@ -1,0 +1,1502 @@
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 000000000..654236828
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++import re
++
++# Add pylint to path
++sys.path.insert(0, '/testbed')
++
++from pylint.lint.expand_modules import expand_modules, _is_in_ignore_list_re
++
++def debug_test():
++    """Debug the ignore-paths functionality."""
++    
++    # Create test structure that matches the original issue
++    test_dir = tempfile.mkdtemp()
++    src_dir = os.path.join(test_dir, "src")
++    gen_dir = os.path.join(src_dir, "gen")
++    os.makedirs(gen_dir)
++
++    # Create test files
++    with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++        f.write("print('hello')")
++
++    with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(gen_dir, "about.py"), "w") as f:
++        f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++    print(f"Test directory: {test_dir}")
++    print(f"Src dir: {src_dir}")
++
++    # Change to test directory to simulate real usage
++    original_cwd = os.getcwd()
++    os.chdir(test_dir)
++
++    try:
++        # Test expand_modules with the pattern from the issue
++        ignore_list = []
++        ignore_list_re = []
++        ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++
++        print(f"\nIgnore patterns: {[p.pattern for p in ignore_list_paths_re]}")
++        print(f"Current working directory: {os.getcwd()}")
++
++        files_or_modules = [src_dir]
++        result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++        print("\nResult:")
++        for item in result:
++            print(f"  {item['path']}")
++        
++        # Debug the pattern matching
++        print("\nDebug pattern matching:")
++        test_paths = [
++            f"{src_dir}/region_selection.py", 
++            f"{src_dir}/gen/__init__.py",
++            f"{src_dir}/gen/about.py"
++        ]
++
++        for path in test_paths:
++            print(f"\nTesting path: {path}")
++            
++            # Test absolute path
++            abs_match = _is_in_ignore_list_re(path, ignore_list_paths_re)
++            print(f"  Absolute path match: {abs_match}")
++            
++            # Test relative to current directory
++            try:
++                rel_path = os.path.relpath(path)
++                rel_match = _is_in_ignore_list_re(rel_path, ignore_list_paths_re)
++                print(f"  Relative to cwd ({os.getcwd()}): {rel_path}")
++                print(f"  Relative path match: {rel_match}")
++            except ValueError as e:
++                print(f"  Relative path failed: {e}")
++            
++            # Test relative to src_dir
++            try:
++                rel_to_src = os.path.relpath(path, src_dir)
++                rel_src_match = _is_in_ignore_list_re(rel_to_src, ignore_list_paths_re)
++                print(f"  Relative to src_dir: {rel_to_src}")
++                print(f"  Relative to src_dir match: {rel_src_match}")
++            except ValueError as e:
++                print(f"  Relative to src_dir failed: {e}")
++
++    finally:
++        # Restore original working directory
++        os.chdir(original_cwd)
++
++    # Cleanup
++    shutil.rmtree(test_dir)
++
++if __name__ == "__main__":
++    debug_test()
+diff --git a/pylint/lint/expand_modules.py b/pylint/lint/expand_modules.py
+index 5cacc0371..2d7dd47a2 100644
+--- a/pylint/lint/expand_modules.py
++++ b/pylint/lint/expand_modules.py
+@@ -140,9 +140,27 @@ def expand_modules(
+             ):
+                 if filepath == subfilepath:
+                     continue
+-                if _is_in_ignore_list_re(
++                
++                # Check if file should be ignored
++                should_ignore = _is_in_ignore_list_re(
+                     os.path.basename(subfilepath), ignore_list_re
+-                ) or _is_in_ignore_list_re(subfilepath, ignore_list_paths_re):
++                )
++                
++                if not should_ignore and ignore_list_paths_re:
++                    # Try matching against absolute path first
++                    if _is_in_ignore_list_re(subfilepath, ignore_list_paths_re):
++                        should_ignore = True
++                    else:
++                        # Try matching against path relative to current working directory
++                        try:
++                            rel_path = os.path.relpath(subfilepath)
++                            if _is_in_ignore_list_re(rel_path, ignore_list_paths_re):
++                                should_ignore = True
++                        except ValueError:
++                            # On Windows, relpath can fail for paths on different drives
++                            pass
++                
++                if should_ignore:
+                     continue
+ 
+                 modpath = _modpath_from_file(
+diff --git a/pylint/lint/expand_modules.py.backup b/pylint/lint/expand_modules.py.backup
+new file mode 100644
+index 000000000..5cacc0371
+--- /dev/null
++++ b/pylint/lint/expand_modules.py.backup
+@@ -0,0 +1,161 @@
++# Licensed under the GPL: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
++# For details: https://github.com/PyCQA/pylint/blob/main/LICENSE
++# Copyright (c) https://github.com/PyCQA/pylint/blob/main/CONTRIBUTORS.txt
++
++from __future__ import annotations
++
++import os
++import sys
++from collections.abc import Sequence
++from re import Pattern
++
++from astroid import modutils
++
++from pylint.typing import ErrorDescriptionDict, ModuleDescriptionDict
++
++
++def _modpath_from_file(filename: str, is_namespace: bool, path: list[str]) -> list[str]:
++    def _is_package_cb(inner_path: str, parts: list[str]) -> bool:
++        return modutils.check_modpath_has_init(inner_path, parts) or is_namespace
++
++    return modutils.modpath_from_file_with_callback(
++        filename, path=path, is_package_cb=_is_package_cb
++    )
++
++
++def get_python_path(filepath: str) -> str:
++    """TODO This get the python path with the (bad) assumption that there is always
++    an __init__.py.
++
++    This is not true since python 3.3 and is causing problem.
++    """
++    dirname = os.path.realpath(os.path.expanduser(filepath))
++    if not os.path.isdir(dirname):
++        dirname = os.path.dirname(dirname)
++    while True:
++        if not os.path.exists(os.path.join(dirname, "__init__.py")):
++            return dirname
++        old_dirname = dirname
++        dirname = os.path.dirname(dirname)
++        if old_dirname == dirname:
++            return os.getcwd()
++
++
++def _is_in_ignore_list_re(element: str, ignore_list_re: list[Pattern[str]]) -> bool:
++    """Determines if the element is matched in a regex ignore-list."""
++    return any(file_pattern.match(element) for file_pattern in ignore_list_re)
++
++
++def _is_ignored_file(
++    element: str,
++    ignore_list: list[str],
++    ignore_list_re: list[Pattern[str]],
++    ignore_list_paths_re: list[Pattern[str]],
++) -> bool:
++    basename = os.path.basename(element)
++    return (
++        basename in ignore_list
++        or _is_in_ignore_list_re(basename, ignore_list_re)
++        or _is_in_ignore_list_re(element, ignore_list_paths_re)
++    )
++
++
++def expand_modules(
++    files_or_modules: Sequence[str],
++    ignore_list: list[str],
++    ignore_list_re: list[Pattern[str]],
++    ignore_list_paths_re: list[Pattern[str]],
++) -> tuple[list[ModuleDescriptionDict], list[ErrorDescriptionDict]]:
++    """Take a list of files/modules/packages and return the list of tuple
++    (file, module name) which have to be actually checked.
++    """
++    result: list[ModuleDescriptionDict] = []
++    errors: list[ErrorDescriptionDict] = []
++    path = sys.path.copy()
++
++    for something in files_or_modules:
++        basename = os.path.basename(something)
++        if _is_ignored_file(
++            something, ignore_list, ignore_list_re, ignore_list_paths_re
++        ):
++            continue
++        module_path = get_python_path(something)
++        additional_search_path = [".", module_path] + path
++        if os.path.exists(something):
++            # this is a file or a directory
++            try:
++                modname = ".".join(
++                    modutils.modpath_from_file(something, path=additional_search_path)
++                )
++            except ImportError:
++                modname = os.path.splitext(basename)[0]
++            if os.path.isdir(something):
++                filepath = os.path.join(something, "__init__.py")
++            else:
++                filepath = something
++        else:
++            # suppose it's a module or package
++            modname = something
++            try:
++                filepath = modutils.file_from_modpath(
++                    modname.split("."), path=additional_search_path
++                )
++                if filepath is None:
++                    continue
++            except (ImportError, SyntaxError) as ex:
++                # The SyntaxError is a Python bug and should be
++                # removed once we move away from imp.find_module: https://bugs.python.org/issue10588
++                errors.append({"key": "fatal", "mod": modname, "ex": ex})
++                continue
++        filepath = os.path.normpath(filepath)
++        modparts = (modname or something).split(".")
++        try:
++            spec = modutils.file_info_from_modpath(
++                modparts, path=additional_search_path
++            )
++        except ImportError:
++            # Might not be acceptable, don't crash.
++            is_namespace = False
++            is_directory = os.path.isdir(something)
++        else:
++            is_namespace = modutils.is_namespace(spec)
++            is_directory = modutils.is_directory(spec)
++        if not is_namespace:
++            result.append(
++                {
++                    "path": filepath,
++                    "name": modname,
++                    "isarg": True,
++                    "basepath": filepath,
++                    "basename": modname,
++                }
++            )
++        has_init = (
++            not (modname.endswith(".__init__") or modname == "__init__")
++            and os.path.basename(filepath) == "__init__.py"
++        )
++        if has_init or is_namespace or is_directory:
++            for subfilepath in modutils.get_module_files(
++                os.path.dirname(filepath), ignore_list, list_all=is_namespace
++            ):
++                if filepath == subfilepath:
++                    continue
++                if _is_in_ignore_list_re(
++                    os.path.basename(subfilepath), ignore_list_re
++                ) or _is_in_ignore_list_re(subfilepath, ignore_list_paths_re):
++                    continue
++
++                modpath = _modpath_from_file(
++                    subfilepath, is_namespace, path=additional_search_path
++                )
++                submodname = ".".join(modpath)
++                result.append(
++                    {
++                        "path": subfilepath,
++                        "name": submodname,
++                        "isarg": False,
++                        "basepath": filepath,
++                        "basename": modname,
++                    }
++                )
++    return result, errors
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..5bea6053c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,138 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++import re
++
++# Add pylint to path
++sys.path.insert(0, '/testbed')
++
++from pylint.lint.expand_modules import expand_modules
++
++def test_edge_cases():
++    """Test edge cases for the ignore-paths fix."""
++    
++    print("Testing edge cases for ignore-paths fix...")
++    
++    # Create test structure
++    test_dir = tempfile.mkdtemp()
++    src_dir = os.path.join(test_dir, "src")
++    gen_dir = os.path.join(src_dir, "gen")
++    nested_dir = os.path.join(gen_dir, "nested")
++    os.makedirs(nested_dir)
++
++    # Create test files
++    with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(src_dir, "main.py"), "w") as f:
++        f.write("print('hello')")
++
++    with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(gen_dir, "about.py"), "w") as f:
++        f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++        
++    with open(os.path.join(nested_dir, "__init__.py"), "w") as f:
++        f.write("")
++        
++    with open(os.path.join(nested_dir, "deep.py"), "w") as f:
++        f.write("class DeepClass:\n    pass")
++
++    original_cwd = os.getcwd()
++    
++    try:
++        # Test 1: Basic functionality (from test_dir)
++        print("\n=== Test 1: Basic functionality ===")
++        os.chdir(test_dir)
++        
++        ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be 0)")
++        
++        if len(gen_files) != 0:
++            print("❌ Test 1 FAILED")
++            return False
++        else:
++            print("✅ Test 1 PASSED")
++        
++        # Test 2: From a subdirectory
++        print("\n=== Test 2: From subdirectory ===")
++        subdir = os.path.join(test_dir, "subdir")
++        os.makedirs(subdir)
++        os.chdir(subdir)
++        
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be 0)")
++        
++        if len(gen_files) != 0:
++            print("❌ Test 2 FAILED")
++            return False
++        else:
++            print("✅ Test 2 PASSED")
++        
++        # Test 3: From parent directory
++        print("\n=== Test 3: From parent directory ===")
++        os.chdir(test_dir)
++        
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be 0)")
++        
++        if len(gen_files) != 0:
++            print("❌ Test 3 FAILED")
++            return False
++        else:
++            print("✅ Test 3 PASSED")
++            
++        # Test 4: Multiple patterns
++        print("\n=== Test 4: Multiple patterns ===")
++        ignore_list_paths_re = [re.compile(r"^src/gen/.*$"), re.compile(r"^src/main.py$")]
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        main_files = [item for item in result if 'main.py' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be 0)")
++        print(f"main.py files found: {len(main_files)} (should be 0)")
++        
++        if len(gen_files) != 0 or len(main_files) != 0:
++            print("❌ Test 4 FAILED")
++            return False
++        else:
++            print("✅ Test 4 PASSED")
++            
++        # Test 5: Pattern that shouldn't match
++        print("\n=== Test 5: Pattern that shouldn't match ===")
++        ignore_list_paths_re = [re.compile(r"^src/other/.*$")]
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be > 0)")
++        
++        if len(gen_files) == 0:
++            print("❌ Test 5 FAILED")
++            return False
++        else:
++            print("✅ Test 5 PASSED")
++            
++        return True
++        
++    finally:
++        # Restore original working directory
++        os.chdir(original_cwd)
++        # Cleanup
++        shutil.rmtree(test_dir)
++
++if __name__ == "__main__":
++    success = test_edge_cases()
++    if success:
++        print("\n✅ All edge case tests PASSED")
++        sys.exit(0)
++    else:
++        print("\n❌ Some edge case tests FAILED")
++        sys.exit(1)
+diff --git a/test_end_to_end.py b/test_end_to_end.py
+new file mode 100644
+index 000000000..aaf74da90
+--- /dev/null
++++ b/test_end_to_end.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++import re
++
++# Add pylint to path
++sys.path.insert(0, '/testbed')
++
++from pylint.lint.expand_modules import expand_modules
++
++# Create test structure that matches the original issue
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(gen_dir, "about.py"), "w") as f:
++    f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Change to test directory to simulate real usage
++original_cwd = os.getcwd()
++os.chdir(test_dir)
++
++try:
++    # Test expand_modules with the pattern from the issue (same as user's config)
++    ignore_list = []
++    ignore_list_re = []
++    ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++
++    print(f"\nIgnore patterns: {[p.pattern for p in ignore_list_paths_re]}")
++    print(f"Current working directory: {os.getcwd()}")
++
++    files_or_modules = [src_dir]
++    result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++    print("\nResult:")
++    for item in result:
++        print(f"  {item['path']}")
++    
++    print(f"\nTotal files found: {len(result)}")
++    print(f"Files in gen/ directory should be ignored")
++    
++    # Check if any gen/ files are in the result
++    gen_files = [item for item in result if '/gen/' in item['path']]
++    print(f"Files in gen/ directory found: {len(gen_files)}")
++    for item in gen_files:
++        print(f"  ERROR: {item['path']} should have been ignored!")
++
++finally:
++    # Restore original working directory
++    os.chdir(original_cwd)
++
++# Cleanup
++shutil.rmtree(test_dir)
++
++print("\nTest completed!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 000000000..61497718b
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++import re
++
++# Add pylint to path
++sys.path.insert(0, '/testbed')
++
++from pylint.lint.expand_modules import expand_modules
++
++def test_original_issue_scenario():
++    """Test the exact scenario from the original issue."""
++    
++    print("Testing the original issue scenario...")
++    
++    # Create test structure that matches the original issue
++    test_dir = tempfile.mkdtemp()
++    src_dir = os.path.join(test_dir, "src")
++    gen_dir = os.path.join(src_dir, "gen")
++    os.makedirs(gen_dir)
++
++    # Create test files matching the original issue
++    with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++        f.write("print('hello')")
++
++    with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(gen_dir, "about.py"), "w") as f:
++        f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++    with open(os.path.join(gen_dir, "design.py"), "w") as f:
++        f.write("class Ui_MainWindow:\n    pass")
++
++    with open(os.path.join(gen_dir, "resources_rc.py"), "w") as f:
++        f.write("class qt_resource_data:\n    pass")
++
++    with open(os.path.join(gen_dir, "settings.py"), "w") as f:
++        f.write("class Ui_DialogSettings:\n    pass")
++
++    with open(os.path.join(gen_dir, "update_checker.py"), "w") as f:
++        f.write("class Ui_UpdateChecker:\n    pass")
++
++    original_cwd = os.getcwd()
++    
++    try:
++        # Test the main scenario - running from project root (as in the original issue)
++        print("\n=== Main Test: Running from project root ===")
++        os.chdir(test_dir)
++        
++        # Use the exact pattern from the original issue
++        ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        
++        print(f"Total files found: {len(result)}")
++        
++        # Check results
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        non_gen_files = [item for item in result if '/gen/' not in item['path']]
++        
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be 0)")
++        print(f"Non-gen files found: {len(non_gen_files)} (should be > 0)")
++        
++        print("\nFiles found:")
++        for item in result:
++            rel_path = os.path.relpath(item['path'], test_dir)
++            print(f"  {rel_path}")
++        
++        # Verify the fix works
++        if len(gen_files) == 0 and len(non_gen_files) > 0:
++            print("\n✅ SUCCESS: ignore-paths works correctly with --recursive=y")
++            print("   Files in src/gen/ were correctly ignored")
++            print("   Files outside src/gen/ were correctly processed")
++            return True
++        else:
++            print("\n❌ FAILURE: ignore-paths does not work correctly")
++            if gen_files:
++                print("   ERROR: Files in src/gen/ were not ignored:")
++                for item in gen_files:
++                    print(f"     {os.path.relpath(item['path'], test_dir)}")
++            if len(non_gen_files) == 0:
++                print("   ERROR: No non-gen files were found")
++            return False
++        
++    finally:
++        # Restore original working directory
++        os.chdir(original_cwd)
++        # Cleanup
++        shutil.rmtree(test_dir)
++
++if __name__ == "__main__":
++    success = test_original_issue_scenario()
++    if success:
++        print("\n🎉 The original issue has been FIXED!")
++        sys.exit(0)
++    else:
++        print("\n💥 The original issue is NOT fixed!")
++        sys.exit(1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..d91a5c484
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,73 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules, _is_in_ignore_list_re
++import re
++
++# Create test structure that matches the original issue
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(gen_dir, "about.py"), "w") as f:
++    f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++print(f"Test directory: {test_dir}")
++print(f"Src dir: {src_dir}")
++
++# Change to test directory to simulate real usage
++original_cwd = os.getcwd()
++os.chdir(test_dir)
++
++try:
++    # Test expand_modules with the pattern from the issue
++    ignore_list = []
++    ignore_list_re = []
++    ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]  # User's original pattern
++
++    print(f"\nIgnore patterns: {[p.pattern for p in ignore_list_paths_re]}")
++    print(f"Current working directory: {os.getcwd()}")
++
++    files_or_modules = [src_dir]
++    result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++    print("\nResult:")
++    for item in result:
++        print(f"  {item['path']}")
++
++    # Test pattern matching directly on actual paths
++    print("\nPattern matching test on actual paths:")
++    test_paths = [
++        f"{src_dir}/region_selection.py", 
++        f"{src_dir}/gen/__init__.py",
++        f"{src_dir}/gen/about.py"
++    ]
++
++    for path in test_paths:
++        basename_match = _is_in_ignore_list_re(os.path.basename(path), ignore_list_re)
++        path_match = _is_in_ignore_list_re(path, ignore_list_paths_re)
++        should_ignore = basename_match or path_match
++        print(f"  {path}")
++        print(f"    basename match: {basename_match}")
++        print(f"    path match: {path_match}")
++        print(f"    should ignore: {should_ignore}")
++
++finally:
++    # Restore original working directory
++    os.chdir(original_cwd)
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..83a520028
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,106 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++import re
++
++# Add pylint to path
++sys.path.insert(0, '/testbed')
++
++from pylint.lint.expand_modules import expand_modules
++
++def test_ignore_paths_with_recursive():
++    """Test that ignore-paths works correctly with recursive directory scanning."""
++    
++    # Create test structure that matches the original issue
++    test_dir = tempfile.mkdtemp()
++    src_dir = os.path.join(test_dir, "src")
++    gen_dir = os.path.join(src_dir, "gen")
++    os.makedirs(gen_dir)
++
++    # Create test files
++    with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++        f.write("print('hello')")
++
++    with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(gen_dir, "about.py"), "w") as f:
++        f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++    with open(os.path.join(gen_dir, "design.py"), "w") as f:
++        f.write("class Ui_MainWindow:\n    pass")
++
++    print(f"Test directory: {test_dir}")
++
++    # Change to test directory to simulate real usage
++    original_cwd = os.getcwd()
++    os.chdir(test_dir)
++
++    try:
++        # Test expand_modules with the pattern from the issue (same as user's config)
++        ignore_list = []
++        ignore_list_re = []
++        ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++
++        print(f"\nIgnore patterns: {[p.pattern for p in ignore_list_paths_re]}")
++        print(f"Current working directory: {os.getcwd()}")
++
++        files_or_modules = [src_dir]
++        result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++        print("\nResult:")
++        for item in result:
++            print(f"  {item['path']}")
++        
++        print(f"\nTotal files found: {len(result)}")
++        
++        # Check if any gen/ files are in the result
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)}")
++        
++        if gen_files:
++            print("ERROR: Files in gen/ directory should have been ignored!")
++            for item in gen_files:
++                print(f"  ERROR: {item['path']} should have been ignored!")
++            return False
++        else:
++            print("SUCCESS: No files in gen/ directory were found (correctly ignored)")
++            
++        # Verify that non-gen files are still found
++        non_gen_files = [item for item in result if '/gen/' not in item['path']]
++        print(f"Non-gen files found: {len(non_gen_files)}")
++        
++        if len(non_gen_files) == 0:
++            print("ERROR: No non-gen files found!")
++            return False
++            
++        expected_files = {'src/__init__.py', 'src/region_selection.py'}
++        found_files = {os.path.relpath(item['path'], test_dir) for item in non_gen_files}
++        
++        if found_files == expected_files:
++            print("SUCCESS: All expected non-gen files were found")
++            return True
++        else:
++            print(f"ERROR: Expected files {expected_files}, but found {found_files}")
++            return False
++
++    finally:
++        # Restore original working directory
++        os.chdir(original_cwd)
++
++    # Cleanup
++    shutil.rmtree(test_dir)
++
++if __name__ == "__main__":
++    success = test_ignore_paths_with_recursive()
++    if success:
++        print("\n✅ Test PASSED: ignore-paths works correctly with recursive scanning")
++        sys.exit(0)
++    else:
++        print("\n❌ Test FAILED: ignore-paths does not work correctly with recursive scanning")
++        sys.exit(1)
+diff --git a/test_project/pyproject.toml b/test_project/pyproject.toml
+new file mode 100644
+index 000000000..bc53488c7
+--- /dev/null
++++ b/test_project/pyproject.toml
+@@ -0,0 +1,5 @@
++[tool.pylint.MASTER]
++ignore-paths = [
++  # Auto generated
++  "^src/gen/.*$",
++]
+diff --git a/test_project/src/gen/test_file.py b/test_project/src/gen/test_file.py
+new file mode 100644
+index 000000000..ef512e84f
+--- /dev/null
++++ b/test_project/src/gen/test_file.py
+@@ -0,0 +1,4 @@
++# This is a test file that should be ignored
++class Ui_TestClass:
++    def setupUi(self):
++        pass
+diff --git a/test_realistic_scenarios.py b/test_realistic_scenarios.py
+new file mode 100644
+index 000000000..2a68aeb8d
+--- /dev/null
++++ b/test_realistic_scenarios.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++import re
++
++# Add pylint to path
++sys.path.insert(0, '/testbed')
++
++from pylint.lint.expand_modules import expand_modules
++
++def test_realistic_scenarios():
++    """Test realistic scenarios that match the original issue."""
++    
++    print("Testing realistic scenarios...")
++    
++    # Create test structure that matches the original issue
++    test_dir = tempfile.mkdtemp()
++    src_dir = os.path.join(test_dir, "src")
++    gen_dir = os.path.join(src_dir, "gen")
++    os.makedirs(gen_dir)
++
++    # Create test files matching the original issue
++    with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++        f.write("print('hello')")
++
++    with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++        f.write("")
++
++    with open(os.path.join(gen_dir, "about.py"), "w") as f:
++        f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++    with open(os.path.join(gen_dir, "design.py"), "w") as f:
++        f.write("class Ui_MainWindow:\n    pass")
++
++    original_cwd = os.getcwd()
++    
++    try:
++        # Test 1: Main scenario - running from project root (original issue scenario)
++        print("\n=== Test 1: Running from project root (main scenario) ===")
++        os.chdir(test_dir)
++        
++        ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be 0)")
++        
++        for item in result:
++            print(f"  {os.path.relpath(item['path'], test_dir)}")
++        
++        if len(gen_files) != 0:
++            print("❌ Test 1 FAILED")
++            for item in gen_files:
++                print(f"  ERROR: {os.path.relpath(item['path'], test_dir)} should have been ignored!")
++            return False
++        else:
++            print("✅ Test 1 PASSED")
++        
++        # Test 2: Running from src directory
++        print("\n=== Test 2: Running from src directory ===")
++        os.chdir(src_dir)
++        
++        # When running from src directory, the relative path should be different
++        result, _ = expand_modules([src_dir], [], [], ignore_list_paths_re)
++        gen_files = [item for item in result if '/gen/' in item['path']]
++        print(f"Files in gen/ directory found: {len(gen_files)} (should be 0)")
++        
++        for item in result:
++            print(f"  {os.path.relpath(item['path'], src_dir)}")
++        
++        if len(gen_files) != 0:
++            print("❌ Test 2 FAILED")
++            for item in gen_files:
++                print(f"  ERROR: {os.path.relpath(item['path'], src_dir)} should have been ignored!")
++            return False
++        else:
++            print("✅ Test 2 PASSED")
++            
++        return True
++        
++    finally:
++        # Restore original working directory
++        os.chdir(original_cwd)
++        # Cleanup
++        shutil.rmtree(test_dir)
++
++if __name__ == "__main__":
++    success = test_realistic_scenarios()
++    if success:
++        print("\n✅ All realistic scenario tests PASSED")
++        sys.exit(0)
++    else:
++        print("\n❌ Some realistic scenario tests FAILED")
++        sys.exit(1)
+diff --git a/test_reproduce.py b/test_reproduce.py
+new file mode 100644
+index 000000000..8f16d953e
+--- /dev/null
++++ b/test_reproduce.py
+@@ -0,0 +1,41 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules
++import re
++
++# Create test structure
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "main.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "test.py"), "w") as f:
++    f.write("class Ui_TestClass:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Test expand_modules with ignore-paths
++ignore_list = []
++ignore_list_re = []
++ignore_list_paths_re = [re.compile(r"^.*/gen/.*$")]
++
++files_or_modules = [src_dir]
++result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++print("Result:")
++for item in result:
++    print(f"  {item['path']}")
++
++print("\nErrors:")
++for error in errors:
++    print(f"  {error}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce2.py b/test_reproduce2.py
+new file mode 100644
+index 000000000..3f559b581
+--- /dev/null
++++ b/test_reproduce2.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from astroid import modutils
++import re
++
++# Create test structure
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "main.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "test.py"), "w") as f:
++    f.write("class Ui_TestClass:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Test modutils.get_module_files directly
++ignore_list = []
++ignore_list_re = []
++ignore_list_paths_re = [re.compile(r"^.*/gen/.*$")]
++
++# This is what expand_modules calls for recursive processing
++module_files = modutils.get_module_files(src_dir, ignore_list, list_all=False)
++print("Files found by get_module_files:")
++for f in module_files:
++    print(f"  {f}")
++
++# Check if our ignore patterns would filter them
++print("\nFiltering with ignore_list_paths_re:")
++for f in module_files:
++    should_ignore = any(pattern.match(f) for pattern in ignore_list_paths_re)
++    print(f"  {f} -> {'IGNORE' if should_ignore else 'KEEP'}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce3.py b/test_reproduce3.py
+new file mode 100644
+index 000000000..517cdeb48
+--- /dev/null
++++ b/test_reproduce3.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from astroid import modutils
++import re
++
++# Create test structure
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(src_dir, "main.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(gen_dir, "test.py"), "w") as f:
++    f.write("class Ui_TestClass:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Test modutils.get_module_files directly
++ignore_list = []
++ignore_list_re = []
++ignore_list_paths_re = [re.compile(r"^.*/gen/.*$")]
++
++# This is what expand_modules calls for recursive processing
++module_files = modutils.get_module_files(src_dir, ignore_list, list_all=False)
++print("Files found by get_module_files:")
++for f in module_files:
++    print(f"  {f}")
++
++# Check if our ignore patterns would filter them
++print("\nFiltering with ignore_list_paths_re:")
++for f in module_files:
++    should_ignore = any(pattern.match(f) for pattern in ignore_list_paths_re)
++    print(f"  {f} -> {'IGNORE' if should_ignore else 'KEEP'}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce4.py b/test_reproduce4.py
+new file mode 100644
+index 000000000..be1034c4b
+--- /dev/null
++++ b/test_reproduce4.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules
++import re
++
++# Create test structure
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(src_dir, "main.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(gen_dir, "test.py"), "w") as f:
++    f.write("class Ui_TestClass:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Test expand_modules with ignore-paths
++ignore_list = []
++ignore_list_re = []
++ignore_list_paths_re = [re.compile(r"^.*/gen/.*$")]
++
++files_or_modules = [src_dir]
++result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++print("Result:")
++for item in result:
++    print(f"  {item['path']}")
++
++print("\nErrors:")
++for error in errors:
++    print(f"  {error}")
++
++# Let's also test the pattern matching directly
++print("\nPattern matching test:")
++test_paths = [
++    "/tmp/test/src/main.py",
++    "/tmp/test/src/gen/test.py",
++    "/tmp/test/src/gen/__init__.py"
++]
++
++for path in test_paths:
++    matches = any(pattern.match(path) for pattern in ignore_list_paths_re)
++    print(f"  {path} -> {'IGNORE' if matches else 'KEEP'}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce5.py b/test_reproduce5.py
+new file mode 100644
+index 000000000..52e65f780
+--- /dev/null
++++ b/test_reproduce5.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules
++import re
++
++# Create test structure that matches the original issue
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "about.py"), "w") as f:
++    f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++with open(os.path.join(gen_dir, "design.py"), "w") as f:
++    f.write("class Ui_MainWindow:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Test expand_modules with ignore-paths (using the pattern from the issue)
++ignore_list = []
++ignore_list_re = []
++ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++
++files_or_modules = [src_dir]
++result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++print("Result:")
++for item in result:
++    print(f"  {item['path']}")
++
++print("\nErrors:")
++for error in errors:
++    print(f"  {error}")
++
++# Let's also test the pattern matching directly
++print("\nPattern matching test:")
++test_paths = [
++    "/tmp/test/src/region_selection.py",
++    "/tmp/test/src/gen/about.py",
++    "/tmp/test/src/gen/design.py"
++]
++
++for path in test_paths:
++    matches = any(pattern.match(path) for pattern in ignore_list_paths_re)
++    print(f"  {path} -> {'IGNORE' if matches else 'KEEP'}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce6.py b/test_reproduce6.py
+new file mode 100644
+index 000000000..9d9e50a58
+--- /dev/null
++++ b/test_reproduce6.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules
++import re
++
++# Create test structure that matches the original issue
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "about.py"), "w") as f:
++    f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++with open(os.path.join(gen_dir, "design.py"), "w") as f:
++    f.write("class Ui_MainWindow:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Test expand_modules with different ignore-paths patterns
++patterns_to_test = [
++    [re.compile(r"^src/gen/.*$")],  # Original pattern from issue
++    [re.compile(r".*/gen/.*$")],    # Pattern that should match absolute paths
++    [re.compile(r"gen/")],          # Simpler pattern
++]
++
++for i, ignore_list_paths_re in enumerate(patterns_to_test):
++    print(f"\n=== Test {i+1}: {ignore_list_paths_re[0].pattern} ===")
++    
++    files_or_modules = [src_dir]
++    result, errors = expand_modules(files_or_modules, [], [], ignore_list_paths_re)
++    
++    print("Result:")
++    for item in result:
++        print(f"  {item['path']}")
++
++# Let's also test the pattern matching directly
++print("\n=== Pattern matching test ===")
++test_paths = [
++    f"{src_dir}/region_selection.py",
++    f"{src_dir}/gen/about.py",
++    f"{src_dir}/gen/design.py"
++]
++
++for pattern_set in patterns_to_test:
++    print(f"\nPattern: {pattern_set[0].pattern}")
++    for path in test_paths:
++        matches = any(p.match(path) for p in pattern_set)
++        print(f"  {path} -> {'IGNORE' if matches else 'KEEP'}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce7.py b/test_reproduce7.py
+new file mode 100644
+index 000000000..9cd3bec82
+--- /dev/null
++++ b/test_reproduce7.py
+@@ -0,0 +1,65 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules, _is_in_ignore_list_re
++import re
++
++# Create test structure that matches the original issue
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(gen_dir, "about.py"), "w") as f:
++    f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++print(f"Test directory: {test_dir}")
++print(f"Src dir: {src_dir}")
++print(f"Gen dir: {gen_dir}")
++
++# Test expand_modules with the pattern from the issue
++ignore_list = []
++ignore_list_re = []
++ignore_list_paths_re = [re.compile(r"^src/gen/.*$")]
++
++print(f"\nIgnore patterns: {[p.pattern for p in ignore_list_paths_re]}")
++
++files_or_modules = [src_dir]
++result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++print("\nResult:")
++for item in result:
++    print(f"  {item['path']}")
++
++# Test pattern matching directly on actual paths
++print("\nPattern matching test on actual paths:")
++test_paths = [
++    f"{src_dir}/__init__.py",
++    f"{src_dir}/region_selection.py", 
++    f"{src_dir}/gen/__init__.py",
++    f"{src_dir}/gen/about.py"
++]
++
++for path in test_paths:
++    basename_match = _is_in_ignore_list_re(os.path.basename(path), ignore_list_re)
++    path_match = _is_in_ignore_list_re(path, ignore_list_paths_re)
++    should_ignore = basename_match or path_match
++    print(f"  {path}")
++    print(f"    basename match: {basename_match}")
++    print(f"    path match: {path_match}")
++    print(f"    should ignore: {should_ignore}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce8.py b/test_reproduce8.py
+new file mode 100644
+index 000000000..c7d3d96ee
+--- /dev/null
++++ b/test_reproduce8.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules, _is_in_ignore_list_re
++import re
++
++# Create test structure that matches the original issue
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(gen_dir, "about.py"), "w") as f:
++    f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++print(f"Test directory: {test_dir}")
++
++# Test expand_modules with the pattern from the issue
++ignore_list = []
++ignore_list_re = []
++ignore_list_paths_re = [re.compile(r".*/gen/.*$")]  # Use absolute path pattern
++
++print(f"\nIgnore patterns: {[p.pattern for p in ignore_list_paths_re]}")
++
++files_or_modules = [src_dir]
++result, errors = expand_modules(files_or_modules, ignore_list, ignore_list_re, ignore_list_paths_re)
++
++print("\nResult:")
++for item in result:
++    print(f"  {item['path']}")
++
++# Test pattern matching directly on actual paths
++print("\nPattern matching test on actual paths:")
++test_paths = [
++    f"{src_dir}/__init__.py",
++    f"{src_dir}/region_selection.py", 
++    f"{src_dir}/gen/__init__.py",
++    f"{src_dir}/gen/about.py"
++]
++
++for path in test_paths:
++    basename_match = _is_in_ignore_list_re(os.path.basename(path), ignore_list_re)
++    path_match = _is_in_ignore_list_re(path, ignore_list_paths_re)
++    should_ignore = basename_match or path_match
++    print(f"  {path}")
++    print(f"    basename match: {basename_match}")
++    print(f"    path match: {path_match}")
++    print(f"    should ignore: {should_ignore}")
++
++# Cleanup
++shutil.rmtree(test_dir)
+diff --git a/test_reproduce9.py b/test_reproduce9.py
+new file mode 100644
+index 000000000..ee8f6c28e
+--- /dev/null
++++ b/test_reproduce9.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++import os
++import sys
++import tempfile
++import shutil
++from pylint.lint.expand_modules import expand_modules, _is_in_ignore_list_re
++import re
++
++# Create test structure that matches the original issue
++test_dir = tempfile.mkdtemp()
++src_dir = os.path.join(test_dir, "src")
++gen_dir = os.path.join(src_dir, "gen")
++os.makedirs(gen_dir)
++
++# Create test files
++with open(os.path.join(src_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(src_dir, "region_selection.py"), "w") as f:
++    f.write("print('hello')")
++
++with open(os.path.join(gen_dir, "__init__.py"), "w") as f:
++    f.write("")
++
++with open(os.path.join(gen_dir, "about.py"), "w") as f:
++    f.write("class Ui_AboutAutoSplitWidget:\n    pass")
++
++print(f"Test directory: {test_dir}")
++print(f"Src dir: {src_dir}")
++
++# Test different patterns
++patterns_to_test = [
++    ("^src/gen/.*$", "User's original pattern"),
++    (".*/gen/.*$", "Absolute path pattern"),
++    ("gen/.*$", "Relative pattern without start anchor"),
++]
++
++for pattern_str, description in patterns_to_test:
++    print(f"\n=== {description}: {pattern_str} ===")
++    
++    ignore_list_paths_re = [re.compile(pattern_str)]
++    
++    files_or_modules = [src_dir]
++    result, errors = expand_modules(files_or_modules, [], [], ignore_list_paths_re)
++    
++    print("Result:")
++    for item in result:
++        print(f"  {item['path']}")
++    
++    # Test pattern matching on actual paths
++    print("Pattern matching test:")
++    test_paths = [
++        f"{src_dir}/region_selection.py", 
++        f"{src_dir}/gen/__init__.py",
++        f"{src_dir}/gen/about.py"
++    ]
++    
++    for path in test_paths:
++        matches = _is_in_ignore_list_re(path, ignore_list_paths_re)
++        print(f"  {path} -> {'IGNORE' if matches else 'KEEP'}")
++
++# Cleanup
++shutil.rmtree(test_dir)

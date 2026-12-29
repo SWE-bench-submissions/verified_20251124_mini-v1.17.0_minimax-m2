@@ -1,0 +1,174 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..63105c49
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++import numpy as np
++import xarray as xr
++
++print("Reproducing the issue...")
++
++# Create test data
++arr = xr.DataArray(
++     np.arange(3),
++     coords=[("x", [0, 1, 2])],
++ )
++data = xr.Dataset({"a": arr, "b": arr})
++
++print("Original dataset:")
++print(data)
++print()
++
++# Stack the data
++stacked = data.to_stacked_array('y', sample_dims=['x'])
++print("Stacked array:")
++print(stacked)
++print()
++
++# Try to unstack - this should fail
++try:
++    unstacked = stacked.to_unstacked_dataset('y')
++    print("Unstacked dataset:")
++    print(unstacked)
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..5039a28b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,85 @@
++import numpy as np
++import xarray as xr
++
++def test_single_dim_variables():
++    """Test the original issue: single-dimension variables"""
++    print("=== Testing single-dimension variables ===")
++    
++    arr = xr.DataArray(
++         np.arange(3),
++         coords=[("x", [0, 1, 2])],
++     )
++    data = xr.Dataset({"a": arr, "b": arr})
++    
++    print("Original dataset:")
++    print(data)
++    
++    stacked = data.to_stacked_array('y', sample_dims=['x'])
++    print("\nStacked array:")
++    print(stacked)
++    
++    unstacked = stacked.to_unstacked_dataset('y')
++    print("\nUnstacked dataset:")
++    print(unstacked)
++    
++    assert data.identical(unstacked), "Single-dim variables roundtrip failed"
++    print("✓ Single-dim variables test passed")
++
++def test_multi_dim_variables():
++    """Test multi-dimension variables (should still work)"""
++    print("\n=== Testing multi-dimension variables ===")
++    
++    # Create a 2D dataset
++    a = xr.DataArray(
++        np.arange(6).reshape(2, 3),
++        coords=[("x", ["a", "b"]), ("y", [0, 1, 2])],
++    )
++    b = xr.DataArray(
++        np.arange(2),
++        coords=[("x", ["a", "b"])],
++    )
++    data = xr.Dataset({"a": a, "b": b})
++    
++    print("Original dataset:")
++    print(data)
++    
++    stacked = data.to_stacked_array('z', sample_dims=['x'])
++    print("\nStacked array:")
++    print(stacked)
++    
++    unstacked = stacked.to_unstacked_dataset('z')
++    print("\nUnstacked dataset:")
++    print(unstacked)
++    
++    assert data.identical(unstacked), "Multi-dim variables roundtrip failed"
++    print("✓ Multi-dim variables test passed")
++
++def test_single_variable():
++    """Test with a single variable"""
++    print("\n=== Testing single variable ===")
++    
++    arr = xr.DataArray(
++         np.arange(3),
++         coords=[("x", [0, 1, 2])],
++     )
++    data = xr.Dataset({"a": arr})
++    
++    print("Original dataset:")
++    print(data)
++    
++    stacked = data.to_stacked_array('y', sample_dims=['x'])
++    print("\nStacked array:")
++    print(stacked)
++    
++    unstacked = stacked.to_unstacked_dataset('y')
++    print("\nUnstacked dataset:")
++    print(unstacked)
++    
++    assert data.identical(unstacked), "Single variable roundtrip failed"
++    print("✓ Single variable test passed")
++
++if __name__ == "__main__":
++    test_single_dim_variables()
++    test_multi_dim_variables()
++    test_single_variable()
++    print("\n🎉 All tests passed!")
+diff --git a/test_single_dim_regression.py b/test_single_dim_regression.py
+new file mode 100644
+index 00000000..802977d6
+--- /dev/null
++++ b/test_single_dim_regression.py
+@@ -0,0 +1,29 @@
++import numpy as np
++import xarray as xr
++import pytest
++
++def test_to_unstacked_dataset_single_dim_variables():
++    """Test that to_unstacked_dataset works for single-dimension variables.
++    
++    This is a regression test for the issue described in:
++    https://github.com/pydata/xarray/issues/...
++    """
++    # Create single-dimension variables
++    arr = xr.DataArray(
++         np.arange(3),
++         coords=[("x", [0, 1, 2])],
++     )
++    data = xr.Dataset({"a": arr, "b": arr})
++    
++    # Stack the data
++    stacked = data.to_stacked_array('y', sample_dims=['x'])
++    
++    # This should work without raising MergeError
++    unstacked = stacked.to_unstacked_dataset('y')
++    
++    # The unstacked dataset should be identical to the original
++    assert data.identical(unstacked)
++
++if __name__ == "__main__":
++    test_to_unstacked_dataset_single_dim_variables()
++    print("✓ Regression test passed!")
+diff --git a/xarray/core/dataarray.py b/xarray/core/dataarray.py
+index b0df8749..2aab5b54 100644
+--- a/xarray/core/dataarray.py
++++ b/xarray/core/dataarray.py
+@@ -1961,7 +1961,7 @@ class DataArray(AbstractArray, DataWithCoords):
+         # pull variables out of datarray
+         data_dict = {}
+         for k in variables:
+-            data_dict[k] = self.sel({variable_dim: k}).squeeze(drop=True)
++            data_dict[k] = self.sel({variable_dim: k}).squeeze(drop=True).drop_vars(dim, errors="ignore")
+ 
+         # unstacked dataset
+         return Dataset(data_dict)

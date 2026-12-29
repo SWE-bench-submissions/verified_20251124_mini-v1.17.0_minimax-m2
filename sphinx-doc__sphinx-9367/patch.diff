@@ -1,0 +1,168 @@
+diff --git a/setup.py b/setup.py
+index 206ff4ad4..4bb5faeb1 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 6):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.14,<0.18',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/pycode/ast.py b/sphinx/pycode/ast.py
+index f541ec0a9..713f4426e 100644
+--- a/sphinx/pycode/ast.py
++++ b/sphinx/pycode/ast.py
+@@ -214,7 +214,10 @@ class _UnparseVisitor(ast.NodeVisitor):
+ 
+     def visit_Tuple(self, node: ast.Tuple) -> str:
+         if node.elts:
+-            return "(" + ", ".join(self.visit(e) for e in node.elts) + ")"
++            if len(node.elts) == 1:
++                return "(" + self.visit(node.elts[0]) + ",)"
++            else:
++                return "(" + ", ".join(self.visit(e) for e in node.elts) + ")"
+         else:
+             return "()"
+ 
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..5fa7b7d23
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,31 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.pycode import ast
++
++test_cases = [
++    ("(1,)", "(1,)"),                           # Single element tuple
++    ("(1, 2)", "(1, 2)"),                       # Multiple elements
++    ("()", "()"),                               # Empty tuple
++    ("(1, 2, 3)", "(1, 2, 3)"),                 # Three elements
++    ("((1,),)", "((1,),)"),                     # Nested single element tuple
++    ("(1, (2, 3))", "(1, (2, 3))"),             # Mixed nesting
++    ("(a, b, c)", "(a, b, c)"),                 # Variable names
++]
++
++print("Testing tuple unparsing:")
++all_passed = True
++for source, expected in test_cases:
++    try:
++        module = ast.parse(source)
++        result = ast.unparse(module.body[0].value, source)
++        passed = result == expected
++        all_passed = all_passed and passed
++        status = "PASS" if passed else "FAIL"
++        print(f"{status}: {source} -> {result} (expected: {expected})")
++    except Exception as e:
++        print(f"ERROR: {source} -> {e}")
++        all_passed = False
++
++print(f"\nAll tests passed: {all_passed}")
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 000000000..b410a24b3
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,29 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.pycode import ast
++
++# Test the exact case mentioned in the PR
++source = "(1,)"
++module = ast.parse(source)
++result = ast.unparse(module.body[0].value, source)
++print(f"Testing: {source}")
++print(f"Result: {result}")
++print(f"Expected: (1,)")
++print(f"Fix successful: {result == '(1,)'}")
++
++# Additional test cases to ensure we didn't break anything
++test_cases = [
++    ("()", "()"),                               # Empty tuple
++    ("(1,)", "(1,)"),                           # Single element tuple
++    ("(1, 2)", "(1, 2)"),                       # Two elements
++    ("(1, 2, 3)", "(1, 2, 3)"),                 # Three elements
++]
++
++print("\nAdditional tests:")
++for source, expected in test_cases:
++    module = ast.parse(source)
++    result = ast.unparse(module.body[0].value, source)
++    status = "PASS" if result == expected else "FAIL"
++    print(f"{status}: {source} -> {result} (expected: {expected})")
+diff --git a/test_reproduce.py b/test_reproduce.py
+new file mode 100644
+index 000000000..7bfdcaff0
+--- /dev/null
++++ b/test_reproduce.py
+@@ -0,0 +1,14 @@
++#!/usr/bin/env python3
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.pycode import ast
++
++# Test the current behavior with 1-element tuple
++source = "(1,)"
++module = ast.parse(source)
++result = ast.unparse(module.body[0].value, source)
++print(f"Source: {source}")
++print(f"Result: {result}")
++print(f"Expected: (1,)")
++print(f"Match: {result == '(1,)'}")
+diff --git a/tests/test_pycode_ast.py b/tests/test_pycode_ast.py
+index e80062351..b61dc6f25 100644
+--- a/tests/test_pycode_ast.py
++++ b/tests/test_pycode_ast.py
+@@ -54,6 +54,7 @@ from sphinx.pycode import ast
+     ("- 1", "- 1"),                             # UnaryOp
+     ("- a", "- a"),                             # USub
+     ("(1, 2, 3)", "(1, 2, 3)"),                   # Tuple
++    ("(1,)", "(1,)"),                           # Tuple (single element)
+     ("()", "()"),                               # Tuple (empty)
+ ])
+ def test_unparse(source, expected):
+diff --git a/tox.ini b/tox.ini
+index a363e187f..3b8bc12d0 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -27,7 +27,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

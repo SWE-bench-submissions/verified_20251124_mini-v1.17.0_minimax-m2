@@ -1,0 +1,1127 @@
+diff --git a/django/db/models/fields/related_descriptors.py b/django/db/models/fields/related_descriptors.py
+index b192df4fbf..d7cef4c695 100644
+--- a/django/db/models/fields/related_descriptors.py
++++ b/django/db/models/fields/related_descriptors.py
+@@ -659,9 +659,22 @@ def create_reverse_many_to_one_manager(superclass, rel):
+             empty_strings_as_null = connections[
+                 db
+             ].features.interprets_empty_strings_as_nulls
++            
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
+             queryset._add_hints(instance=self.instance)
+             if self._db:
+                 queryset = queryset.using(self._db)
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++            
+             queryset._defer_next_filter = True
+             queryset = queryset.filter(**self.core_filters)
+             for field in self.field.foreign_related_fields:
+@@ -689,6 +702,11 @@ def create_reverse_many_to_one_manager(superclass, rel):
+                 queryset._known_related_objects = {
+                     self.field: {rel_obj_id: self.instance}
+                 }
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]
++            
+             return queryset
+ 
+         def _remove_prefetched_objects(self):
+@@ -715,11 +733,26 @@ def create_reverse_many_to_one_manager(superclass, rel):
+             queryset._add_hints(instance=instances[0])
+             queryset = queryset.using(queryset._db or self._db)
+ 
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++
+             rel_obj_attr = self.field.get_local_related_value
+             instance_attr = self.field.get_foreign_related_value
+             instances_dict = {instance_attr(inst): inst for inst in instances}
+             query = {"%s__in" % self.field.name: instances}
+             queryset = queryset.filter(**query)
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]
+ 
+             # Since we just bypassed this class' get_queryset(), we must manage
+             # the reverse relation manually.
+@@ -1025,11 +1058,29 @@ def create_forward_many_to_many_manager(superclass, rel, reverse):
+             """
+             Filter the queryset for the instance this manager is bound to.
+             """
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
+             queryset._add_hints(instance=self.instance)
+             if self._db:
+                 queryset = queryset.using(self._db)
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++            
+             queryset._defer_next_filter = True
+-            return queryset._next_is_sticky().filter(**self.core_filters)
++            queryset = queryset._next_is_sticky().filter(**self.core_filters)
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]
++            
++            return queryset
+ 
+         def _remove_prefetched_objects(self):
+             try:
+@@ -1051,6 +1102,17 @@ def create_forward_many_to_many_manager(superclass, rel, reverse):
+             queryset._add_hints(instance=instances[0])
+             queryset = queryset.using(queryset._db or self._db)
+ 
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++
+             query = {"%s__in" % self.query_field_name: instances}
+             queryset = queryset._next_is_sticky().filter(**query)
+ 
+@@ -1073,6 +1135,10 @@ def create_forward_many_to_many_manager(superclass, rel, reverse):
+                     for f in fk.local_related_fields
+                 }
+             )
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]
+             return (
+                 queryset,
+                 lambda result: tuple(
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..a680b2064a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,98 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Prefetch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models for the exact scenario described in the PR
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Post(models.Model):
++    title = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='posts')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Post)
++
++# Create test data (the exact scenario from the PR description)
++category1 = Category.objects.create(name="Technology")
++category2 = Category.objects.create(name="Science")
++
++for i in range(10):
++    Post.objects.create(title=f"Post {i}", category=category1)
++    Post.objects.create(title=f"Science Post {i}", category=category2)
++
++print("Created test data")
++
++# Test the exact code from the PR description
++print("\n=== Testing the exact PR description scenario ===")
++try:
++    categories = Category.objects.prefetch_related(Prefetch(
++        'posts',
++        queryset=Post.objects.all()[:3],
++        to_attr='example_posts',
++    ))
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Example posts: {[post.title for post in category.example_posts]}")
++    
++    print("\n✅ SUCCESS: The exact scenario from the PR description now works!")
++    
++except Exception as e:
++    print(f"\n❌ ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== Testing use case: display categories with couple of example objects ===")
++try:
++    categories = Category.objects.prefetch_related(Prefetch(
++        'posts',
++        queryset=Post.objects.order_by('-id')[:2],
++        to_attr='latest_posts',
++    ))
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Latest posts: {[post.title for post in category.latest_posts]}")
++    
++    print("\n✅ SUCCESS: The use case from the PR description works!")
++    
++except Exception as e:
++    print(f"\n❌ ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== All tests completed ===")
+diff --git a/fix_apply_rel_filters.py b/fix_apply_rel_filters.py
+new file mode 100644
+index 0000000000..6cd3cc0640
+--- /dev/null
++++ b/fix_apply_rel_filters.py
+@@ -0,0 +1,115 @@
++#!/usr/bin/env python3
++
++import re
++
++# Read the file
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'r') as f:
++    content = f.read()
++
++# Find the _apply_rel_filters method and replace it
++old_method = '''        def _apply_rel_filters(self, queryset):
++            """
++            Filter the queryset for the instance this manager is bound to.
++            """
++            db = self._db or router.db_for_read(self.model, instance=self.instance)
++            empty_strings_as_null = connections[
++                db
++            ].features.interprets_empty_strings_as_nulls
++            queryset._add_hints(instance=self.instance)
++            if self._db:
++                queryset = queryset.using(self._db)
++            queryset._defer_next_filter = True
++            queryset = queryset.filter(**self.core_filters)
++            for field in self.field.foreign_related_fields:
++                val = getattr(self.instance, field.attname)
++                if val is None or (val == "" and empty_strings_as_null):
++                    return queryset.none()
++            if self.field.many_to_one:
++                # Guard against field-like objects such as GenericRelation
++                # that abuse create_reverse_many_to_one_manager() with reverse
++                # one-to-many relationships instead and break known related
++                # objects assignment.
++                try:
++                    target_field = self.field.target_field
++                except FieldError:
++                    # The relationship has multiple target fields. Use a tuple
++                    # for related object id.
++                    rel_obj_id = tuple(
++                        [
++                            getattr(self.instance, target_field.attname)
++                            for target_field in self.field.path_infos[-1].target_fields
++                        ]
++                    )
++                else:
++                    rel_obj_id = getattr(self.instance, target_field.attname)
++                queryset._known_related_objects = {
++                    self.field: {rel_obj_id: self.instance}
++                }
++            return queryset'''
++
++new_method = '''        def _apply_rel_filters(self, queryset):
++            """
++            Filter the queryset for the instance this manager is bound to.
++            """
++            db = self._db or router.db_for_read(self.model, instance=self.instance)
++            empty_strings_as_null = connections[
++                db
++            ].features.interprets_empty_strings_as_nulls
++            
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            queryset._add_hints(instance=self.instance)
++            if self._db:
++                queryset = queryset.using(self._db)
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++            
++            queryset._defer_next_filter = True
++            queryset = queryset.filter(**self.core_filters)
++            for field in self.field.foreign_related_fields:
++                val = getattr(self.instance, field.attname)
++                if val is None or (val == "" and empty_strings_as_null):
++                    return queryset.none()
++            if self.field.many_to_one:
++                # Guard against field-like objects such as GenericRelation
++                # that abuse create_reverse_many_to_one_manager() with reverse
++                # one-to-many relationships instead and break known related
++                # objects assignment.
++                try:
++                    target_field = self.field.target_field
++                except FieldError:
++                    # The relationship has multiple target fields. Use a tuple
++                    # for related object id.
++                    rel_obj_id = tuple(
++                        [
++                            getattr(self.instance, target_field.attname)
++                            for target_field in self.field.path_infos[-1].target_fields
++                        ]
++                    )
++                else:
++                    rel_obj_id = getattr(self.instance, target_field.attname)
++                queryset._known_related_objects = {
++                    self.field: {rel_obj_id: self.instance}
++                }
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]
++            
++            return queryset'''
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write the file back
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'w') as f:
++    f.write(content)
++
++print("Successfully updated _apply_rel_filters method")
+diff --git a/fix_apply_rel_filters_mm.py b/fix_apply_rel_filters_mm.py
+new file mode 100644
+index 0000000000..d9f02c2e6f
+--- /dev/null
++++ b/fix_apply_rel_filters_mm.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++
++import re
++
++# Read the file
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'r') as f:
++    content = f.read()
++
++# Find the many-to-many _apply_rel_filters method and replace it
++old_method = '''        def _apply_rel_filters(self, queryset):
++            """
++            Filter the queryset for the instance this manager is bound to.
++            """
++            queryset._add_hints(instance=self.instance)
++            if self._db:
++                queryset = queryset.using(self._db)
++            queryset._defer_next_filter = True
++            return queryset._next_is_sticky().filter(**self.core_filters)'''
++
++new_method = '''        def _apply_rel_filters(self, queryset):
++            """
++            Filter the queryset for the instance this manager is bound to.
++            """
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            queryset._add_hints(instance=self.instance)
++            if self._db:
++                queryset = queryset.using(self._db)
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++            
++            queryset._defer_next_filter = True
++            queryset = queryset._next_is_sticky().filter(**self.core_filters)
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]
++            
++            return queryset'''
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write the file back
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'w') as f:
++    f.write(content)
++
++print("Successfully updated many-to-many _apply_rel_filters method")
+diff --git a/fix_get_prefetch_queryset.py b/fix_get_prefetch_queryset.py
+new file mode 100644
+index 0000000000..fa392bd170
+--- /dev/null
++++ b/fix_get_prefetch_queryset.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++
++import re
++
++# Read the file
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'r') as f:
++    content = f.read()
++
++# Find the get_prefetch_queryset method and replace the problematic part
++old_method = '''        def get_prefetch_queryset(self, instances, queryset=None):
++            if queryset is None:
++                queryset = super().get_queryset()
++
++            queryset._add_hints(instance=instances[0])
++            queryset = queryset.using(queryset._db or self._db)
++
++            rel_obj_attr = self.field.get_local_related_value
++            instance_attr = self.field.get_foreign_related_value
++            instances_dict = {instance_attr(inst): inst for inst in instances}
++            query = {"%s__in" % self.field.name: instances}
++            queryset = queryset.filter(**query)'''
++
++new_method = '''        def get_prefetch_queryset(self, instances, queryset=None):
++            if queryset is None:
++                queryset = super().get_queryset()
++
++            queryset._add_hints(instance=instances[0])
++            queryset = queryset.using(queryset._db or self._db)
++
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++
++            rel_obj_attr = self.field.get_local_related_value
++            instance_attr = self.field.get_foreign_related_value
++            instances_dict = {instance_attr(inst): inst for inst in instances}
++            query = {"%s__in" % self.field.name: instances}
++            queryset = queryset.filter(**query)
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]'''
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write the file back
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'w') as f:
++    f.write(content)
++
++print("Successfully updated get_prefetch_queryset method")
+diff --git a/fix_get_prefetch_queryset_mm.py b/fix_get_prefetch_queryset_mm.py
+new file mode 100644
+index 0000000000..e63e9dca05
+--- /dev/null
++++ b/fix_get_prefetch_queryset_mm.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import re
++
++# Read the file
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'r') as f:
++    content = f.read()
++
++# Find the many-to-many get_prefetch_queryset method and replace the problematic part
++old_method = '''        def get_prefetch_queryset(self, instances, queryset=None):
++            if queryset is None:
++                queryset = super().get_queryset()
++
++            queryset._add_hints(instance=instances[0])
++            queryset = queryset.using(queryset._db or self._db)
++
++            query = {"%s__in" % self.query_field_name: instances}
++            queryset = queryset._next_is_sticky().filter(**query)'''
++
++new_method = '''        def get_prefetch_queryset(self, instances, queryset=None):
++            if queryset is None:
++                queryset = super().get_queryset()
++
++            queryset._add_hints(instance=instances[0])
++            queryset = queryset.using(queryset._db or self._db)
++
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++
++            query = {"%s__in" % self.query_field_name: instances}
++            queryset = queryset._next_is_sticky().filter(**query)
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]'''
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write the file back
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'w') as f:
++    f.write(content)
++
++print("Successfully updated many-to-many get_prefetch_queryset method")
+diff --git a/fix_get_prefetch_queryset_mm_final.py b/fix_get_prefetch_queryset_mm_final.py
+new file mode 100644
+index 0000000000..71fbda1bba
+--- /dev/null
++++ b/fix_get_prefetch_queryset_mm_final.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++
++import re
++
++# Read the file
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'r') as f:
++    content = f.read()
++
++# Find the many-to-many get_prefetch_queryset method and replace the problematic part
++old_method = '''        def get_prefetch_queryset(self, instances, queryset=None):
++            if queryset is None:
++                queryset = super().get_queryset()
++
++            queryset._add_hints(instance=instances[0])
++            queryset = queryset.using(queryset._db or self._db)
++
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++
++            query = {"%s__in" % self.query_field_name: instances}
++            queryset = queryset._next_is_sticky().filter(**query)
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]
++
++            # M2M: need to annotate the query in order to get the primary model
++            # that the secondary model was actually related to. We know that
++            # there will already be a join on the join table, so we can just add
++            # the select.
++
++            # For non-autocreated 'through' models, can't assume we are
++            # dealing with PK values.
++            fk = self.through._meta.get_field(self.source_field_name)
++            join_table = fk.model._meta.db_table
++            connection = connections[queryset.db]
++            qn = connection.ops.quote_name
++            queryset = queryset.extra(
++                select={
++                    "_prefetch_related_val_%s"
++                    % f.attname: "%s.%s"
++                    % (qn(join_table), qn(f.column))
++                    for f in fk.local_related_fields
++                }
++            )'''
++
++new_method = '''        def get_prefetch_queryset(self, instances, queryset=None):
++            if queryset is None:
++                queryset = super().get_queryset()
++
++            queryset._add_hints(instance=instances[0])
++            queryset = queryset.using(queryset._db or self._db)
++
++            # Handle sliced querysets by extracting slice info and re-applying after filtering
++            low_mark = queryset.query.low_mark
++            high_mark = queryset.query.high_mark
++            is_sliced = low_mark != 0 or high_mark is not None
++            
++            # Clear the slice to allow filtering
++            if is_sliced:
++                queryset = queryset._chain()
++                queryset.query.low_mark = 0
++                queryset.query.high_mark = None
++
++            query = {"%s__in" % self.query_field_name: instances}
++            queryset = queryset._next_is_sticky().filter(**query)
++
++            # M2M: need to annotate the query in order to get the primary model
++            # that the secondary model was actually related to. We know that
++            # there will already be a join on the join table, so we can just add
++            # the select.
++
++            # For non-autocreated 'through' models, can't assume we are
++            # dealing with PK values.
++            fk = self.through._meta.get_field(self.source_field_name)
++            join_table = fk.model._meta.db_table
++            connection = connections[queryset.db]
++            qn = connection.ops.quote_name
++            queryset = queryset.extra(
++                select={
++                    "_prefetch_related_val_%s"
++                    % f.attname: "%s.%s"
++                    % (qn(join_table), qn(f.column))
++                    for f in fk.local_related_fields
++                }
++            )
++            
++            # Re-apply the slice if the original queryset was sliced
++            if is_sliced:
++                queryset = queryset[low_mark:high_mark]'''
++
++# Replace the method
++content = content.replace(old_method, new_method)
++
++# Write the file back
++with open('/testbed/django/db/models/fields/related_descriptors.py', 'w') as f:
++    f.write(content)
++
++print("Successfully updated many-to-many get_prefetch_queryset method")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3e302c1130
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Prefetch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Post(models.Model):
++    title = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='posts')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Post)
++
++# Create test data
++category1 = Category.objects.create(name="Technology")
++category2 = Category.objects.create(name="Science")
++
++for i in range(10):
++    Post.objects.create(title=f"Post {i}", category=category1)
++    Post.objects.create(title=f"Science Post {i}", category=category2)
++
++print("Created test data")
++
++# Try to reproduce the issue
++try:
++    print("Attempting prefetch with sliced queryset...")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.all()[:3],
++            to_attr='example_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Example posts: {[post.title for post in category.example_posts]}")
++    
++    print("SUCCESS: No error occurred!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..bb588da4cd
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Prefetch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Post(models.Model):
++    title = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='posts')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Post)
++
++# Create test data
++category1 = Category.objects.create(name="Technology")
++category2 = Category.objects.create(name="Science")
++
++for i in range(10):
++    Post.objects.create(title=f"Tech Post {i}", category=category1)
++    Post.objects.create(title=f"Science Post {i}", category=category2)
++
++print("Created test data")
++
++# Test 1: Basic sliced prefetch
++try:
++    print("\n=== Test 1: Basic sliced prefetch ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.all()[:3],
++            to_attr='example_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Example posts: {[post.title for post in category.example_posts]}")
++    
++    print("SUCCESS: Basic sliced prefetch works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test 2: Sliced prefetch with ordering
++try:
++    print("\n=== Test 2: Sliced prefetch with ordering ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.order_by('-id')[:2],
++            to_attr='latest_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Latest posts: {[post.title for post in category.latest_posts]}")
++    
++    print("SUCCESS: Sliced prefetch with ordering works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test 3: Sliced prefetch with filtering
++try:
++    print("\n=== Test 3: Sliced prefetch with filtering ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.filter(title__contains='Post 1')[:2],
++            to_attr='filtered_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Filtered posts: {[post.title for post in category.filtered_posts]}")
++    
++    print("SUCCESS: Sliced prefetch with filtering works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test 4: Regular (non-sliced) prefetch still works
++try:
++    print("\n=== Test 4: Regular prefetch (no slice) ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.all(),
++            to_attr='all_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"All posts count: {len(category.all_posts)}")
++    
++    print("SUCCESS: Regular prefetch still works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== All tests completed ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..875355c8cd
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,147 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Prefetch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class Category(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Post(models.Model):
++    title = models.CharField(max_length=100)
++    category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name='posts')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Category)
++    schema_editor.create_model(Post)
++
++# Create test data
++category1 = Category.objects.create(name="Technology")
++category2 = Category.objects.create(name="Science")
++
++for i in range(10):
++    Post.objects.create(title=f"Post {i}", category=category1)
++    Post.objects.create(title=f"Science Post {i}", category=category2)
++
++print("Created test data")
++
++# Test 1: Empty slice
++try:
++    print("\n=== Test 1: Empty slice ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.all()[0:0],
++            to_attr='empty_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Empty posts: {[post.title for post in category.empty_posts]}")
++    
++    print("SUCCESS: Empty slice works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test 2: Large slice
++try:
++    print("\n=== Test 2: Large slice ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.all()[:100],
++            to_attr='large_slice_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Large slice posts count: {len(category.large_slice_posts)}")
++    
++    print("SUCCESS: Large slice works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test 3: Slice with offset
++try:
++    print("\n=== Test 3: Slice with offset ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.all()[5:8],
++            to_attr='offset_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Offset posts: {[post.title for post in category.offset_posts]}")
++    
++    print("SUCCESS: Slice with offset works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++# Test 4: Slice with negative indices (should work the same as positive)
++try:
++    print("\n=== Test 4: Slice with negative end ===")
++    categories = Category.objects.prefetch_related(
++        Prefetch(
++            'posts',
++            queryset=Post.objects.all()[:-5],
++            to_attr='negative_slice_posts',
++        )
++    )
++    
++    for category in categories:
++        print(f"Category: {category.name}")
++        print(f"Negative slice posts: {[post.title for post in category.negative_slice_posts]}")
++    
++    print("SUCCESS: Slice with negative end works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== Edge case tests completed ===")
+diff --git a/test_many_to_many.py b/test_many_to_many.py
+new file mode 100644
+index 0000000000..81188c48f8
+--- /dev/null
++++ b/test_many_to_many.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Prefetch
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    authors = models.ManyToManyField(Author, related_name='books')
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author1 = Author.objects.create(name="Author 1")
++author2 = Author.objects.create(name="Author 2")
++
++for i in range(5):
++    book = Book.objects.create(title=f"Book {i}")
++    book.authors.add(author1)
++    if i % 2 == 0:
++        book.authors.add(author2)
++
++print("Created test data")
++
++# Test many-to-many sliced prefetch
++try:
++    print("\n=== Test: Many-to-many sliced prefetch ===")
++    authors = Author.objects.prefetch_related(
++        Prefetch(
++            'books',
++            queryset=Book.objects.all()[:2],
++            to_attr='sample_books',
++        )
++    )
++    
++    for author in authors:
++        print(f"Author: {author.name}")
++        print(f"Sample books: {[book.title for book in author.sample_books]}")
++    
++    print("SUCCESS: Many-to-many sliced prefetch works!")
++    
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\n=== Test completed ===")

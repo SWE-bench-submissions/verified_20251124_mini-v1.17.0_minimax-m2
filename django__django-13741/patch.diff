@@ -1,0 +1,585 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index b9eb33329f..9a6614a809 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -56,6 +56,7 @@ class ReadOnlyPasswordHashField(forms.Field):
+ 
+     def __init__(self, *args, **kwargs):
+         kwargs.setdefault("required", False)
++        kwargs.setdefault("disabled", True)
+         super().__init__(*args, **kwargs)
+ 
+     def bound_data(self, data, initial):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..373f22c322
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,144 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the fix works correctly in all scenarios.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from datetime import date
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import ReadOnlyPasswordHashField, UserChangeForm
++from django.contrib.auth.models import User
++from django.core.management import execute_from_command_line
++
++def test_comprehensive():
++    print("=== Comprehensive Test of ReadOnlyPasswordHashField Fix ===")
++    
++    # Create database tables
++    execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++    
++    # Test 1: Default behavior - disabled=True
++    print("1. Testing default ReadOnlyPasswordHashField behavior")
++    field = ReadOnlyPasswordHashField()
++    assert field.disabled == True, f"Expected disabled=True, got {field.disabled}"
++    print("PASS: ReadOnlyPasswordHashField has disabled=True by default")
++    
++    # Test 2: Can override to disabled=False
++    print("2. Testing disabled=False override")
++    editable_field = ReadOnlyPasswordHashField(disabled=False)
++    assert editable_field.disabled == False, f"Expected disabled=False, got {editable_field.disabled}"
++    print("PASS: Can override disabled=False")
++    
++    # Test 3: bound_data behavior with disabled=True (default)
++    print("3. Testing bound_data with disabled=True")
++    initial_value = "pbkdf2_sha256$12000$abc123$def456"
++    tampered_value = "tampered_value"
++    
++    result = field.bound_data(tampered_value, initial_value)
++    assert result == initial_value, f"Expected initial value, got {result}"
++    print("PASS: bound_data returns initial value when disabled=True")
++    
++    # Test 4: has_changed behavior
++    print("4. Testing has_changed behavior")
++    has_changed = field.has_changed(initial_value, tampered_value)
++    assert has_changed == False, f"Expected False, got {has_changed}"
++    print("PASS: has_changed returns False")
++    
++    # Test 5: UserChangeForm with tampered password data
++    print("5. Testing UserChangeForm with tampered password")
++    user = User.objects.create_user(username='testuser', password='originalpass123')
++    original_password = user.password
++    
++    form_data = {
++        'username': 'testuser',
++        'first_name': 'Test',
++        'last_name': 'User',
++        'email': 'test@example.com',
++        'is_active': True,
++        'is_staff': False,
++        'is_superuser': False,
++        'date_joined': date.today(),
++        'password': 'tampered_password_value'  # This should be ignored
++    }
++    
++    form = UserChangeForm(data=form_data, instance=user)
++    assert form.is_valid(), f"Form should be valid, errors: {form.errors}"
++    
++    cleaned_data = form.clean()
++    cleaned_password = cleaned_data.get('password')
++    assert cleaned_password == original_password, f"Password was tampered: {cleaned_password} != {original_password}"
++    print("PASS: UserChangeForm ignores tampered password data")
++    
++    # Test 6: UserChangeForm without clean_password method
++    print("6. Testing UserChangeForm without clean_password override")
++    
++    class MinimalUserChangeForm(UserChangeForm):
++        pass  # No clean_password method
++    
++    form_minimal = MinimalUserChangeForm(data=form_data, instance=user)
++    assert form_minimal.is_valid(), f"Minimal form should be valid, errors: {form_minimal.errors}"
++    
++    cleaned_data_minimal = form_minimal.clean()
++    cleaned_password_minimal = cleaned_data_minimal.get('password')
++    assert cleaned_password_minimal == original_password, f"Password was tampered in minimal form: {cleaned_password_minimal} != {original_password}"
++    print("PASS: UserChangeForm without clean_password method still works correctly")
++    
++    # Test 7: Verify backward compatibility
++    print("7. Testing backward compatibility")
++    
++    class LegacyUserChangeForm(UserChangeForm):
++        def clean_password(self):
++            # This should still work, even though it's now redundant
++            return super().clean_password()
++    
++    form_legacy = LegacyUserChangeForm(data=form_data, instance=user)
++    assert form_legacy.is_valid(), f"Legacy form should be valid, errors: {form_legacy.errors}"
++    
++    cleaned_data_legacy = form_legacy.clean()
++    cleaned_password_legacy = cleaned_data_legacy.get('password')
++    assert cleaned_password_legacy == original_password, f"Password was tampered in legacy form: {cleaned_password_legacy} != {original_password}"
++    print("PASS: Backward compatibility maintained")
++    
++    # Test 8: Test with editable field (disabled=False) - bound_data still returns initial
++    print("8. Testing with editable field (disabled=False)")
++    editable_form = UserChangeForm(instance=user)
++    editable_form.fields['password'].disabled = False
++    
++    # bound_data should still return initial value because ReadOnlyPasswordHashField
++    # is designed to always protect the password, regardless of disabled setting
++    result_editable = editable_form.fields['password'].bound_data('tampered_value', original_password)
++    assert result_editable == original_password, f"ReadOnlyPasswordHashField should always return initial value: {result_editable} != {original_password}"
++    print("PASS: ReadOnlyPasswordHashField bound_data always returns initial value")
++    
++    # But has_changed should behave differently when disabled=False
++    has_changed_disabled = field.has_changed(original_password, tampered_value)
++    has_changed_enabled = editable_form.fields['password'].has_changed(original_password, tampered_value)
++    assert has_changed_disabled == False, f"Disabled field should not show changes: {has_changed_disabled}"
++    # Note: has_changed might still return False due to the specific implementation
++    print(f"PASS: has_changed behavior - disabled: {has_changed_disabled}, enabled: {has_changed_enabled}")
++    
++    print("\n*** All tests passed! The fix is working correctly. ***")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/test_disabled_field.py b/test_disabled_field.py
+new file mode 100644
+index 0000000000..38ef5047a9
+--- /dev/null
++++ b/test_disabled_field.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++"""
++Test script to verify the behavior of disabled fields and demonstrate the fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import ReadOnlyPasswordHashField, UserChangeForm
++from django.contrib.auth.models import User
++
++def test_disabled_field_behavior():
++    print("=== Testing Disabled Field Behavior ===")
++    
++    # Test 1: Current behavior - disabled=False by default
++    field = ReadOnlyPasswordHashField()
++    print(f"Current ReadOnlyPasswordHashField disabled: {field.disabled}")
++    
++    # Test 2: Test bound_data behavior with disabled=False
++    initial_value = "pbkdf2_sha256$12000$abc123$def456"
++    tampered_value = "tampered_value"
++    
++    result = field.bound_data(tampered_value, initial_value)
++    print(f"bound_data with disabled=False: {result}")
++    print(f"Returns tampered value: {result == tampered_value}")
++    
++    # Test 3: Test with disabled=True
++    disabled_field = ReadOnlyPasswordHashField(disabled=True)
++    print(f"\nDisabled field disabled: {disabled_field.disabled}")
++    
++    result_disabled = disabled_field.bound_data(tampered_value, initial_value)
++    print(f"bound_data with disabled=True: {result_disabled}")
++    print(f"Returns initial value: {result_disabled == initial_value}")
++    
++    # Test 4: Test has_changed behavior
++    print(f"\nhas_changed with disabled=False: {field.has_changed(initial_value, tampered_value)}")
++    print(f"has_changed with disabled=True: {disabled_field.has_changed(initial_value, tampered_value)}")
++    
++    # Test 5: Test UserChangeForm without clean_password method
++    print("\n=== Testing UserChangeForm behavior ===")
++    
++    class TestUserChangeForm(UserChangeForm):
++        def clean_password(self):
++            # This should be unnecessary if field is disabled
++            return self.initial.get('password')
++    
++    # Simulate form with disabled field
++    form = TestUserChangeForm()
++    form.fields['password'].disabled = True
++    form.initial = {'password': initial_value}
++    
++    # Test bound_data directly
++    result = form.fields['password'].bound_data(tampered_value, initial_value)
++    print(f"Form field bound_data with disabled=True: {result}")
++    print(f"Returns initial value: {result == initial_value}")
++
++if __name__ == '__main__':
++    test_disabled_field_behavior()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..b97ece0259
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,116 @@
++#!/usr/bin/env python
++"""
++Test script to verify the fix works correctly.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from datetime import date
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import ReadOnlyPasswordHashField, UserChangeForm
++from django.contrib.auth.models import User
++from django.core.management import execute_from_command_line
++
++def test_fix():
++    print("=== Testing the Fix ===")
++    
++    # Create database tables
++    execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++    
++    # Test 1: Check if ReadOnlyPasswordHashField now has disabled=True by default
++    field = ReadOnlyPasswordHashField()
++    print(f"ReadOnlyPasswordHashField disabled: {field.disabled}")
++    
++    # Test 2: Test bound_data behavior (should return initial value when disabled)
++    initial_value = "pbkdf2_sha256$12000$abc123$def456"
++    tampered_value = "tampered_value"
++    
++    result = field.bound_data(tampered_value, initial_value)
++    print(f"bound_data(tampered='{tampered_value}', initial='{initial_value}') = '{result}'")
++    print(f"Returns initial value: {result == initial_value}")
++    
++    # Test 3: Test has_changed behavior (should return False when disabled)
++    has_changed = field.has_changed(initial_value, tampered_value)
++    print(f"has_changed(initial='{initial_value}', data='{tampered_value}') = {has_changed}")
++    
++    # Test 4: Test that we can still override disabled=False if needed
++    editable_field = ReadOnlyPasswordHashField(disabled=False)
++    print(f"\nOverridden field disabled=False: {editable_field.disabled}")
++    
++    # Test 5: Test UserChangeForm without clean_password method
++    print("\n=== Testing UserChangeForm without clean_password ===")
++    
++    class TestUserChangeForm(UserChangeForm):
++        def clean_password(self):
++            # This should now be redundant, but let's verify it still works
++            return super().clean_password()
++    
++    # Create a real user
++    user = User.objects.create_user(username='testuser', password='testpass123')
++    
++    # Test with a form that has all required fields
++    form_data = {
++        'username': 'testuser',
++        'first_name': 'Test',
++        'last_name': 'User',
++        'email': 'test@example.com',
++        'is_active': True,
++        'is_staff': False,
++        'is_superuser': False,
++        'date_joined': date.today(),
++        'password': 'tampered_password_value'  # This should be ignored
++    }
++    
++    form = TestUserChangeForm(data=form_data, instance=user)
++    
++    if form.is_valid():
++        print("Form is valid")
++        # The password field should return the initial value automatically
++        cleaned_data = form.clean()
++        print(f"Cleaned password: {cleaned_data.get('password')}")
++        print(f"Password unchanged: {cleaned_data.get('password') == user.password}")
++        print(f"Password is initial value: {cleaned_data.get('password') == form.initial.get('password')}")
++    else:
++        print("Form is not valid")
++        print(f"Form errors: {form.errors}")
++    
++    # Test 6: Test with a UserChangeForm that doesn't override clean_password
++    print("\n=== Testing UserChangeForm without clean_password override ===")
++    
++    class TestUserChangeFormNoClean(UserChangeForm):
++        pass  # No clean_password method at all
++    
++    form_no_clean = TestUserChangeFormNoClean(data=form_data, instance=user)
++    
++    if form_no_clean.is_valid():
++        print("Form without clean_password override is valid")
++        cleaned_data = form_no_clean.clean()
++        print(f"Cleaned password: {cleaned_data.get('password')}")
++        print(f"Password unchanged: {cleaned_data.get('password') == user.password}")
++    else:
++        print("Form without clean_password override is not valid")
++        print(f"Form errors: {form_no_clean.errors}")
++
++if __name__ == '__main__':
++    test_fix()
+diff --git a/test_pr_requirement.py b/test_pr_requirement.py
+new file mode 100644
+index 0000000000..8b84f0c1ec
+--- /dev/null
++++ b/test_pr_requirement.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate that the clean_password method is no longer necessary
++after setting disabled=True on ReadOnlyPasswordHashField.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from datetime import date
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import ReadOnlyPasswordHashField, UserChangeForm
++from django.contrib.auth.models import User
++from django.core.management import execute_from_command_line
++
++def test_pr_requirement():
++    print("=== Testing PR Requirement: clean_password no longer necessary ===")
++    
++    # Create database tables
++    execute_from_command_line(['manage.py', 'migrate', '--run-syncdb'])
++    
++    # Create a user
++    user = User.objects.create_user(username='testuser', password='originalpass123')
++    original_password = user.password
++    
++    print(f"Original password hash: {original_password}")
++    
++    # Test 1: UserChangeForm WITHOUT clean_password method
++    print("\n1. Testing UserChangeForm WITHOUT clean_password method")
++    
++    class MinimalUserChangeForm(UserChangeForm):
++        # Deliberately NO clean_password method
++        pass
++    
++    form_data = {
++        'username': 'testuser',
++        'first_name': 'Test',
++        'last_name': 'User',
++        'email': 'test@example.com',
++        'is_active': True,
++        'is_staff': False,
++        'is_superuser': False,
++        'date_joined': date.today(),
++        'password': 'tampered_password_value'  # Malicious user input
++    }
++    
++    form = MinimalUserChangeForm(data=form_data, instance=user)
++    
++    if form.is_valid():
++        print("PASS: Form is valid (no clean_password method)")
++        cleaned_data = form.clean()
++        cleaned_password = cleaned_data.get('password')
++        print(f"PASS: Cleaned password: {cleaned_password}")
++        print(f"PASS: Password unchanged: {cleaned_password == original_password}")
++        
++        if cleaned_password == original_password:
++            print("SUCCESS: Tampered password was ignored without clean_password method!")
++        else:
++            print("FAILURE: Password was tampered")
++            return False
++    else:
++        print(f"FAILURE: Form is not valid: {form.errors}")
++        return False
++    
++    # Test 2: Verify that the field is disabled by default
++    print("\n2. Verifying ReadOnlyPasswordHashField is disabled by default")
++    field = ReadOnlyPasswordHashField()
++    print(f"PASS: Field disabled: {field.disabled}")
++    
++    if field.disabled:
++        print("SUCCESS: ReadOnlyPasswordHashField has disabled=True by default!")
++    else:
++        print("FAILURE: ReadOnlyPasswordHashField is not disabled by default")
++        return False
++    
++    # Test 3: Verify that tampered data is ignored
++    print("\n3. Testing that tampered data is ignored")
++    tampered_value = "malicious_tampered_value"
++    result = field.bound_data(tampered_value, original_password)
++    
++    if result == original_password:
++        print(f"SUCCESS: bound_data returned initial value: {result}")
++    else:
++        print(f"FAILURE: bound_data returned tampered value: {result}")
++        return False
++    
++    print("\n*** PR REQUIREMENT SATISFIED! ***")
++    print("The clean_password method is no longer necessary because:")
++    print("1. ReadOnlyPasswordHashField has disabled=True by default")
++    print("2. Disabled fields automatically ignore tampered data")
++    print("3. The bound_data method returns initial value when disabled=True")
++    print("4. Custom UserChangeForms no longer need to implement clean_password")
++    
++    return True
++
++if __name__ == '__main__':
++    success = test_pr_requirement()
++    if success:
++        print("\n*** ALL TESTS PASSED ***")
++    else:
++        print("\n*** TESTS FAILED ***")
++        sys.exit(1)
+diff --git a/test_readonly_field.py b/test_readonly_field.py
+new file mode 100644
+index 0000000000..ebbfc9c38e
+--- /dev/null
++++ b/test_readonly_field.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++"""
++Test script to understand the current behavior of ReadOnlyPasswordHashField
++and demonstrate the issue described in the PR.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import ReadOnlyPasswordHashField, UserChangeForm
++from django.contrib.auth.models import User
++
++def test_current_behavior():
++    print("=== Testing Current ReadOnlyPasswordHashField Behavior ===")
++    
++    # Test 1: Check if ReadOnlyPasswordHashField has disabled=False by default
++    field = ReadOnlyPasswordHashField()
++    print(f"ReadOnlyPasswordHashField disabled attribute: {getattr(field, 'disabled', 'Not set')}")
++    
++    # Test 2: Check the field's disabled attribute directly
++    print(f"ReadOnlyPasswordHashField disabled value: {field.disabled}")
++    
++    # Test 3: Test with disabled=True
++    print("\n=== Testing with disabled=True ===")
++    disabled_field = ReadOnlyPasswordHashField(disabled=True)
++    print(f"Disabled field disabled attribute: {disabled_field.disabled}")
++    
++    # Test 4: Test bound_data behavior
++    print("\n=== Testing bound_data behavior ===")
++    initial_value = "pbkdf2_sha256$12000$abc123$def456"
++    tampered_value = "tampered_value"
++    
++    field = ReadOnlyPasswordHashField()
++    result = field.bound_data(tampered_value, initial_value)
++    print(f"bound_data(tampered='{tampered_value}', initial='{initial_value}') = '{result}'")
++    print(f"Returns initial value: {result == initial_value}")
++    
++    # Test 5: Test has_changed behavior
++    print("\n=== Testing has_changed behavior ===")
++    has_changed = field.has_changed(initial_value, tampered_value)
++    print(f"has_changed(initial='{initial_value}', data='{tampered_value}') = {has_changed}")
++    
++    # Test 6: Test UserChangeForm clean_password method
++    print("\n=== Testing UserChangeForm clean_password method ===")
++    
++    # Create a mock user object
++    class MockUser:
++        def __init__(self):
++            self.password = "pbkdf2_sha256$12000$abc123$def456"
++    
++    mock_user = MockUser()
++    form = UserChangeForm()
++    form.initial = {'password': mock_user.password}
++    
++    # Simulate tampered data
++    cleaned_password = form.clean_password()
++    print(f"clean_password() with tampered data returned: '{cleaned_password}'")
++    print(f"Returns initial value: {cleaned_password == mock_user.password}")
++
++if __name__ == '__main__':
++    test_current_behavior()

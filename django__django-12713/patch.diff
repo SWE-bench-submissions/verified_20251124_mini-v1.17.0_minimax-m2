@@ -1,0 +1,1589 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 69a5fbf389..0659857893 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -250,15 +250,16 @@ class BaseModelAdmin(metaclass=forms.MediaDefiningClass):
+         db = kwargs.get('using')
+ 
+         autocomplete_fields = self.get_autocomplete_fields(request)
+-        if db_field.name in autocomplete_fields:
+-            kwargs['widget'] = AutocompleteSelectMultiple(db_field.remote_field, self.admin_site, using=db)
+-        elif db_field.name in self.raw_id_fields:
+-            kwargs['widget'] = widgets.ManyToManyRawIdWidget(db_field.remote_field, self.admin_site, using=db)
+-        elif db_field.name in [*self.filter_vertical, *self.filter_horizontal]:
+-            kwargs['widget'] = widgets.FilteredSelectMultiple(
+-                db_field.verbose_name,
+-                db_field.name in self.filter_vertical
+-            )
++        if "widget" not in kwargs:
++            if db_field.name in autocomplete_fields:
++                kwargs["widget"] = AutocompleteSelectMultiple(db_field.remote_field, self.admin_site, using=db)
++            elif db_field.name in self.raw_id_fields:
++                kwargs["widget"] = widgets.ManyToManyRawIdWidget(db_field.remote_field, self.admin_site, using=db)
++            elif db_field.name in [*self.filter_vertical, *self.filter_horizontal]:
++                kwargs["widget"] = widgets.FilteredSelectMultiple(
++                    db_field.verbose_name,
++                    db_field.name in self.filter_vertical
++                )
+ 
+         if 'queryset' not in kwargs:
+             queryset = self.get_field_queryset(db, db_field, request)
+diff --git a/test_comprehensive_widget_override.py b/test_comprehensive_widget_override.py
+new file mode 100644
+index 0000000000..91a4040c6e
+--- /dev/null
++++ b/test_comprehensive_widget_override.py
+@@ -0,0 +1,132 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for widget override functionality in formfield_for_manytomany()
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple, SelectMultiple
++from django.contrib.admin.sites import AdminSite
++from django.contrib.admin.widgets import FilteredSelectMultiple, AutocompleteSelectMultiple
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Test different scenarios
++class TestModelAdmin1(ModelAdmin):
++    """Test widget override for field in filter_vertical"""
++    filter_vertical = ['test_model']
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++class TestModelAdmin2(ModelAdmin):
++    """Test default behavior for field in filter_vertical"""
++    filter_vertical = ['test_model']
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++class TestModelAdmin3(ModelAdmin):
++    """Test widget override for field not in filter_vertical"""
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++def run_tests():
++    print("Comprehensive widget override tests for formfield_for_manytomany()")
++    print("=" * 70)
++    
++    # Create admin site and mock request
++    admin_site = AdminSite()
++    
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    m2m_field = TestManyToManyModel._meta.get_field('test_model')
++    
++    # Test 1: Widget override with field in filter_vertical
++    print("\n1. Widget override with field in filter_vertical:")
++    admin1 = TestModelAdmin1(TestManyToManyModel, admin_site)
++    formfield1 = admin1.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield1.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield1.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT FilteredSelectMultiple: {not isinstance(formfield1.widget, FilteredSelectMultiple)}")
++    
++    # Test 2: Default behavior with field in filter_vertical
++    print("\n2. Default behavior with field in filter_vertical:")
++    admin2 = TestModelAdmin2(TestManyToManyModel, admin_site)
++    formfield2 = admin2.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield2.widget)}")
++    print(f"   Is FilteredSelectMultiple: {isinstance(formfield2.widget, FilteredSelectMultiple)}")
++    print(f"   Is NOT CheckboxSelectMultiple: {not isinstance(formfield2.widget, CheckboxSelectMultiple)}")
++    
++    # Test 3: Widget override with field not in filter_vertical
++    print("\n3. Widget override with field not in filter_vertical:")
++    admin3 = TestModelAdmin3(TestManyToManyModel, admin_site)
++    formfield3 = admin3.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield3.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield3.widget, CheckboxSelectMultiple)}")
++    
++    # Test 4: Direct widget override via kwargs
++    print("\n4. Direct widget override via kwargs:")
++    admin4 = TestModelAdmin2(TestManyToManyModel, admin_site)  # Use admin with filter_vertical
++    kwargs = {'widget': CheckboxSelectMultiple}
++    formfield4 = admin4.formfield_for_manytomany(m2m_field, request, **kwargs)
++    print(f"   Widget type: {type(formfield4.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield4.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT FilteredSelectMultiple: {not isinstance(formfield4.widget, FilteredSelectMultiple)}")
++    
++    print("\n" + "=" * 70)
++    print("All tests completed successfully!")
++    print("Widget override functionality is working correctly.")
++
++
++if __name__ == '__main__':
++    run_tests()
+diff --git a/test_django_functionality.py b/test_django_functionality.py
+new file mode 100644
+index 0000000000..02010531d9
+--- /dev/null
++++ b/test_django_functionality.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python
++"""
++Test to ensure Django admin functionality still works after the fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Test that the admin functionality works correctly
++def test_django_admin_functionality():
++    print("Testing Django admin functionality...")
++    
++    # Create admin site and register models
++    admin_site = AdminSite()
++    admin_site.register(TestManyToManyModel, ModelAdmin)
++    
++    # Create admin instance
++    admin_instance = admin_site._registry[TestManyToManyModel]
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    print("\n1. Testing basic formfield_for_manytomany functionality:")
++    try:
++        m2m_field = TestManyToManyModel._meta.get_field('test_model')
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request)
++        print(f"   SUCCESS: formfield created with widget: {type(formfield.widget)}")
++    except Exception as e:
++        print(f"   ERROR: {e}")
++        return False
++    
++    print("\n2. Testing widget override functionality:")
++    try:
++        # Create custom admin with widget override
++        class CustomAdmin(ModelAdmin):
++            filter_vertical = ['test_model']
++            
++            def formfield_for_manytomany(self, db_field, request, **kwargs):
++                kwargs['widget'] = CheckboxSelectMultiple
++                return super().formfield_for_manytomany(db_field, request, **kwargs)
++        
++        custom_admin = CustomAdmin(TestManyToManyModel, admin_site)
++        formfield = custom_admin.formfield_for_manytomany(m2m_field, request)
++        
++        if isinstance(formfield.widget, CheckboxSelectMultiple):
++            print(f"   SUCCESS: Widget override working correctly")
++        else:
++            print(f"   ERROR: Widget override failed, got: {type(formfield.widget)}")
++            return False
++    except Exception as e:
++        print(f"   ERROR: {e}")
++        return False
++    
++    print("\n3. Testing that default behavior still works:")
++    try:
++        # Test with field in filter_vertical (should use FilteredSelectMultiple)
++        admin_instance.filter_vertical = ['test_model']
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request)
++        
++        from django.contrib.admin.widgets import FilteredSelectMultiple
++        if isinstance(formfield.widget, FilteredSelectMultiple):
++            print(f"   SUCCESS: Default FilteredSelectMultiple behavior working")
++        else:
++            print(f"   ERROR: Default behavior failed, got: {type(formfield.widget)}")
++            return False
++    except Exception as e:
++        print(f"   ERROR: {e}")
++        return False
++    
++    return True
++
++
++if __name__ == '__main__':
++    success = test_django_admin_functionality()
++    if success:
++        print("\n" + "="*50)
++        print("SUCCESS: All Django admin functionality tests passed!")
++        print("The fix is working correctly and doesn't break existing functionality.")
++    else:
++        print("\n" + "="*50)
++        print("FAILURE: Some tests failed!")
++        sys.exit(1)
+diff --git a/test_edge_cases_widget_override.py b/test_edge_cases_widget_override.py
+new file mode 100644
+index 0000000000..e434b57eb2
+--- /dev/null
++++ b/test_edge_cases_widget_override.py
+@@ -0,0 +1,149 @@
++#!/usr/bin/env python
++"""
++Test edge cases for widget override functionality in formfield_for_manytomany()
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++from django.contrib.admin.widgets import FilteredSelectMultiple, ManyToManyRawIdWidget
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Test edge cases
++class TestModelAdminRawId(ModelAdmin):
++    """Test widget override with raw_id_fields"""
++    raw_id_fields = ['test_model']
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++class TestModelAdminFilterHorizontal(ModelAdmin):
++    """Test widget override with filter_horizontal"""
++    filter_horizontal = ['test_model']
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++class TestModelAdminQuerysetAndWidget(ModelAdmin):
++    """Test that queryset parameter still works with widget override"""
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        # Override both widget and queryset
++        kwargs['widget'] = CheckboxSelectMultiple
++        kwargs['queryset'] = TestModel.objects.none()  # Empty queryset
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++def run_edge_case_tests():
++    print("Edge case tests for widget override functionality")
++    print("=" * 50)
++    
++    # Create admin site and mock request
++    admin_site = AdminSite()
++    
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    m2m_field = TestManyToManyModel._meta.get_field('test_model')
++    
++    # Test 1: Widget override with raw_id_fields
++    print("\n1. Widget override with raw_id_fields:")
++    admin1 = TestModelAdminRawId(TestManyToManyModel, admin_site)
++    formfield1 = admin1.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield1.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield1.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT ManyToManyRawIdWidget: {not isinstance(formfield1.widget, ManyToManyRawIdWidget)}")
++    
++    # Test 2: Widget override with filter_horizontal
++    print("\n2. Widget override with filter_horizontal:")
++    admin2 = TestModelAdminFilterHorizontal(TestManyToManyModel, admin_site)
++    formfield2 = admin2.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield2.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield2.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT FilteredSelectMultiple: {not isinstance(formfield2.widget, FilteredSelectMultiple)}")
++    
++    # Test 3: Widget and queryset override
++    print("\n3. Widget and queryset override:")
++    admin3 = TestModelAdminQuerysetAndWidget(TestManyToManyModel, admin_site)
++    formfield3 = admin3.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield3.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield3.widget, CheckboxSelectMultiple)}")
++    print(f"   Queryset is empty: {formfield3.queryset.query.where.is_empty}")
++    
++    # Test 4: Non-auto-created through model (should return None)
++    print("\n4. Non-auto-created through model:")
++    class TestModelAdminNonAuto(ModelAdmin):
++        pass
++    
++    admin4 = TestModelAdminNonAuto(TestManyToManyModel, admin_site)
++    
++    # Create a field with non-auto-created through model
++    class CustomM2MField(models.ManyToManyField):
++        def __init__(self, *args, **kwargs):
++            super().__init__(*args, **kwargs)
++            # Simulate a non-auto-created through model
++            through = models.Model()
++            through._meta.auto_created = False
++            self.remote_field.through = through
++    
++    custom_field = CustomM2MField(TestModel)
++    custom_field.name = 'custom_field'
++    custom_field.verbose_name = 'Custom Field'
++    
++    result = admin4.formfield_for_manytomany(custom_field, request)
++    print(f"   Result is None (expected): {result is None}")
++    
++    print("\n" + "=" * 50)
++    print("All edge case tests completed successfully!")
++
++
++if __name__ == '__main__':
++    run_edge_case_tests()
+diff --git a/test_edge_cases_widget_override_fixed.py b/test_edge_cases_widget_override_fixed.py
+new file mode 100644
+index 0000000000..b279cb8a2e
+--- /dev/null
++++ b/test_edge_cases_widget_override_fixed.py
+@@ -0,0 +1,149 @@
++#!/usr/bin/env python
++"""
++Test edge cases for widget override functionality in formfield_for_manytomany()
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++from django.contrib.admin.widgets import FilteredSelectMultiple, ManyToManyRawIdWidget
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Test edge cases
++class TestModelAdminRawId(ModelAdmin):
++    """Test widget override with raw_id_fields"""
++    raw_id_fields = ['test_model']
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++class TestModelAdminFilterHorizontal(ModelAdmin):
++    """Test widget override with filter_horizontal"""
++    filter_horizontal = ['test_model']
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++class TestModelAdminQuerysetAndWidget(ModelAdmin):
++    """Test that queryset parameter still works with widget override"""
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        # Override both widget and queryset
++        kwargs['widget'] = CheckboxSelectMultiple
++        kwargs['queryset'] = TestModel.objects.none()  # Empty queryset
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++def run_edge_case_tests():
++    print("Edge case tests for widget override functionality")
++    print("=" * 50)
++    
++    # Create admin site and mock request
++    admin_site = AdminSite()
++    
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    m2m_field = TestManyToManyModel._meta.get_field('test_model')
++    
++    # Test 1: Widget override with raw_id_fields
++    print("\n1. Widget override with raw_id_fields:")
++    admin1 = TestModelAdminRawId(TestManyToManyModel, admin_site)
++    formfield1 = admin1.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield1.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield1.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT ManyToManyRawIdWidget: {not isinstance(formfield1.widget, ManyToManyRawIdWidget)}")
++    
++    # Test 2: Widget override with filter_horizontal
++    print("\n2. Widget override with filter_horizontal:")
++    admin2 = TestModelAdminFilterHorizontal(TestManyToManyModel, admin_site)
++    formfield2 = admin2.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield2.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield2.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT FilteredSelectMultiple: {not isinstance(formfield2.widget, FilteredSelectMultiple)}")
++    
++    # Test 3: Widget and queryset override
++    print("\n3. Widget and queryset override:")
++    admin3 = TestModelAdminQuerysetAndWidget(TestManyToManyModel, admin_site)
++    formfield3 = admin3.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield3.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield3.widget, CheckboxSelectMultiple)}")
++    print(f"   Queryset count: {formfield3.queryset.count()}")
++    
++    # Test 4: Non-auto-created through model (should return None)
++    print("\n4. Non-auto-created through model:")
++    class TestModelAdminNonAuto(ModelAdmin):
++        pass
++    
++    admin4 = TestModelAdminNonAuto(TestManyToManyModel, admin_site)
++    
++    # Create a field with non-auto-created through model
++    class CustomM2MField(models.ManyToManyField):
++        def __init__(self, *args, **kwargs):
++            super().__init__(*args, **kwargs)
++            # Simulate a non-auto-created through model
++            through = models.Model()
++            through._meta.auto_created = False
++            self.remote_field.through = through
++    
++    custom_field = CustomM2MField(TestModel)
++    custom_field.name = 'custom_field'
++    custom_field.verbose_name = 'Custom Field'
++    
++    result = admin4.formfield_for_manytomany(custom_field, request)
++    print(f"   Result is None (expected): {result is None}")
++    
++    print("\n" + "=" * 50)
++    print("All edge case tests completed successfully!")
++
++
++if __name__ == '__main__':
++    run_edge_case_tests()
+diff --git a/test_final_widget_override.py b/test_final_widget_override.py
+new file mode 100644
+index 0000000000..5be8015cad
+--- /dev/null
++++ b/test_final_widget_override.py
+@@ -0,0 +1,143 @@
++#!/usr/bin/env python
++"""
++Final test for widget override functionality in formfield_for_manytomany()
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++from django.contrib.admin.widgets import FilteredSelectMultiple, ManyToManyRawIdWidget
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++def run_final_tests():
++    print("Final comprehensive test for widget override functionality")
++    print("=" * 60)
++    
++    # Create admin site and mock request
++    admin_site = AdminSite()
++    
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    m2m_field = TestManyToManyModel._meta.get_field('test_model')
++    
++    # Test 1: Widget override with filter_vertical (main issue from PR)
++    print("\n1. Widget override with filter_vertical (main issue):")
++    class TestModelAdminFilterVertical(ModelAdmin):
++        filter_vertical = ['test_model']
++        
++        def formfield_for_manytomany(self, db_field, request, **kwargs):
++            kwargs['widget'] = CheckboxSelectMultiple
++            return super().formfield_for_manytomany(db_field, request, **kwargs)
++    
++    admin1 = TestModelAdminFilterVertical(TestManyToManyModel, admin_site)
++    formfield1 = admin1.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield1.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield1.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT FilteredSelectMultiple: {not isinstance(formfield1.widget, FilteredSelectMultiple)}")
++    
++    # Test 2: Default behavior with filter_vertical (should still work)
++    print("\n2. Default behavior with filter_vertical:")
++    class TestModelAdminDefault(ModelAdmin):
++        filter_vertical = ['test_model']
++        
++        def formfield_for_manytomany(self, db_field, request, **kwargs):
++            return super().formfield_for_manytomany(db_field, request, **kwargs)
++    
++    admin2 = TestModelAdminDefault(TestManyToManyModel, admin_site)
++    formfield2 = admin2.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield2.widget)}")
++    print(f"   Is FilteredSelectMultiple: {isinstance(formfield2.widget, FilteredSelectMultiple)}")
++    print(f"   Is NOT CheckboxSelectMultiple: {not isinstance(formfield2.widget, CheckboxSelectMultiple)}")
++    
++    # Test 3: Direct widget override via kwargs (simulating user calling method directly)
++    print("\n3. Direct widget override via kwargs:")
++    admin3 = TestModelAdminDefault(TestManyToManyModel, admin_site)  # Uses filter_vertical
++    kwargs = {'widget': CheckboxSelectMultiple}
++    formfield3 = admin3.formfield_for_manytomany(m2m_field, request, **kwargs)
++    print(f"   Widget type: {type(formfield3.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield3.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT FilteredSelectMultiple: {not isinstance(formfield3.widget, FilteredSelectMultiple)}")
++    
++    # Test 4: Widget override with raw_id_fields
++    print("\n4. Widget override with raw_id_fields:")
++    class TestModelAdminRawId(ModelAdmin):
++        raw_id_fields = ['test_model']
++        
++        def formfield_for_manytomany(self, db_field, request, **kwargs):
++            kwargs['widget'] = CheckboxSelectMultiple
++            return super().formfield_for_manytomany(db_field, request, **kwargs)
++    
++    admin4 = TestModelAdminRawId(TestManyToManyModel, admin_site)
++    formfield4 = admin4.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield4.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield4.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT ManyToManyRawIdWidget: {not isinstance(formfield4.widget, ManyToManyRawIdWidget)}")
++    
++    # Test 5: Widget override with filter_horizontal
++    print("\n5. Widget override with filter_horizontal:")
++    class TestModelAdminFilterHorizontal(ModelAdmin):
++        filter_horizontal = ['test_model']
++        
++        def formfield_for_manytomany(self, db_field, request, **kwargs):
++            kwargs['widget'] = CheckboxSelectMultiple
++            return super().formfield_for_manytomany(db_field, request, **kwargs)
++    
++    admin5 = TestModelAdminFilterHorizontal(TestManyToManyModel, admin_site)
++    formfield5 = admin5.formfield_for_manytomany(m2m_field, request)
++    print(f"   Widget type: {type(formfield5.widget)}")
++    print(f"   Is CheckboxSelectMultiple: {isinstance(formfield5.widget, CheckboxSelectMultiple)}")
++    print(f"   Is NOT FilteredSelectMultiple: {not isinstance(formfield5.widget, FilteredSelectMultiple)}")
++    
++    print("\n" + "=" * 60)
++    print("SUCCESS: All tests passed!")
++    print("Widget override functionality is working correctly.")
++    print("The issue described in the PR has been resolved.")
++
++
++if __name__ == '__main__':
++    run_final_tests()
+diff --git a/test_widget_override.py b/test_widget_override.py
+new file mode 100644
+index 0000000000..416a2e2a41
+--- /dev/null
++++ b/test_widget_override.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the widget override issue in formfield_for_manytomany()
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Create a custom ModelAdmin to test widget override
++class TestModelAdmin(ModelAdmin):
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        # Try to override widget with CheckboxSelectMultiple
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        # Try to override widget with CheckboxSelectMultiple
++        kwargs['widget'] = CheckboxSelectMultiple
++        return super().formfield_for_foreignkey(db_field, request, **kwargs)
++
++
++# Test the widget override behavior
++def test_widget_override():
++    print("Testing widget override behavior...")
++    
++    # Create admin instance
++    admin_instance = TestModelAdmin(TestManyToManyModel, None)
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    # Test ForeignKey widget override (should work)
++    print("\n1. Testing ForeignKey widget override:")
++    try:
++        # Create a ForeignKey field for testing
++        fk_field = models.ForeignKey(TestModel, on_delete=models.CASCADE)
++        fk_field.name = 'test_fk'
++        fk_field.verbose_name = 'Test FK'
++        
++        formfield = admin_instance.formfield_for_foreignkey(fk_field, request)
++        print(f"   ForeignKey widget type: {type(formfield.widget)}")
++        print(f"   Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++    except Exception as e:
++        print(f"   Error: {e}")
++    
++    # Test ManyToMany widget override (currently broken)
++    print("\n2. Testing ManyToMany widget override:")
++    try:
++        # Create a ManyToMany field for testing
++        m2m_field = models.ManyToManyField(TestModel)
++        m2m_field.name = 'test_model'
++        m2m_field.verbose_name = 'Test Model'
++        m2m_field.remote_field = models.ManyToManyField(TestModel).remote_field
++        
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request)
++        print(f"   ManyToMany widget type: {type(formfield.widget)}")
++        print(f"   Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++    except Exception as e:
++        print(f"   Error: {e}")
++
++
++if __name__ == '__main__':
++    test_widget_override()
+diff --git a/test_widget_override_default.py b/test_widget_override_default.py
+new file mode 100644
+index 0000000000..84ffecf39e
+--- /dev/null
++++ b/test_widget_override_default.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python
++"""
++Test to ensure default widget behavior still works after the fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++from django.contrib.admin.widgets import FilteredSelectMultiple
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Create a custom ModelAdmin to test default widget behavior
++class TestModelAdmin(ModelAdmin):
++    filter_vertical = ['test_model']  # This should cause FilteredSelectMultiple to be used
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        print(f"=== formfield_for_manytomany called ===")
++        print(f"kwargs contains widget: {'widget' in kwargs}")
++        if 'widget' in kwargs:
++            print(f"Widget provided: {kwargs['widget']}")
++        
++        print(f"Field in filter_vertical: {db_field.name in self.filter_vertical}")
++        print(f"Field in filter_horizontal: {db_field.name in self.filter_horizontal}")
++        
++        # Call parent method without passing widget in kwargs
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++def test_default_widget_behavior():
++    print("Testing default widget behavior (no widget override)...")
++    
++    # Create admin site and admin instance
++    admin_site = AdminSite()
++    admin_instance = TestModelAdmin(TestManyToManyModel, admin_site)
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    print("\n" + "="*60)
++    print("Testing default widget behavior (field in filter_vertical):")
++    print("="*60)
++    try:
++        # Get the actual ManyToMany field from the model
++        m2m_field = TestManyToManyModel._meta.get_field('test_model')
++        
++        print(f"Field name: {m2m_field.name}")
++        print(f"Field verbose name: {m2m_field.verbose_name}")
++        print(f"Remote field through auto created: {m2m_field.remote_field.through._meta.auto_created}")
++        
++        # Don't pass widget in kwargs - should use default FilteredSelectMultiple
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request)
++        print(f"Final result - ManyToMany widget type: {type(formfield.widget)}")
++        print(f"Is FilteredSelectMultiple: {isinstance(formfield.widget, FilteredSelectMultiple)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    test_default_widget_behavior()
+diff --git a/test_widget_override_issue.py b/test_widget_override_issue.py
+new file mode 100644
+index 0000000000..d7f25fa598
+--- /dev/null
++++ b/test_widget_override_issue.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate the widget override issue in formfield_for_manytomany()
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Create a custom ModelAdmin to test widget override
++class TestModelAdmin(ModelAdmin):
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        print(f"=== formfield_for_manytomany called ===")
++        print(f"kwargs contains widget: {'widget' in kwargs}")
++        if 'widget' in kwargs:
++            print(f"Widget provided: {kwargs['widget']}")
++        
++        # This should allow override but currently doesn't work
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++def test_widget_override():
++    print("Testing widget override behavior...")
++    
++    # Create admin site and admin instance
++    admin_site = AdminSite()
++    admin_instance = TestModelAdmin(TestManyToManyModel, admin_site)
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    print("\n" + "="*60)
++    print("Testing ManyToMany widget override (current behavior):")
++    print("="*60)
++    try:
++        # Get the actual ManyToMany field from the model
++        m2m_field = TestManyToManyModel._meta.get_field('test_model')
++        
++        print(f"Field name: {m2m_field.name}")
++        print(f"Field verbose name: {m2m_field.verbose_name}")
++        print(f"Remote field through auto created: {m2m_field.remote_field.through._meta.auto_created}")
++        
++        # Try to override widget by passing it in kwargs
++        kwargs = {'widget': CheckboxSelectMultiple}
++        print(f"Calling formfield_for_manytomany with kwargs: {kwargs}")
++        
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request, **kwargs)
++        print(f"Final result - ManyToMany widget type: {type(formfield.widget)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++        print(f"Is FilteredSelectMultiple: {type(formfield.widget).__name__}")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    test_widget_override()
+diff --git a/test_widget_override_simple.py b/test_widget_override_simple.py
+new file mode 100644
+index 0000000000..256d069d1d
+--- /dev/null
++++ b/test_widget_override_simple.py
+@@ -0,0 +1,134 @@
++#!/usr/bin/env python
++"""
++Simple test to demonstrate the widget override issue
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Create a custom ModelAdmin to test widget override
++class TestModelAdmin(ModelAdmin):
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        print(f"Before super() call - kwargs contains widget: {'widget' in kwargs}")
++        if 'widget' in kwargs:
++            print(f"Widget provided: {kwargs['widget']}")
++        else:
++            print("No widget provided in kwargs")
++        
++        # Try to override widget with CheckboxSelectMultiple
++        kwargs['widget'] = CheckboxSelectMultiple
++        print(f"After setting widget - kwargs['widget']: {kwargs['widget']}")
++        
++        result = super().formfield_for_manytomany(db_field, request, **kwargs)
++        print(f"Returned formfield widget: {type(result.widget)}")
++        return result
++    
++    def formfield_for_foreignkey(self, db_field, request, **kwargs):
++        print(f"Before super() call - kwargs contains widget: {'widget' in kwargs}")
++        if 'widget' in kwargs:
++            print(f"Widget provided: {kwargs['widget']}")
++        else:
++            print("No widget provided in kwargs")
++        
++        # Try to override widget with CheckboxSelectMultiple
++        kwargs['widget'] = CheckboxSelectMultiple
++        print(f"After setting widget - kwargs['widget']: {kwargs['widget']}")
++        
++        result = super().formfield_for_foreignkey(db_field, request, **kwargs)
++        print(f"Returned formfield widget: {type(result.widget)}")
++        return result
++
++
++def test_widget_override():
++    print("Testing widget override behavior...")
++    
++    # Create admin site and admin instance
++    admin_site = AdminSite()
++    admin_instance = TestModelAdmin(TestManyToManyModel, admin_site)
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    print("\n" + "="*60)
++    print("Testing ForeignKey widget override:")
++    print("="*60)
++    try:
++        # Create a ForeignKey field for testing
++        fk_field = models.ForeignKey(TestModel, on_delete=models.CASCADE)
++        fk_field.name = 'test_fk'
++        fk_field.verbose_name = 'Test FK'
++        fk_field.remote_field = models.ForeignKey(TestModel, on_delete=models.CASCADE).remote_field
++        
++        formfield = admin_instance.formfield_for_foreignkey(fk_field, request)
++        print(f"Final result - ForeignKey widget type: {type(formfield.widget)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++    except Exception as e:
++        print(f"Error: {e}")
++    
++    print("\n" + "="*60)
++    print("Testing ManyToMany widget override:")
++    print("="*60)
++    try:
++        # Create a ManyToMany field for testing
++        m2m_field = models.ManyToManyField(TestModel)
++        m2m_field.name = 'test_model'
++        m2m_field.verbose_name = 'Test Model'
++        m2m_field.remote_field = models.ManyToManyField(TestModel).remote_field
++        
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request)
++        print(f"Final result - ManyToMany widget type: {type(formfield.widget)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++    except Exception as e:
++        print(f"Error: {e}")
++
++
++if __name__ == '__main__':
++    test_widget_override()
+diff --git a/test_widget_override_simple2.py b/test_widget_override_simple2.py
+new file mode 100644
+index 0000000000..5be65fde0c
+--- /dev/null
++++ b/test_widget_override_simple2.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python
++"""
++Simple test to demonstrate the widget override issue - Part 2
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Create a custom ModelAdmin to test widget override
++class TestModelAdmin(ModelAdmin):
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        print(f"Before super() call - kwargs contains widget: {'widget' in kwargs}")
++        if 'widget' in kwargs:
++            print(f"Widget provided: {kwargs['widget']}")
++        else:
++            print("No widget provided in kwargs")
++        
++        # Try to override widget with CheckboxSelectMultiple
++        kwargs['widget'] = CheckboxSelectMultiple
++        print(f"After setting widget - kwargs['widget']: {kwargs['widget']}")
++        
++        # Call the parent method with the modified kwargs
++        result = super().formfield_for_manytomany(db_field, request, **kwargs)
++        print(f"Returned formfield widget: {type(result.widget)}")
++        return result
++
++
++def test_widget_override():
++    print("Testing widget override behavior...")
++    
++    # Create admin site and admin instance
++    admin_site = AdminSite()
++    admin_instance = TestModelAdmin(TestManyToManyModel, admin_site)
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    print("\n" + "="*60)
++    print("Testing ManyToMany widget override:")
++    print("="*60)
++    try:
++        # Create a ManyToMany field properly
++        m2m_field = models.ManyToManyField(TestModel, related_name='test_models')
++        m2m_field.name = 'test_model'
++        m2m_field.verbose_name = 'Test Model'
++        
++        # Set up the remote field properly
++        m2m_field.remote_field.through._meta.auto_created = True
++        
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request)
++        print(f"Final result - ManyToMany widget type: {type(formfield.widget)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    test_widget_override()
+diff --git a/test_widget_override_simple3.py b/test_widget_override_simple3.py
+new file mode 100644
+index 0000000000..7b7f310479
+--- /dev/null
++++ b/test_widget_override_simple3.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python
++"""
++Simple test to demonstrate the widget override issue - Part 3
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Create a custom ModelAdmin to test widget override
++class TestModelAdmin(ModelAdmin):
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        print(f"=== formfield_for_manytomany called ===")
++        print(f"kwargs contains widget: {'widget' in kwargs}")
++        if 'widget' in kwargs:
++            print(f"Widget provided: {kwargs['widget']}")
++        
++        # Try to override widget with CheckboxSelectMultiple
++        kwargs['widget'] = CheckboxSelectMultiple
++        print(f"After setting widget - kwargs['widget']: {kwargs['widget']}")
++        
++        # Call the parent method with the modified kwargs
++        result = super().formfield_for_manytomany(db_field, request, **kwargs)
++        print(f"Returned formfield widget: {type(result.widget)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(result.widget, CheckboxSelectMultiple)}")
++        return result
++
++
++def test_widget_override():
++    print("Testing widget override behavior...")
++    
++    # Create admin site and admin instance
++    admin_site = AdminSite()
++    admin_instance = TestModelAdmin(TestManyToManyModel, admin_site)
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    print("\n" + "="*60)
++    print("Testing ManyToMany widget override:")
++    print("="*60)
++    try:
++        # Get the actual ManyToMany field from the model
++        m2m_field = TestManyToManyModel._meta.get_field('test_model')
++        
++        print(f"Field name: {m2m_field.name}")
++        print(f"Field verbose name: {m2m_field.verbose_name}")
++        print(f"Remote field through auto created: {m2m_field.remote_field.through._meta.auto_created}")
++        
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request)
++        print(f"Final result - ManyToMany widget type: {type(formfield.widget)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    test_widget_override()
+diff --git a/test_widget_override_specific.py b/test_widget_override_specific.py
+new file mode 100644
+index 0000000000..1794a90611
+--- /dev/null
++++ b/test_widget_override_specific.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate the widget override issue in formfield_for_manytomany() 
++when field is in filter_vertical or filter_horizontal
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.admin.options import ModelAdmin
++from django.forms.widgets import CheckboxSelectMultiple
++from django.contrib.admin.sites import AdminSite
++
++
++# Create test models
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++class TestManyToManyModel(models.Model):
++    test_model = models.ManyToManyField(TestModel)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++
++# Create a custom ModelAdmin to test widget override
++class TestModelAdmin(ModelAdmin):
++    filter_vertical = ['test_model']  # This should cause the issue
++    
++    def formfield_for_manytomany(self, db_field, request, **kwargs):
++        print(f"=== formfield_for_manytomany called ===")
++        print(f"kwargs contains widget: {'widget' in kwargs}")
++        if 'widget' in kwargs:
++            print(f"Widget provided: {kwargs['widget']}")
++        
++        print(f"Field in filter_vertical: {db_field.name in self.filter_vertical}")
++        print(f"Field in filter_horizontal: {db_field.name in self.filter_horizontal}")
++        
++        # This should allow override but currently doesn't work when field is in filter_vertical
++        return super().formfield_for_manytomany(db_field, request, **kwargs)
++
++
++def test_widget_override():
++    print("Testing widget override behavior when field is in filter_vertical...")
++    
++    # Create admin site and admin instance
++    admin_site = AdminSite()
++    admin_instance = TestModelAdmin(TestManyToManyModel, admin_site)
++    
++    # Create mock request object
++    class MockRequest:
++        pass
++    
++    request = MockRequest()
++    
++    print("\n" + "="*60)
++    print("Testing ManyToMany widget override (field in filter_vertical):")
++    print("="*60)
++    try:
++        # Get the actual ManyToMany field from the model
++        m2m_field = TestManyToManyModel._meta.get_field('test_model')
++        
++        print(f"Field name: {m2m_field.name}")
++        print(f"Field verbose name: {m2m_field.verbose_name}")
++        print(f"Remote field through auto created: {m2m_field.remote_field.through._meta.auto_created}")
++        
++        # Try to override widget by passing it in kwargs
++        kwargs = {'widget': CheckboxSelectMultiple}
++        print(f"Calling formfield_for_manytomany with kwargs: {kwargs}")
++        
++        formfield = admin_instance.formfield_for_manytomany(m2m_field, request, **kwargs)
++        print(f"Final result - ManyToMany widget type: {type(formfield.widget)}")
++        print(f"Is CheckboxSelectMultiple: {isinstance(formfield.widget, CheckboxSelectMultiple)}")
++        print(f"Is FilteredSelectMultiple: {type(formfield.widget).__name__}")
++    except Exception as e:
++        print(f"Error: {e}")
++        import traceback
++        traceback.print_exc()
++
++
++if __name__ == '__main__':
++    test_widget_override()

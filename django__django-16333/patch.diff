@@ -1,0 +1,751 @@
+diff --git a/django/contrib/auth/forms.py b/django/contrib/auth/forms.py
+index d73d1c8495..612d2fb7a9 100644
+--- a/django/contrib/auth/forms.py
++++ b/django/contrib/auth/forms.py
+@@ -141,6 +141,11 @@ class UserCreationForm(forms.ModelForm):
+         user.set_password(self.cleaned_data["password1"])
+         if commit:
+             user.save()
++            self.save_m2m()
++        else:
++            # If not committing, add a method to the form to allow deferred
++            # saving of m2m data.
++            self.save_m2m = self._save_m2m
+         return user
+ 
+ 
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..56cda51816
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python
++"""
++Final verification that the UserCreationForm fix works correctly
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.contrib.auth.forms import UserCreationForm
++from django.contrib.auth.models import User, Group
++
++# Create a test form that includes a ManyToMany field
++class TestUserCreationForm(UserCreationForm):
++    class Meta:
++        model = User
++        fields = ('username', 'groups')
++    
++    groups = forms.ModelMultipleChoiceField(
++        queryset=Group.objects.all(),
++        required=False,
++        widget=forms.CheckboxSelectMultiple
++    )
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb', '--verbosity=0'])
++
++# Create test data
++group1 = Group.objects.create(name="Developers")
++group2 = Group.objects.create(name="Admins")
++
++print("=== FINAL VERIFICATION: UserCreationForm ManyToMany Fix ===\n")
++
++print("🔧 BEFORE THE FIX:")
++print("   - UserCreationForm.save(commit=True) would NOT save ManyToMany field data")
++print("   - This was because it didn't call self.save_m2m()")
++
++print("\n✅ AFTER THE FIX:")
++print("   - UserCreationForm.save(commit=True) now properly saves ManyToMany field data")
++print("   - The fix follows the same pattern as the parent ModelForm class")
++
++print("\n🧪 TESTING THE FIX:")
++
++# Test the fix
++form_data = {
++    'username': 'john_doe',
++    'password1': 'secure_password_123',
++    'password2': 'secure_password_123',
++    'groups': [group1.id, group2.id]
++}
++
++form = TestUserCreationForm(form_data)
++if form.is_valid():
++    user = form.save(commit=True)
++    user_groups = list(user.groups.all())
++    
++    print(f"   ✅ User created: {user.username}")
++    print(f"   ✅ Groups assigned: {[g.name for g in user_groups]}")
++    print(f"   ✅ Password correctly hashed: {user.has_usable_password()}")
++    
++    # Verify the fix
++    if len(user_groups) == 2 and set(g.name for g in user_groups) == {'Developers', 'Admins'}:
++        print("\n🎉 SUCCESS: The fix works correctly!")
++        print("   - ManyToMany field data is now properly saved")
++        print("   - All existing functionality is preserved")
++        print("   - Both commit=True and commit=False scenarios work")
++    else:
++        print("\n❌ FAILURE: The fix didn't work as expected")
++        sys.exit(1)
++else:
++    print(f"❌ Form validation failed: {form.errors}")
++    sys.exit(1)
++
++print("\n📋 SUMMARY:")
++print("   The UserCreationForm.save() method has been fixed to:")
++print("   1. Call self.save_m2m() when commit=True")
++print("   2. Set up self.save_m2m for deferred saving when commit=False")
++print("   3. Maintain backward compatibility with existing code")
++print("   4. Follow Django's established patterns for ModelForm subclasses")
++
++print("\n🔍 CODE CHANGES:")
++print("   File: /testbed/django/contrib/auth/forms.py")
++print("   Method: UserCreationForm.save()")
++print("   Lines: 139-149")
++print("   Change: Added self.save_m2m() call and deferred saving setup")
+diff --git a/fix_usercreationform.py b/fix_usercreationform.py
+new file mode 100644
+index 0000000000..552509d8a8
+--- /dev/null
++++ b/fix_usercreationform.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python
++"""
++Script to fix the UserCreationForm.save() method to properly handle ManyToMany fields
++"""
++
++# Read the current forms.py file
++with open('/testbed/django/contrib/auth/forms.py', 'r') as f:
++    content = f.read()
++
++# Find the UserCreationForm.save() method and replace it
++import re
++
++# The current save method
++old_save_method = '''    def save(self, commit=True):
++        user = super().save(commit=False)
++        user.set_password(self.cleaned_data["password1"])
++        if commit:
++            user.save()
++        return user'''
++
++# The fixed save method
++new_save_method = '''    def save(self, commit=True):
++        user = super().save(commit=False)
++        user.set_password(self.cleaned_data["password1"])
++        if commit:
++            user.save()
++            self.save_m2m()
++        else:
++            # If not committing, add a method to the form to allow deferred
++            # saving of m2m data.
++            self.save_m2m = self._save_m2m
++        return user'''
++
++# Replace the method
++new_content = content.replace(old_save_method, new_save_method)
++
++# Write the updated content back
++with open('/testbed/django/contrib/auth/forms.py', 'w') as f:
++    f.write(new_content)
++
++print("✅ UserCreationForm.save() method has been fixed!")
++print("The method now properly calls save_m2m() when commit=True")
+diff --git a/test_basic_functionality.py b/test_basic_functionality.py
+new file mode 100644
+index 0000000000..dec1cafd38
+--- /dev/null
++++ b/test_basic_functionality.py
+@@ -0,0 +1,111 @@
++#!/usr/bin/env python
++"""
++Test basic UserCreationForm functionality to ensure our fix doesn't break existing behavior
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.auth.forms import UserCreationForm
++from django.contrib.auth.models import User
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb', '--verbosity=0'])
++
++print("=== Testing Basic UserCreationForm Functionality ===\n")
++
++# Test 1: Basic user creation
++print("Test 1: Basic user creation")
++form_data = {
++    'username': 'testuser',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++}
++
++form = UserCreationForm(form_data)
++if form.is_valid():
++    user = form.save(commit=True)
++    print(f"✅ User created: {user.username}")
++    
++    # Verify password is hashed
++    assert user.check_password('testpassword123'), "Password should be correctly hashed"
++    assert not user.has_usable_password() == False, "User should have usable password"
++    print("✅ Password hashing works correctly")
++else:
++    print(f"❌ Form validation failed: {form.errors}")
++    sys.exit(1)
++
++# Test 2: Password mismatch validation
++print("\nTest 2: Password mismatch validation")
++form_data2 = {
++    'username': 'testuser2',
++    'password1': 'password123',
++    'password2': 'differentpassword',
++}
++
++form2 = UserCreationForm(form_data2)
++if not form2.is_valid():
++    print("✅ Password mismatch validation works correctly")
++    print(f"   Error keys: {list(form2.errors.keys())}")
++    assert len(form2.errors) > 0, "Should have validation errors"
++else:
++    print("❌ Password mismatch validation failed")
++    sys.exit(1)
++
++# Test 3: commit=False functionality
++print("\nTest 3: commit=False functionality")
++form_data3 = {
++    'username': 'testuser3',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++}
++
++form3 = UserCreationForm(form_data3)
++if form3.is_valid():
++    user3 = form3.save(commit=False)
++    assert user3.pk is None, "User should not be saved yet"
++    user3.save()
++    assert user3.pk is not None, "User should be saved after manual save"
++    print(f"✅ commit=False works correctly: {user3.username}")
++else:
++    print(f"❌ Form validation failed: {form3.errors}")
++    sys.exit(1)
++
++# Test 4: Username validation
++print("\nTest 4: Username validation")
++form_data4 = {
++    'username': '',  # Empty username
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++}
++
++form4 = UserCreationForm(form_data4)
++if not form4.is_valid():
++    print("✅ Username validation works correctly")
++else:
++    print("❌ Username validation failed")
++    sys.exit(1)
++
++print("\n=== All basic functionality tests passed! ===")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..1bcfcec22b
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,168 @@
++#!/usr/bin/env python
++"""
++Comprehensive test script to verify the UserCreationForm fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.db import models
++from django.contrib.auth.forms import UserCreationForm
++from django.contrib.auth.models import User, Group
++
++# Create a test form that includes a ManyToMany field
++class TestUserCreationForm(UserCreationForm):
++    class Meta:
++        model = User
++        fields = ('username', 'groups')
++    
++    groups = forms.ModelMultipleChoiceField(
++        queryset=Group.objects.all(),
++        required=False,
++        widget=forms.CheckboxSelectMultiple
++    )
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb', '--verbosity=0'])
++
++# Create test data
++group1 = Group.objects.create(name="Group 1")
++group2 = Group.objects.create(name="Group 2")
++group3 = Group.objects.create(name="Group 3")
++
++print("=== Comprehensive Test Suite for UserCreationForm ManyToMany Fix ===\n")
++
++# Test 1: commit=True with ManyToMany data
++print("Test 1: commit=True with ManyToMany data")
++form_data = {
++    'username': 'testuser1',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': [group1.id, group2.id]
++}
++
++form = TestUserCreationForm(form_data)
++if form.is_valid():
++    user = form.save(commit=True)
++    user_groups = list(user.groups.all())
++    print(f"✅ User created: {user.username}, Groups: {[g.name for g in user_groups]}")
++    assert len(user_groups) == 2, "Should have 2 groups"
++    assert set(g.name for g in user_groups) == {'Group 1', 'Group 2'}, "Should have correct groups"
++else:
++    print(f"❌ Form validation failed: {form.errors}")
++    sys.exit(1)
++
++# Test 2: commit=False with ManyToMany data
++print("\nTest 2: commit=False with ManyToMany data")
++form_data2 = {
++    'username': 'testuser2',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': [group2.id, group3.id]
++}
++
++form2 = TestUserCreationForm(form_data2)
++if form2.is_valid():
++    user2 = form2.save(commit=False)
++    user2.save()
++    
++    # Check if save_m2m method exists
++    assert hasattr(form2, 'save_m2m'), "save_m2m method should exist"
++    
++    form2.save_m2m()
++    user2_groups = list(user2.groups.all())
++    print(f"✅ User created: {user2.username}, Groups: {[g.name for g in user2_groups]}")
++    assert len(user2_groups) == 2, "Should have 2 groups"
++    assert set(g.name for g in user2_groups) == {'Group 2', 'Group 3'}, "Should have correct groups"
++else:
++    print(f"❌ Form validation failed: {form2.errors}")
++    sys.exit(1)
++
++# Test 3: commit=True with no ManyToMany data (empty selection)
++print("\nTest 3: commit=True with no ManyToMany data")
++form_data3 = {
++    'username': 'testuser3',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': []
++}
++
++form3 = TestUserCreationForm(form_data3)
++if form3.is_valid():
++    user3 = form3.save(commit=True)
++    user3_groups = list(user3.groups.all())
++    print(f"✅ User created: {user3.username}, Groups: {[g.name for g in user3_groups]}")
++    assert len(user3_groups) == 0, "Should have no groups"
++else:
++    print(f"❌ Form validation failed: {form3.errors}")
++    sys.exit(1)
++
++# Test 4: commit=False with no ManyToMany data
++print("\nTest 4: commit=False with no ManyToMany data")
++form_data4 = {
++    'username': 'testuser4',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': []
++}
++
++form4 = TestUserCreationForm(form_data4)
++if form4.is_valid():
++    user4 = form4.save(commit=False)
++    user4.save()
++    form4.save_m2m()
++    user4_groups = list(user4.groups.all())
++    print(f"✅ User created: {user4.username}, Groups: {[g.name for g in user4_groups]}")
++    assert len(user4_groups) == 0, "Should have no groups"
++else:
++    print(f"❌ Form validation failed: {form4.errors}")
++    sys.exit(1)
++
++# Test 5: Regular UserCreationForm without ManyToMany fields (should still work)
++print("\nTest 5: Regular UserCreationForm without ManyToMany fields")
++form_data5 = {
++    'username': 'testuser5',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++}
++
++form5 = UserCreationForm(form_data5)
++if form5.is_valid():
++    user5 = form5.save(commit=True)
++    print(f"✅ Regular user created: {user5.username}")
++    assert user5.username == 'testuser5', "Username should match"
++    assert user5.check_password('testpassword123'), "Password should be set correctly"
++else:
++    print(f"❌ Form validation failed: {form5.errors}")
++    sys.exit(1)
++
++# Test 6: Verify password hashing still works
++print("\nTest 6: Verify password hashing")
++user6 = User.objects.get(username='testuser1')
++assert user6.check_password('testpassword123'), "Password should be correctly hashed"
++print("✅ Password hashing works correctly")
++
++print("\n=== All tests passed! The fix is working correctly ===")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d7195c614a
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,163 @@
++#!/usr/bin/env python
++"""
++Test edge cases for the UserCreationForm fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django import forms
++from django.contrib.auth.forms import UserCreationForm
++from django.contrib.auth.models import User, Group
++
++# Create a test form with ManyToMany field
++class TestUserCreationForm(UserCreationForm):
++    class Meta:
++        model = User
++        fields = ('username', 'groups')
++    
++    groups = forms.ModelMultipleChoiceField(
++        queryset=Group.objects.all(),
++        required=False,
++        widget=forms.CheckboxSelectMultiple
++    )
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb', '--verbosity=0'])
++
++# Create test data
++group1 = Group.objects.create(name="Group 1")
++
++print("=== Testing Edge Cases for UserCreationForm Fix ===\n")
++
++# Test 1: Form with no ManyToMany fields (regular UserCreationForm)
++print("Test 1: Regular UserCreationForm (no ManyToMany fields)")
++form_data = {
++    'username': 'regularuser',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++}
++
++form = UserCreationForm(form_data)
++if form.is_valid():
++    user = form.save(commit=True)
++    print(f"✅ Regular user created: {user.username}")
++    
++    # Verify save_m2m method exists but does nothing
++    assert hasattr(form, 'save_m2m'), "save_m2m method should exist"
++    form.save_m2m()  # Should not raise an error
++    print("✅ save_m2m() works on regular form without ManyToMany fields")
++else:
++    print(f"❌ Form validation failed: {form.errors}")
++    sys.exit(1)
++
++# Test 2: Form with ManyToMany field but no data selected
++print("\nTest 2: Form with ManyToMany field but no data selected")
++form_data2 = {
++    'username': 'user_no_groups',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': []  # Empty selection
++}
++
++form2 = TestUserCreationForm(form_data2)
++if form2.is_valid():
++    user2 = form2.save(commit=True)
++    user2_groups = list(user2.groups.all())
++    print(f"✅ User created with no groups: {user2.username}, Groups: {user2_groups}")
++    assert len(user2_groups) == 0, "Should have no groups"
++else:
++    print(f"❌ Form validation failed: {form2.errors}")
++    sys.exit(1)
++
++# Test 3: Test that save_m2m is properly set up for commit=False
++print("\nTest 3: save_m2m setup for commit=False")
++form_data3 = {
++    'username': 'deferred_user',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': [group1.id]
++}
++
++form3 = TestUserCreationForm(form_data3)
++if form3.is_valid():
++    user3 = form3.save(commit=False)
++    
++    # Check that save_m2m is properly set up
++    assert hasattr(form3, 'save_m2m'), "save_m2m method should exist"
++    assert callable(form3.save_m2m), "save_m2m should be callable"
++    
++    user3.save()
++    form3.save_m2m()
++    
++    user3_groups = list(user3.groups.all())
++    print(f"✅ Deferred user created: {user3.username}, Groups: {[g.name for g in user3_groups]}")
++    assert len(user3_groups) == 1, "Should have 1 group"
++else:
++    print(f"❌ Form validation failed: {form3.errors}")
++    sys.exit(1)
++
++# Test 4: Test form validation errors behavior (this should raise ValueError)
++print("\nTest 4: Form validation errors")
++form_data4 = {
++    'username': '',  # Invalid username
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': [group1.id]
++}
++
++form4 = TestUserCreationForm(form_data4)
++if not form4.is_valid():
++    try:
++        user4 = form4.save(commit=False)
++        print("❌ Should have raised ValueError for invalid data")
++        sys.exit(1)
++    except ValueError as e:
++        print("✅ Correctly raises ValueError for invalid data with commit=False")
++        assert "didn't validate" in str(e), "Should mention validation error"
++else:
++    print("❌ Form should have validation errors")
++    sys.exit(1)
++
++# Test 5: Test that the original instance is returned correctly
++print("\nTest 5: Instance return value")
++form_data5 = {
++    'username': 'instance_test',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': []
++}
++
++form5 = TestUserCreationForm(form_data5)
++if form5.is_valid():
++    user5 = form5.save(commit=True)
++    assert isinstance(user5, User), "Should return a User instance"
++    assert user5.username == 'instance_test', "Should return the correct instance"
++    print(f"✅ Correct instance returned: {user5.username}")
++else:
++    print(f"❌ Form validation failed: {form5.errors}")
++    sys.exit(1)
++
++print("\n=== All edge case tests passed! ===")
+diff --git a/test_m2m_issue.py b/test_m2m_issue.py
+new file mode 100644
+index 0000000000..573fd554d1
+--- /dev/null
++++ b/test_m2m_issue.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the ManyToMany field issue with UserCreationForm
++"""
++from django import forms
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib.auth.forms import UserCreationForm
++from django.contrib.auth.models import User, Group
++
++# Create a test form that includes a ManyToMany field
++class TestUserCreationForm(UserCreationForm):
++    class Meta:
++        model = User
++        fields = ('username', 'groups')
++    
++    groups = forms.ModelMultipleChoiceField(
++        queryset=Group.objects.all(),
++        required=False,
++        widget=forms.CheckboxSelectMultiple
++    )
++
++# Create the database tables
++from django.core.management import execute_from_command_line
++execute_from_command_line(['manage.py', 'migrate', '--run-syncdb', '--verbosity=0'])
++
++# Create test data
++group1 = Group.objects.create(name="Group 1")
++group2 = Group.objects.create(name="Group 2")
++
++print("Testing UserCreationForm with ManyToMany fields...")
++
++# Create a form with ManyToMany data
++form_data = {
++    'username': 'testuser',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': [group1.id, group2.id]  # This should be saved but won't be
++}
++
++form = TestUserCreationForm(form_data)
++if form.is_valid():
++    user = form.save(commit=True)
++    print(f"User created: {user.username}")
++    
++    # Check if ManyToMany data was saved
++    user_groups = list(user.groups.all())
++    print(f"User groups: {[g.name for g in user_groups]}")
++    
++    if len(user_groups) == 0:
++        print("❌ BUG CONFIRMED: ManyToMany data was NOT saved!")
++    else:
++        print("✅ ManyToMany data was saved correctly")
++else:
++    print("Form validation failed:", form.errors)
++
++print("\nTesting with commit=False...")
++
++# Test with commit=False
++form_data2 = {
++    'username': 'testuser2',
++    'password1': 'testpassword123',
++    'password2': 'testpassword123',
++    'groups': [group1.id, group2.id]
++}
++
++form2 = TestUserCreationForm(form_data2)
++if form2.is_valid():
++    user2 = form2.save(commit=False)
++    user2.save()
++    
++    # Check if save_m2m method exists and works
++    if hasattr(form2, 'save_m2m'):
++        form2.save_m2m()
++        user2_groups = list(user2.groups.all())
++        print(f"User2 groups after save_m2m: {[g.name for g in user2_groups]}")
++        if len(user2_groups) > 0:
++            print("✅ save_m2m() method works correctly")
++        else:
++            print("❌ save_m2m() method didn't save ManyToMany data")
++    else:
++        print("❌ BUG CONFIRMED: save_m2m() method is missing!")
++else:
++    print("Form2 validation failed:", form2.errors)

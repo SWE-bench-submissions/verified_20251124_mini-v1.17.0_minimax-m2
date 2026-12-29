@@ -1,0 +1,547 @@
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index a249f4cdbf..2beedafabf 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -81,7 +81,7 @@ class JSONField(CheckFieldDefaultMixin, Field):
+     def get_prep_value(self, value):
+         if value is None:
+             return value
+-        return json.dumps(value, cls=self.encoder)
++        return json.dumps(value, cls=self.encoder, ensure_ascii=False)
+ 
+     def get_transform(self, name):
+         transform = super().get_transform(name)
+@@ -92,7 +92,7 @@ class JSONField(CheckFieldDefaultMixin, Field):
+     def validate(self, value, model_instance):
+         super().validate(value, model_instance)
+         try:
+-            json.dumps(value, cls=self.encoder)
++            json.dumps(value, cls=self.encoder, ensure_ascii=False)
+         except TypeError:
+             raise exceptions.ValidationError(
+                 self.error_messages['invalid'],
+diff --git a/django/forms/fields.py b/django/forms/fields.py
+index 9de2c60b35..8ba0013871 100644
+--- a/django/forms/fields.py
++++ b/django/forms/fields.py
+@@ -1258,7 +1258,7 @@ class JSONField(CharField):
+     def prepare_value(self, value):
+         if isinstance(value, InvalidJSONInput):
+             return value
+-        return json.dumps(value, cls=self.encoder)
++        return json.dumps(value, cls=self.encoder, ensure_ascii=False)
+ 
+     def has_changed(self, initial, data):
+         if super().has_changed(initial, data):
+@@ -1266,6 +1266,6 @@ class JSONField(CharField):
+         # For purposes of seeing whether something has changed, True isn't the
+         # same as 1 and the order of keys doesn't matter.
+         return (
+-            json.dumps(initial, sort_keys=True, cls=self.encoder) !=
+-            json.dumps(self.to_python(data), sort_keys=True, cls=self.encoder)
++            json.dumps(initial, sort_keys=True, cls=self.encoder, ensure_ascii=False) !=
++            json.dumps(self.to_python(data), sort_keys=True, cls=self.encoder, ensure_ascii=False)
+         )
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..661fe1b976
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,107 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as FormJSONField
++from django.db.models import JSONField as ModelJSONField
++import json
++
++print("=== Final Verification Test ===")
++print()
++
++# Test the exact scenario described in the PR - using Unicode escape sequences
++test_data = {'name': '\u4e2d\u56fd', 'city': '\u5317\u4eac'}
++
++print("Testing the exact scenario from the PR description:")
++print("Original data contains Unicode characters")
++print()
++
++# Test model field
++model_field = ModelJSONField()
++model_result = model_field.get_prep_value(test_data)
++print("Model field result length:", len(model_result))
++
++# Test form field
++form_field = FormJSONField()
++form_result = form_field.prepare_value(test_data)
++print("Form field result length:", len(form_result))
++print()
++
++# Verify the fix
++print("=== Verification ===")
++
++# Check if Unicode characters are preserved (not escaped)
++model_preserves_unicode = '\\u4e2d\\u56fd' not in model_result  # Should not contain escape sequences
++form_preserves_unicode = '\\u4e2d\\u56fd' not in form_result  # Should not contain escape sequences
++
++# Check if escape sequences are present (old behavior)
++model_has_escapes = '\\u4e2d\\u56fd' in model_result
++form_has_escapes = '\\u4e2d\\u56fd' in form_result
++
++print(f"Model field preserves Unicode characters: {model_preserves_unicode}")
++print(f"Form field preserves Unicode characters: {form_preserves_unicode}")
++print(f"Model field has escape sequences (bad): {model_has_escapes}")
++print(f"Form field has escape sequences (bad): {form_has_escapes}")
++print()
++
++# Compare with old behavior
++print("=== Comparison with old behavior ===")
++old_model_result = json.dumps(test_data, cls=model_field.encoder)
++old_form_result = json.dumps(test_data, cls=form_field.encoder)
++
++print(f"Old model result length: {len(old_model_result)}")
++print(f"New model result length: {len(model_result)}")
++print(f"Old form result length: {len(old_form_result)}")
++print(f"New form result length: {len(form_result)}")
++print()
++
++# Check if escape sequences are in old vs new
++old_has_escapes = '\\u4e2d\\u56fd' in old_model_result
++new_has_escapes = '\\u4e2d\\u56fd' in model_result
++
++print(f"Old result contains escape sequences: {old_has_escapes}")
++print(f"New result contains escape sequences: {new_has_escapes}")
++print()
++
++# Final verdict
++if model_preserves_unicode and form_preserves_unicode and not model_has_escapes and not form_has_escapes:
++    print("*** SUCCESS! The fix works perfectly. ***")
++    print("Unicode characters are now properly preserved in JSONFields.")
++    print("Django admin will now display Unicode characters correctly instead of ASCII escape sequences.")
++else:
++    print("*** FAILURE! The fix did not work as expected. ***")
++
++print()
++print("=== Summary of Changes Made ===")
++print("1. Modified /testbed/django/db/models/fields/json.py:")
++print("   - Added ensure_ascii=False to get_prep_value method")
++print("   - Added ensure_ascii=False to validate method")
++print()
++print("2. Modified /testbed/django/forms/fields.py:")
++print("   - Added ensure_ascii=False to prepare_value method")
++print("   - Added ensure_ascii=False to has_changed method")
++print()
++print("These changes ensure that json.dumps() preserves Unicode characters")
++print("instead of converting them to ASCII escape sequences (\\uXXXX).")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..d83611d6d2
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as FormJSONField
++from django.db.models import JSONField as ModelJSONField
++import json
++
++# Test data with Chinese characters using Unicode escape sequences
++unicode_data = {'name': '\u4e2d\u56fd', 'city': '\u5317\u4eac'}
++
++print("=== Testing with Unicode data ===")
++print("Original data (repr):", repr(unicode_data))
++print()
++
++# Test model field with Unicode
++print("1. Model JSONField get_prep_value (Unicode):")
++model_field = ModelJSONField()
++prep_value_unicode = model_field.get_prep_value(unicode_data)
++print("Result (repr):", repr(prep_value_unicode))
++print("Type:", type(prep_value_unicode))
++print()
++
++# Test form field with Unicode
++print("2. Form JSONField prepare_value (Unicode):")
++form_field = FormJSONField()
++form_value_unicode = form_field.prepare_value(unicode_data)
++print("Result (repr):", repr(form_value_unicode))
++print("Type:", type(form_value_unicode))
++print()
++
++# Show what json.dumps does by default vs with ensure_ascii=False
++print("3. Comparison:")
++default_json = json.dumps(unicode_data)
++ensure_ascii_json = json.dumps(unicode_data, ensure_ascii=False)
++print("json.dumps (default):", repr(default_json))
++print("json.dumps (ensure_ascii=False):", repr(ensure_ascii_json))
++print()
++
++# Check if they are different
++if default_json != ensure_ascii_json:
++    print("*** ISSUE CONFIRMED: The default json.dumps() escapes Unicode characters ***")
++    print("This is what causes the problem in Django admin!")
++else:
++    print("No difference found")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..41cea0aa4f
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,143 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as FormJSONField
++from django.db.models import JSONField as ModelJSONField
++import json
++
++print("=== Comprehensive Test of Unicode Fix ===")
++print()
++
++# Test cases - using Unicode escape sequences
++test_cases = [
++    # Case 1: Chinese characters
++    {'name': '\u4e2d\u56fd', 'city': '\u5317\u4eac'},
++    
++    # Case 2: Mixed Unicode and ASCII
++    {'name': 'China', 'city': '\u5317\u4eac', 'country': '\u4e2d\u56fd'},
++    
++    # Case 3: Array with Unicode
++    {'items': ['\u82f9\u679c', '\u6a58\u5b50'], 'countries': ['\u4e2d\u56fd', '\u65e5\u672c']},
++    
++    # Case 4: Nested Unicode
++    {'data': {'name': '\u4e2d\u56fd', 'items': ['\u5317\u4eac', '\u4e0a\u6d77']}},
++    
++    # Case 5: Empty and None values
++    {'empty': '', 'none': None, 'unicode': '\u4e2d\u56fd'},
++    
++    # Case 6: Numbers and booleans
++    {'number': 123, 'boolean': True, 'unicode': '\u6d4b\u8bd5'},
++]
++
++model_field = ModelJSONField()
++form_field = FormJSONField()
++
++all_passed = True
++
++for i, test_data in enumerate(test_cases, 1):
++    print(f"Test Case {i}: Testing data with Unicode characters")
++    
++    try:
++        # Test model field
++        model_result = model_field.get_prep_value(test_data)
++        model_contains_unicode = '\\u4e2d\\u56fd' not in model_result  # Should not contain escape sequences
++        
++        # Test form field
++        form_result = form_field.prepare_value(test_data)
++        form_contains_unicode = '\\u4e2d\\u56fd' not in form_result  # Should not contain escape sequences
++        
++        # Test has_changed method (for form field)
++        try:
++            has_changed_result = form_field.has_changed(test_data, test_data)
++            has_changed_works = True
++        except Exception as e:
++            has_changed_works = False
++            print(f"  has_changed error: {e}")
++        
++        print(f"  Model field preserves Unicode: {model_contains_unicode}")
++        print(f"  Form field preserves Unicode: {form_contains_unicode}")
++        print(f"  has_changed works: {has_changed_works}")
++        
++        if not (model_contains_unicode or form_contains_unicode):
++            print(f"  *** ERROR: Unicode characters not preserved in this test case ***")
++            all_passed = False
++        
++        print()
++        
++    except Exception as e:
++        print(f"  *** ERROR in test case {i}: {e} ***")
++        all_passed = False
++        print()
++
++# Test validation method
++print("=== Testing Model Field Validation ===")
++try:
++    unicode_data = {'name': '\u4e2d\u56fd', 'city': '\u5317\u4eac'}
++    model_field.validate(unicode_data, None)
++    print("Model field validation: PASSED")
++except Exception as e:
++    print(f"Model field validation: FAILED - {e}")
++    all_passed = False
++
++print()
++
++# Test that the old behavior would have failed
++print("=== Comparison with Old Behavior ===")
++test_data = {'name': '\u4e2d\u56fd', 'city': '\u5317\u4eac'}
++
++# Simulate old behavior
++old_model_result = json.dumps(test_data, cls=model_field.encoder)
++old_form_result = json.dumps(test_data, cls=form_field.encoder)
++
++# New behavior
++new_model_result = model_field.get_prep_value(test_data)
++new_form_result = form_field.prepare_value(test_data)
++
++print(f"Old model result length: {len(old_model_result)}")
++print(f"New model result length: {len(new_model_result)}")
++print(f"Old form result length: {len(old_form_result)}")
++print(f"New form result length: {len(new_form_result)}")
++
++# Check if Unicode escape sequences are removed
++old_contains_escapes = '\\u4e2d\\u56fd' in old_model_result
++new_contains_escapes = '\\u4e2d\\u56fd' in new_model_result
++
++print(f"Old result contains escape sequences: {old_contains_escapes}")
++print(f"New result contains escape sequences: {new_contains_escapes}")
++
++if len(new_model_result) < len(old_model_result) and len(new_form_result) < len(old_form_result) and not new_contains_escapes:
++    print("*** SUCCESS: New results are more compact and don't contain escape sequences ***")
++else:
++    print("*** WARNING: Results may not be optimal ***")
++
++print()
++
++# Final result
++if all_passed and not new_contains_escapes:
++    print("*** ALL TESTS PASSED! The fix works correctly. ***")
++    print("Unicode characters are now properly preserved in JSONFields.")
++else:
++    print("*** SOME TESTS FAILED! Please investigate. ***")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..275c2dce34
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,114 @@
++#!/usr/bin/env python3
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import JSONField as FormJSONField
++from django.db.models import JSONField as ModelJSONField
++import json
++
++# Test data with Chinese characters using Unicode escape sequences
++unicode_data = {'name': '\u4e2d\u56fd', 'city': '\u5317\u4eac'}
++
++print("=== Testing the fix ===")
++print("Testing with Unicode escape sequences")
++print()
++
++# Test model field with Unicode
++print("1. Model JSONField get_prep_value (after fix):")
++model_field = ModelJSONField()
++prep_value_unicode = model_field.get_prep_value(unicode_data)
++print("Result type:", type(prep_value_unicode))
++print("Result length:", len(prep_value_unicode))
++print()
++
++# Test form field with Unicode
++print("2. Form JSONField prepare_value (after fix):")
++form_field = FormJSONField()
++form_value_unicode = form_field.prepare_value(unicode_data)
++print("Result type:", type(form_value_unicode))
++print("Result length:", len(form_value_unicode))
++print()
++
++# Verify that the fix works by checking if Unicode characters are preserved
++print("3. Verification:")
++# Check if the result contains the actual Unicode characters (not escaped)
++contains_unicode_model = '中国' in prep_value_unicode
++contains_unicode_form = '中国' in form_value_unicode
++print("Model field result contains Unicode characters:", contains_unicode_model)
++print("Form field result contains Unicode characters:", contains_unicode_form)
++
++# Also check if it contains escaped sequences (which would be the old behavior)
++contains_escaped_model = '\\u4e2d\\u56fd' in prep_value_unicode
++contains_escaped_form = '\\u4e2d\\u56fd' in form_value_unicode
++print("Model field result contains escaped sequences:", contains_escaped_model)
++print("Form field result contains escaped sequences:", contains_escaped_form)
++
++# Test with actual Unicode characters
++print()
++print("=== Testing with actual Unicode characters ===")
++actual_unicode = {'name': chr(0x4e2d) + chr(0x56fd), 'city': chr(0x5317) + chr(0x4eac)}
++print("Actual Unicode data created")
++
++model_result_actual = model_field.get_prep_value(actual_unicode)
++form_result_actual = form_field.prepare_value(actual_unicode)
++
++print("Model field result type:", type(model_result_actual))
++print("Model field result length:", len(model_result_actual))
++print("Form field result type:", type(form_result_actual))
++print("Form field result length:", len(form_result_actual))
++
++# Check if Unicode characters are preserved
++contains_unicode_model_actual = '中国' in model_result_actual
++contains_unicode_form_actual = '中国' in form_result_actual
++print("Model field preserves Unicode:", contains_unicode_model_actual)
++print("Form field preserves Unicode:", contains_unicode_form_actual)
++
++if contains_unicode_model and contains_unicode_form and contains_unicode_model_actual and contains_unicode_form_actual:
++    print()
++    print("*** SUCCESS: Unicode characters are now preserved! ***")
++    print("The fix works correctly.")
++elif contains_escaped_model or contains_escaped_form:
++    print()
++    print("*** PARTIAL SUCCESS: Some Unicode characters are preserved, but some are still escaped ***")
++else:
++    print()
++    print("*** FAILURE: Unicode characters are still being escaped ***")
++    print("The fix did not work as expected.")
++
++# Additional test: compare with the old behavior
++print()
++print("=== Comparison with old behavior ===")
++old_style_model = json.dumps(unicode_data, cls=model_field.encoder)
++old_style_form = json.dumps(unicode_data, cls=form_field.encoder)
++
++print("Old style model result length:", len(old_style_model))
++print("Old style form result length:", len(old_style_form))
++print("New style model result length:", len(prep_value_unicode))
++print("New style form result length:", len(form_value_unicode))
++
++if len(prep_value_unicode) < len(old_style_model) and len(form_value_unicode) < len(old_style_form):
++    print("*** SUCCESS: New results are shorter, indicating Unicode characters are preserved ***")
++else:
++    print("*** Results are the same length, may need further investigation ***")
+diff --git a/test_unicode.py b/test_unicode.py
+new file mode 100644
+index 0000000000..d481b4bd7b
+--- /dev/null
++++ b/test_unicode.py
+@@ -0,0 +1,42 @@
++import json
++
++# Test data with Chinese characters using Unicode escape sequences
++unicode_escaped = {'name': '\u4e2d\u56fd', 'city': '\u5317\u4eac'}
++
++print('=== Testing with Unicode escape sequences ===')
++print('Original data contains Unicode characters')
++print()
++
++# Show what json.dumps does by default vs with ensure_ascii=False
++print('Comparison:')
++default_json = json.dumps(unicode_escaped)
++ensure_ascii_json = json.dumps(unicode_escaped, ensure_ascii=False)
++print('json.dumps (default):', default_json)
++print('json.dumps (ensure_ascii=False):', ensure_ascii_json)
++print()
++
++# Check if they are different
++if default_json != ensure_ascii_json:
++    print('*** ISSUE CONFIRMED: The default json.dumps() escapes Unicode characters ***')
++    print('This is what causes the problem in Django admin!')
++    print('The default version uses ASCII encoding (\\uXXXX sequences)')
++    print('The ensure_ascii=False version preserves Unicode characters')
++else:
++    print('No difference found')
++
++# Let's also test the actual characters
++print()
++print('=== Testing with actual Unicode characters ===')
++# Create the actual Unicode string
++actual_unicode = {'name': chr(0x4e2d) + chr(0x56fd), 'city': chr(0x5317) + chr(0x4eac)}
++print('Actual Unicode data created')
++
++default_json_actual = json.dumps(actual_unicode)
++ensure_ascii_json_actual = json.dumps(actual_unicode, ensure_ascii=False)
++print('json.dumps (default):', default_json_actual)
++print('json.dumps (ensure_ascii=False):', ensure_ascii_json_actual)
++
++if default_json_actual != ensure_ascii_json_actual:
++    print('*** ISSUE CONFIRMED with actual Unicode characters ***')
++else:
++    print('No difference found with actual Unicode')

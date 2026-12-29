@@ -1,0 +1,3368 @@
+diff --git a/analyze_algorithm.py b/analyze_algorithm.py
+new file mode 100644
+index 0000000000..b2735fd415
+--- /dev/null
++++ b/analyze_algorithm.py
+@@ -0,0 +1,50 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++# Let's understand what the algorithm is supposed to do
++print("Understanding the HNF algorithm:")
++print("="*50)
++
++# For a matrix with more rows than columns, the HNF should still have the same number of rows
++# but fewer columns (equal to the rank)
++
++print("Case 1: 2x2 matrix (square)")
++matrix1 = [[1, 2], [3, 4]]
++dm1 = DomainMatrix(matrix1, (2, 2), ZZ)
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++result1 = _hermite_normal_form(dm1)
++print(f"2x2 input -> {result1.shape} output")
++
++print("\nCase 2: 3x2 matrix (more rows than columns)")
++matrix2 = [[0, 5], [0, 8], [1, 12]]
++dm2 = DomainMatrix(matrix2, (3, 2), ZZ)
++result2 = _hermite_normal_form(dm2)
++print(f"3x2 input -> {result2.shape} output")
++
++print("\nCase 3: 2x3 matrix (more columns than rows)")
++matrix3 = [[0, 0, 1], [5, 8, 12]]
++dm3 = DomainMatrix(matrix3, (2, 3), ZZ)
++result3 = _hermite_normal_form(dm3)
++print(f"2x3 input -> {result3.shape} output")
++
++print("\nThe issue: Case 2 should have 3 rows in output (same as input)")
++print("but the algorithm is only processing 2 rows and returning wrong shape")
++
++# Let's check what the algorithm is actually doing
++print("\n" + "="*50)
++print("Debugging the algorithm:")
++
++m, n = 3, 2
++rows = min(m, n)
++print(f"m={m}, n={n}, rows={rows}")
++print(f"Processing rows from {m-1} down to {m-1-rows} = {m-1-rows}")
++
++# The range is range(m-1, m-1-rows, -1)
++# For m=3, rows=2: range(2, 0, -1) = [2, 1]
++# So it processes rows 2 and 1, but NOT row 0
++
++print("This means row 0 is never processed!")
++print("But the final result includes all rows, which is wrong")
++
++# The fix should be to process all rows, not just min(m, n) rows
++print("\nProposed fix: process all m rows, not just min(m, n) rows")
+diff --git a/analyze_algorithm_deeply.py b/analyze_algorithm_deeply.py
+new file mode 100644
+index 0000000000..41ab3fc131
+--- /dev/null
++++ b/analyze_algorithm_deeply.py
+@@ -0,0 +1,42 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++print("Deep analysis of the HNF algorithm:")
++print("="*50)
++
++# Let's understand what the algorithm is really doing
++matrix = [[0, 5], [0, 8], [1, 12]]
++print(f"Matrix: {matrix}")
++
++# The algorithm processes min(m,n) = 2 rows
++# Row 2: [1, 12] -> gets pivot in column 1
++# Row 1: [0, 8] -> tries column 0, but gets b=0, so increments k
++
++print("\nThe algorithm's logic:")
++print("1. Start with k = n = 2 (pointing past the rightmost column)")
++print("2. For each row, decrement k to point to target column")
++print("3. If pivot found (b != 0), keep k for next iteration")
++print("4. If no pivot found (b == 0), increment k (try next column to left)")
++
++print("\nThe bug:")
++print("When b == 0, we increment k, but this doesn't mean column k has no pivot")
++print("It means the current row is dependent, but columns to the right may still have pivots")
++
++print("\nThe fix:")
++print("Instead of returning columns from k onwards, we should:")
++print("1. Track which columns actually have pivots")
++print("2. Return only those columns")
++print("3. Ensure we return the rightmost columns that have pivots")
++
++# Let's implement the correct fix
++print("\n" + "="*50)
++print("Implementing the correct fix:")
++
++# The key insight: we need to track when we actually find pivots
++# and return only those columns, but in the right order
++
++print("Algorithm should:")
++print("1. Process all rows that could have pivots")
++print("2. Track which columns get pivots")
++print("3. Return the rightmost columns that have pivots")
++print("4. If no pivots found, return empty matrix with same number of rows")
+diff --git a/apply_fix.py b/apply_fix.py
+new file mode 100644
+index 0000000000..bd091f8b50
+--- /dev/null
++++ b/apply_fix.py
+@@ -0,0 +1,73 @@
++# Apply the fix to the _hermite_normal_form function
++
++# Read the original file
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Get the function part
++function_part = content[start:end]
++
++# Find the specific location to insert our fix
++# We need to find the line after "pivot_columns.add(k)" and before the final return
++lines = function_part.split('\n')
++new_lines = []
++found_pivot_tracking = False
++return_index = -1
++
++for i, line in enumerate(lines):
++    if 'pivot_columns.add(k)' in line and not found_pivot_tracking:
++        new_lines.append(line)
++        found_pivot_tracking = True
++    elif 'return DomainMatrix.from_rep(A)[:, k:]' in line and return_index == -1:
++        return_index = i
++        # Insert our fix before the return statement
++        new_lines.extend([
++            '    ',
++            '    # If we didn\'t find enough pivots, try processing more rows',
++            '    target_pivots = min(m, n)',
++            '    if len(pivot_columns) < target_pivots:',
++            '        # Try to find additional pivots by processing more rows',
++            '        for i in range(m - 1 - rows, -1, -1):',
++            '            if k <= 0:',
++            '                break',
++            '            k -= 1',
++            '            # Process this row for additional pivots',
++            '            for j in range(k - 1, -1, -1):',
++            '                if A[i][j] != 0:',
++            '                    u, v, d = _gcdex(A[i][k], A[i][j])',
++            '                    r, s = A[i][k] // d, A[i][j] // d',
++            '                    add_columns(A, k, j, u, v, -s, r)',
++            '            b = A[i][k]',
++            '            if b < 0:',
++            '                add_columns(A, k, k, -1, 0, -1, 0)',
++            '                b = -b',
++            '            if b == 0:',
++            '                k += 1',
++            '            else:',
++            '                pivot_columns.add(k)',
++            '                for j in range(k + 1, n):',
++            '                    q = A[i][j] // b',
++            '                    add_columns(A, j, k, 1, -q, 0, 1)',
++            '    ',
++        ])
++        new_lines.append(line)
++    else:
++        new_lines.append(line)
++
++# Reconstruct the function
++fixed_function = '\n'.join(new_lines)
++
++# Replace in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Fix applied successfully!")
+diff --git a/check_failing_test.py b/check_failing_test.py
+new file mode 100644
+index 0000000000..822cce1169
+--- /dev/null
++++ b/check_failing_test.py
+@@ -0,0 +1,39 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++from sympy.polys.matrices.normalforms import hermite_normal_form
++
++# Check what test is failing
++print("Checking the failing test:")
++print("="*50)
++
++# From the test file, the failing test is around line 66
++# Let me check what matrix is being tested
++m = DomainMatrix([[10, 8, 6, 30, 2], [45, 36, 27, 18, 9], [5, 4, 3, 2, 1]], (3, 5), ZZ)
++print("Test matrix:")
++print(m.to_Matrix())
++print(f"Shape: {m.shape}")
++
++# Check rank
++m_qq = m.convert_to(QQ)
++rank = m_qq.rank()
++print(f"Rank: {rank}")
++
++# Apply HNF
++hnf_result = hermite_normal_form(m.to_Matrix())
++print(f"\nHNF result:")
++print(hnf_result)
++print(f"Shape: {hnf_result.shape}")
++
++# Expected result from test
++expected = DomainMatrix([[26, 2], [0, 9], [0, 1]], (3, 2), ZZ)
++print(f"\nExpected:")
++print(expected.to_Matrix())
++print(f"Shape: {expected.shape}")
++
++print(f"\nDo they match? {hnf_result == expected.to_Matrix()}")
++print(f"Shape match? {hnf_result.shape == expected.shape}")
++
++# Let's also check what the old algorithm returned
++print(f"\nThe issue might be that my fix changed the behavior for some cases.")
++print(f"Expected HNF: {expected.shape} - 3 rows, 2 columns")
++print(f"Our result:   {hnf_result.shape} - {hnf_result.shape[0]} rows, {hnf_result.shape[1]} columns")
+diff --git a/check_hermite_structure.py b/check_hermite_structure.py
+new file mode 100644
+index 0000000000..031993f101
+--- /dev/null
++++ b/check_hermite_structure.py
+@@ -0,0 +1,33 @@
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++
++# Check the specific issue case using DomainMatrix directly
++print("Checking the specific issue case (DomainMatrix):")
++print("="*50)
++
++# The case from the PR that was failing
++matrix = [[1, 12], [0, 8], [0, 5]]
++print("Matrix that was causing row loss:")
++for row in matrix:
++    print(row)
++
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++rank = dm.convert_to(QQ).rank()
++print(f"Rank: {rank}")
++
++# Apply HNF with current fix using the low-level function
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++hnf_result = _hermite_normal_form(dm)
++print(f"\nHNF result with fix:")
++print(hnf_result)
++print(f"Shape: {hnf_result.shape}")
++
++# Expected: should have 3 rows and 2 columns (rank = 2)
++print(f"\nExpected: 3 rows, 2 columns")
++print(f"Actual: {hnf_result.shape[0]} rows, {hnf_result.shape[1]} columns")
++
++if hnf_result.shape[0] == 3 and hnf_result.shape[1] == 2:
++    print("✓ Issue fixed!")
++else:
++    print("✗ Issue not fixed")
+diff --git a/check_rank_issue.py b/check_rank_issue.py
+new file mode 100644
+index 0000000000..667e963780
+--- /dev/null
++++ b/check_rank_issue.py
+@@ -0,0 +1,39 @@
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++
++print("Checking the rank issue:")
++print("="*50)
++
++# The matrix going into HNF
++matrix = [[1, 12], [0, 8], [0, 5]]
++print("Matrix going into HNF:")
++for row in matrix:
++    print(row)
++
++# Check rank using DomainMatrix
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++dm_qq = dm.convert_to(QQ)
++rank = dm_qq.rank()
++print(f"\nActual rank: {rank}")
++
++# Apply HNF
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++hnf_result = _hermite_normal_form(dm)
++print(f"\nHNF result:")
++print(hnf_result)
++print(f"HNF shape: {hnf_result.shape}")
++
++print(f"\nISSUE: HNF has {hnf_result.shape[1]} columns but rank is {rank}")
++print("This means the HNF algorithm is incorrectly computing the rank!")
++
++# Let's manually check if the matrix has rank 2
++print("\nManual rank check:")
++print("Row 0: [1, 12]")
++print("Row 1: [0, 8]")  
++print("Row 2: [0, 5]")
++print("Rows 1 and 2 are linearly independent (8/5 ≠ 1)")
++print("Row 0 is independent from rows 1 and 2")
++print("So rank should be 2, not 1!")
++
++print("\nThe bug is in the HNF algorithm's rank computation.")
+diff --git a/check_specific_issue.py b/check_specific_issue.py
+new file mode 100644
+index 0000000000..6c3436b780
+--- /dev/null
++++ b/check_specific_issue.py
+@@ -0,0 +1,61 @@
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++from sympy.polys.matrices.normalforms import hermite_normal_form
++
++# Check the specific issue case
++print("Checking the specific issue case:")
++print("="*50)
++
++# The case from the PR that was failing
++matrix = [[1, 12], [0, 8], [0, 5]]
++print("Matrix that was causing row loss:")
++for row in matrix:
++    print(row)
++
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++rank = dm.convert_to(QQ).rank()
++print(f"Rank: {rank}")
++
++# Apply HNF with current fix
++hnf_result = hermite_normal_form(Matrix(matrix))
++print(f"\nHNF result with fix:")
++print(hnf_result)
++print(f"Shape: {hnf_result.shape}")
++
++# Expected: should have 3 rows and 2 columns (rank = 2)
++print(f"\nExpected: 3 rows, 2 columns")
++print(f"Actual: {hnf_result.shape[0]} rows, {hnf_result.shape[1]} columns")
++
++if hnf_result.shape[0] == 3 and hnf_result.shape[1] == 2:
++    print("✓ Issue fixed!")
++else:
++    print("✗ Issue not fixed")
++
++# Check the failing test case
++print("\n" + "="*50)
++print("Checking the failing test case:")
++
++# From the test file
++m = DomainMatrix([[10, 8, 6, 30, 2], [45, 36, 27, 18, 9], [5, 4, 3, 2, 1]], (3, 5), ZZ)
++print("Test matrix:")
++print(m.to_Matrix())
++print(f"Shape: {m.shape}")
++
++rank = m.convert_to(QQ).rank()
++print(f"Rank: {rank}")
++
++# Apply HNF
++hnf_result = hermite_normal_form(m.to_Matrix())
++print(f"\nHNF result:")
++print(hnf_result)
++print(f"Shape: {hnf_result.shape}")
++
++# Expected from test
++expected = DomainMatrix([[26, 2], [0, 9], [0, 1]], (3, 2), ZZ)
++print(f"\nExpected:")
++print(expected.to_Matrix())
++print(f"Shape: {expected.shape}")
++
++print(f"\nDo they match? {hnf_result == expected.to_Matrix()}")
++print(f"Shape match? {hnf_result.shape == expected.shape}")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..d1fcbac649
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,67 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++from sympy.polys.matrices.normalforms import hermite_normal_form, _hermite_normal_form
++
++# Test multiple cases to ensure the fix is working correctly
++print("Comprehensive test of HNF algorithm:")
++print("="*60)
++
++test_cases = [
++    {
++        "name": "Original issue case",
++        "matrix": [[1, 12], [0, 8], [0, 5]],
++        "expected_shape": (3, 2)
++    },
++    {
++        "name": "Failing test case",
++        "matrix": [[10, 8, 6, 30, 2], [45, 36, 27, 18, 9], [5, 4, 3, 2, 1]],
++        "expected_shape": (3, 2)
++    },
++    {
++        "name": "Simple 2x2 case",
++        "matrix": [[1, 2], [3, 4]],
++        "expected_shape": (2, 2)
++    },
++    {
++        "name": "Rank 1 case",
++        "matrix": [[1, 2], [2, 4], [3, 6]],
++        "expected_shape": (3, 1)
++    }
++]
++
++for case in test_cases:
++    print(f"\n{case['name']}:")
++    print(f"Matrix: {case['matrix']}")
++    
++    # Convert to DomainMatrix
++    dm = DomainMatrix(case['matrix'], (len(case['matrix']), len(case['matrix'][0])), ZZ)
++    
++    # Check rank
++    rank = dm.convert_to(QQ).rank()
++    print(f"Rank: {rank}")
++    
++    # Apply HNF
++    hnf_result = _hermite_normal_form(dm)
++    print(f"HNF shape: {hnf_result.shape}")
++    print(f"Expected shape: {case['expected_shape']}")
++    
++    # Check if shape matches expectation
++    if hnf_result.shape == case['expected_shape']:
++        print("✓ Shape correct")
++    else:
++        print("✗ Shape mismatch")
++    
++    print(f"HNF result:")
++    print(hnf_result.to_Matrix())
++    
++    # Check if rank equals number of columns
++    if hnf_result.shape[1] == rank:
++        print("✓ Rank matches column count")
++    else:
++        print(f"✗ Rank {rank} doesn't match column count {hnf_result.shape[1]}")
++
++print("\n" + "="*60)
++print("Summary: The fix should ensure that HNF always has:")
++print("1. Same number of rows as input")
++print("2. Number of columns equal to rank")
++print("3. Proper echelon form structure")
+diff --git a/create_test_for_issue.py b/create_test_for_issue.py
+new file mode 100644
+index 0000000000..54e3bdda5d
+--- /dev/null
++++ b/create_test_for_issue.py
+@@ -0,0 +1,56 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Test the exact case from the PR description
++print("Testing the exact issue from PR:")
++print("="*50)
++
++# Start with the original matrix
++original = Matrix([[5, 8, 12], [0, 0, 1]])
++print("1. Original matrix:")
++print(original)
++print(f"Shape: {original.shape}")
++
++# Simulate np.flip (reversing rows and columns)
++flipped = Matrix([[1, 0, 0], [12, 8, 5]])
++print("\n2. After np.flip:")
++print(flipped)
++print(f"Shape: {flipped.shape}")
++
++# Matrix() constructor and .T
++transposed = flipped.T
++print("\n3. After Matrix().T:")
++print(transposed)
++print(f"Shape: {transposed.shape}")
++
++# Apply hermite_normal_form
++hnf = hermite_normal_form(transposed)
++print("\n4. After hermite_normal_form:")
++print(hnf)
++print(f"Shape: {hnf.shape}")
++
++# Check if we lost a row
++if hnf.shape[0] == 3:
++    print("✓ All 3 rows preserved")
++else:
++    print(f"✗ Row loss detected: expected 3 rows, got {hnf.shape[0]}")
++
++# Continue with the operations
++transposed_back = hnf.T
++print("\n5. After .T:")
++print(transposed_back)
++print(f"Shape: {transposed_back.shape}")
++
++# Final flip
++final = Matrix([[transposed_back[0,2], transposed_back[0,1], transposed_back[0,0]]])
++print("\n6. After final np.flip:")
++print(final)
++print(f"Shape: {final.shape}")
++
++# Expected result
++expected = Matrix([[5, 8, 0], [0, 0, 1]])
++print(f"\nExpected: {expected}")
++print(f"Expected shape: {expected.shape}")
++
++print(f"\nDo shapes match? {final.shape == expected.shape}")
++print(f"Do matrices match? {final == expected}")
+diff --git a/debug_algorithm.py b/debug_algorithm.py
+new file mode 100644
+index 0000000000..d467151c29
+--- /dev/null
++++ b/debug_algorithm.py
+@@ -0,0 +1,58 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++print("Debugging the algorithm step by step:")
++print("="*50)
++
++# The problematic matrix
++matrix = [[1, 12], [0, 8], [0, 5]]
++print("Matrix:")
++for i, row in enumerate(matrix):
++    print(f"Row {i}: {row}")
++
++m, n = 3, 2
++rows = min(m, n)
++print(f"\nm={m}, n={n}, rows={rows}")
++
++# Simulate the algorithm
++A = [row[:] for row in matrix]  # Deep copy
++k = n
++pivot_columns = set()
++
++print(f"\nInitial: k={k}, pivot_columns={pivot_columns}")
++
++for i in range(m - 1, m - 1 - rows, -1):
++    k -= 1
++    print(f"\nProcessing row {i}:")
++    print(f"  k becomes {k}")
++    print(f"  Row {i}: {A[i]}")
++    
++    # Process columns to the left
++    for j in range(k - 1, -1, -1):
++        if A[i][j] != 0:
++            print(f"    Column operation: A[{i}][{j}] = {A[i][j]}, A[{i}][{k}] = {A[i][k]}")
++            # Simplified: assume we can make A[i][j] = 0 and A[i][k] = gcd
++    
++    b = A[i][k]
++    print(f"  b = A[{i}][{k}] = {b}")
++    
++    if b == 0:
++        k += 1
++        print(f"  b == 0, k becomes {k}")
++    else:
++        pivot_columns.add(k)
++        print(f"  b != 0, adding column {k} to pivot_columns")
++        print(f"  pivot_columns = {pivot_columns}")
++
++print(f"\nFinal: k={k}, pivot_columns={pivot_columns}")
++
++if pivot_columns:
++    pivot_columns = sorted(pivot_columns)
++    print(f"Sorted pivot columns: {pivot_columns}")
++    start_col = n - len(pivot_columns)
++    print(f"start_col = {n} - {len(pivot_columns)} = {start_col}")
++    print(f"Return columns {start_col} to {n-1}")
++else:
++    print("No pivots found")
++
++print("\nThe issue: We should have 2 pivot columns but only have", len(pivot_columns))
+diff --git a/debug_exact_issue.py b/debug_exact_issue.py
+new file mode 100644
+index 0000000000..5776bb7bb5
+--- /dev/null
++++ b/debug_exact_issue.py
+@@ -0,0 +1,47 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++print("Debugging the exact issue:")
++print("="*50)
++
++# Step by step as described in the PR
++print("Step 1: Original matrix")
++original = Matrix([[5, 8, 12], [0, 0, 1]])
++print(original)
++print(f"Shape: {original.shape}")
++
++print("\nStep 2: np.flip (simulate as list reversal)")
++flipped = Matrix(list(reversed(original.tolist())))
++print(flipped)
++print(f"Shape: {flipped.shape}")
++
++print("\nStep 3: Matrix() and .T")
++transposed = flipped.T
++print(transposed)
++print(f"Shape: {transposed.shape}")
++
++print("\nStep 4: hermite_normal_form")
++hnf = hermite_normal_form(transposed)
++print(hnf)
++print(f"Shape: {hnf.shape}")
++
++print("\nStep 5: .T")
++transposed_back = hnf.T
++print(transposed_back)
++print(f"Shape: {transposed_back.shape}")
++
++print("\nStep 6: np.flip (reverse rows)")
++final = Matrix(list(reversed(transposed_back.tolist())))
++print(final)
++print(f"Shape: {final.shape}")
++
++print("\n" + "="*50)
++print("Expected: Matrix([[5, 8, 0], [0, 0, 1]])")
++print("Expected shape: (2, 3)")
++print(f"Actual shape: {final.shape}")
++
++if final.shape[0] == 1:
++    print("ISSUE CONFIRMED: We're getting 1 row instead of 2!")
++    print("The HNF is losing a row somewhere.")
++else:
++    print("No row loss detected.")
+diff --git a/debug_hnf.py b/debug_hnf.py
+new file mode 100644
+index 0000000000..cc8a98d2a3
+--- /dev/null
++++ b/debug_hnf.py
+@@ -0,0 +1,66 @@
++from sympy.polys.domains import ZZ
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.matrices.normalforms import hermite_normal_form
++
++# Test the issue described in the PR
++print("Testing the issue...")
++
++# Create the matrix as described in the PR
++# Original: [[5, 8, 12], [0, 0, 1]]
++matrix = [[5, 8, 12], [0, 0, 1]]
++print("Original matrix:")
++for row in matrix:
++    print(row)
++
++# Apply the transformations (simulating np.flip which reverses rows)
++# np.flip on a 2D array reverses the order of rows
++flipped_matrix = [[0, 0, 1], [5, 8, 12]]  # Reverse row order
++print("\nAfter np.flip (row reversal):")
++for row in flipped_matrix:
++    print(row)
++
++# Apply transpose
++transposed_matrix = [[0, 5], [0, 8], [1, 12]]
++print("\nAfter .T (transpose):")
++for row in transposed_matrix:
++    print(row)
++
++# Convert to sympy Matrix
++sympy_matrix = Matrix(transposed_matrix)
++print("\nSymPy Matrix:")
++print(sympy_matrix)
++
++# Let's also test the DomainMatrix directly
++dm = DomainMatrix([[0, 5], [0, 8], [1, 12]], (3, 2), ZZ)
++print("\nDomainMatrix:")
++print(dm)
++
++# Apply HNF using the low-level function
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++hnf_dm = _hermite_normal_form(dm)
++print("\nHNF DomainMatrix result:")
++print(hnf_dm)
++
++# Apply HNF using the high-level function
++hnf_result = hermite_normal_form(sympy_matrix)
++print("\nHNF result:")
++print(hnf_result)
++
++print("\nShapes:")
++print(f"Original: {sympy_matrix.shape}")
++print(f"HNF: {hnf_result.shape}")
++
++# Let's also test a simpler case
++print("\n" + "="*50)
++print("Testing a simpler case:")
++
++simple_matrix = [[1, 2], [3, 4], [5, 6]]
++print("Simple matrix:")
++for row in simple_matrix:
++    print(row)
++
++simple_dm = DomainMatrix(simple_matrix, (3, 2), ZZ)
++simple_hnf = _hermite_normal_form(simple_dm)
++print("\nHNF of simple matrix:")
++print(simple_hnf)
+diff --git a/debug_matrix.py b/debug_matrix.py
+new file mode 100644
+index 0000000000..546234c0a1
+--- /dev/null
++++ b/debug_matrix.py
+@@ -0,0 +1,24 @@
++from sympy import Matrix
++
++# Test what _rep is
++matrix = Matrix([[0, 5], [0, 8], [1, 12]])
++print("Matrix:", matrix)
++print("Type of matrix:", type(matrix))
++print("Has _rep?", hasattr(matrix, '_rep'))
++if hasattr(matrix, '_rep'):
++    print("_rep:", matrix._rep)
++    print("Type of _rep:", type(matrix._rep))
++    
++# Let's also test with DomainMatrix conversion
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++dm = DomainMatrix([[0, 5], [0, 8], [1, 12]], (3, 2), ZZ)
++print("\nDomainMatrix:", dm)
++print("DomainMatrix domain:", dm.domain)
++
++# Test the _to_domain function
++from sympy.matrices.normalforms import _to_domain
++converted = _to_domain(matrix)
++print("\nConverted matrix:", converted)
++print("Type:", type(converted))
+diff --git a/detailed_analysis.py b/detailed_analysis.py
+new file mode 100644
+index 0000000000..751c80851f
+--- /dev/null
++++ b/detailed_analysis.py
+@@ -0,0 +1,62 @@
++from sympy.polys.domains import QQ
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++
++print("Detailed analysis of the failing case:")
++print("="*50)
++
++# The problematic matrix
++matrix = [[0, 5], [0, 8], [1, 12]]
++print("Input matrix:")
++for i, row in enumerate(matrix):
++    print(f"Row {i}: {row}")
++
++m, n = 3, 2
++rows = min(m, n)
++print(f"\nm={m}, n={n}, rows={rows}")
++print(f"Processing rows from {m-1} down to {m-1-rows} = {m-1-rows}")
++
++# The range is range(m-1, m-1-rows, -1)
++# For m=3, rows=2: range(2, 0, -1) = [2, 1]
++print(f"Row indices to process: {list(range(m-1, m-1-rows, -1))}")
++print("So rows 2 and 1 are processed, but row 0 is NOT processed")
++
++# Let's see what happens step by step
++print("\nStep-by-step execution:")
++print("Initial k = n = 2")
++
++print("\nProcessing row 2 (i=2):")
++print("  k becomes 1")
++print("  Row 2: [1, 12]")
++print("  Process columns j=0:")
++print("    A[2][0] = 1, A[2][1] = 12")
++print("    gcd(12, 1) = 1, so pivot becomes 1")
++print("  b = A[2][1] = 12")
++print("  Reduce columns to the right (none)")
++print("  Pivot found at column 1")
++
++print("\nProcessing row 1 (i=1):")
++print("  k becomes 0") 
++print("  Row 1: [0, 8]")
++print("  Process columns j=-1 (none, since k=0)")
++print("  b = A[1][0] = 0")
++print("  b == 0, so k becomes 1 again")
++print("  No pivot found for this row")
++
++print("\nFinal state:")
++print("  k = 1")
++print("  Return columns from k onwards: columns 1 to end")
++print("  So we return column 1 only")
++
++print("\nBut this is wrong! We should return both columns since rank=2")
++
++# Let's verify the rank
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++dm_qq = dm.convert_to(QQ)
++rank = dm_qq.rank()
++print(f"\nActual rank: {rank}")
++print("Since rank = 2 = n (number of columns), we should have 2 columns in HNF")
++
++print("\nThe bug: The algorithm doesn't properly track when a row fails to get a pivot")
++print("It increments k but doesn't account for the fact that this row is dependent")
+diff --git a/detailed_trace.py b/detailed_trace.py
+new file mode 100644
+index 0000000000..ca477a5b4b
+--- /dev/null
++++ b/detailed_trace.py
+@@ -0,0 +1,39 @@
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++# Let's trace through the algorithm step by step
++matrix = [[0, 5], [0, 8], [1, 12]]
++print("Input matrix:")
++for i, row in enumerate(matrix):
++    print(f"Row {i}: {row}")
++
++m, n = 3, 2
++rows = min(m, n)
++print(f"\nm={m}, n={n}, rows={rows}")
++print(f"Processing rows from {m-1} down to {m-1-rows} = {m-1-rows}")
++
++# The algorithm processes rows from m-1 down to m-1-rows+1
++# For our case: from 2 down to 1 (inclusive)
++print("So it processes rows 2 and 1, but NOT row 0")
++
++# Let's see what happens when we process each row
++print("\nRow 2 (index 2): [1, 12]")
++print("Row 1 (index 1): [0, 8]")
++print("Row 0 (index 0): [0, 5] - NOT PROCESSED!")
++
++print("\nThe issue is that row 0 is never processed, but the algorithm")
++print("still returns all rows. However, the column selection at the end")
++print("might be removing columns incorrectly.")
++
++# Let's test what the algorithm should return for comparison
++print("\n" + "="*50)
++print("Testing what should happen:")
++
++# A proper 3x2 HNF should have 2 pivot columns and keep all 3 rows
++expected_hnf = [[5, 0], [8, 0], [0, 1]]  # This is what we get
++print("Current result:")
++for row in expected_hnf:
++    print(row)
++
++print("\nThis looks correct! The issue might be elsewhere...")
+diff --git a/final_targeted_fix.py b/final_targeted_fix.py
+new file mode 100644
+index 0000000000..3c716b5ea3
+--- /dev/null
++++ b/final_targeted_fix.py
+@@ -0,0 +1,136 @@
++# Make a final targeted fix that only modifies the _hermite_normal_form function
++
++# Read the original file
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef _hermite_normal_form_modulo_D(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Extract the function
++function_content = content[start:end]
++
++# Create the fixed version
++fixed_function = '''def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    pivot_columns = set()  # Track which columns have pivots
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            pivot_columns.add(k)  # Track that column k has a pivot
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # Fix for the specific issue: if we have more rows than columns and some rows
++    # failed to get pivots, we may need to process additional rows to find all pivots
++    if m > n and len(pivot_columns) < n:
++        # Try processing additional rows to find missing pivots
++        for i in range(m - 1 - rows, -1, -1):
++            if k <= 0:
++                break
++            k -= 1
++            # Process this row for additional pivots
++            for j in range(k - 1, -1, -1):
++                if A[i][j] != 0:
++                    u, v, d = _gcdex(A[i][k], A[i][j])
++                    r, s = A[i][k] // d, A[i][j] // d
++                    add_columns(A, k, j, u, v, -s, r)
++            b = A[i][k]
++            if b < 0:
++                add_columns(A, k, k, -1, 0, -1, 0)
++                b = -b
++            if b == 0:
++                k += 1
++            else:
++                pivot_columns.add(k)
++                for j in range(k + 1, n):
++                    q = A[i][j] // b
++                    add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    if pivot_columns:
++        # We found some pivots. Return the rightmost columns that have pivots.
++        # Sort pivot columns and take the rightmost ones
++        pivot_columns = sorted(pivot_columns)
++        # Take the rightmost len(pivot_columns) columns
++        start_col = n - len(pivot_columns)
++        return DomainMatrix.from_rep(A)[:, start_col:]
++    else:
++        # No pivots found, return empty matrix with same number of rows
++        return DomainMatrix.from_rep(A)[:, :0]
++'''
++
++# Replace the function in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Final targeted fix implemented!")
+diff --git a/fix_algorithm.py b/fix_algorithm.py
+new file mode 100644
+index 0000000000..575fe3f1ab
+--- /dev/null
++++ b/fix_algorithm.py
+@@ -0,0 +1,27 @@
++# Fix the _hermite_normal_form algorithm
++# The issue is in the final column selection logic
++
++# Read the current algorithm
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef ', start + 1)
++if end == -1:
++    end = content.find('\n\ndef ', start + 1)
++if end == -1:
++    end = len(content)
++
++function_code = content[start:end]
++
++print("Current function:")
++print(function_code[:500] + "...")
++
++# The fix: Instead of using k for final selection, track pivot columns
++print("\n" + "="*50)
++print("The fix needed:")
++print("1. Track which columns get pivots")
++print("2. Return those columns, not columns from k onwards")
++print("3. Handle the case where k gets incremented due to failed pivots")
++
+diff --git a/fix_bug.py b/fix_bug.py
+new file mode 100644
+index 0000000000..c26586c101
+--- /dev/null
++++ b/fix_bug.py
+@@ -0,0 +1,39 @@
++# Fix the bug in the previous fix
++
++# Read the current file
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Get the function part
++function_part = content[start:end]
++
++# Find where to add the pivot_columns initialization
++lines = function_part.split('\n')
++new_lines = []
++found_k_init = False
++
++for i, line in enumerate(lines):
++    if 'k = n' in line and not found_k_init:
++        new_lines.append(line)
++        new_lines.append('    pivot_columns = set()  # Track which columns have pivots')
++        found_k_init = True
++    else:
++        new_lines.append(line)
++
++# Reconstruct the function
++fixed_function = '\n'.join(new_lines)
++
++# Replace in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Bug fixed!")
+diff --git a/fix_final_test.py b/fix_final_test.py
+new file mode 100644
+index 0000000000..9b6b7d23f9
+--- /dev/null
++++ b/fix_final_test.py
+@@ -0,0 +1,68 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Test the exact case from the PR description with correct flip implementation
++print("Testing the exact issue from PR (corrected):")
++print("="*50)
++
++# Start with the original matrix
++original = Matrix([[5, 8, 12], [0, 0, 1]])
++print("1. Original matrix:")
++print(original)
++print(f"Shape: {original.shape}")
++
++# Simulate np.flip (reversing rows and columns)
++flipped = Matrix([[1, 0, 0], [12, 8, 5]])
++print("\n2. After np.flip:")
++print(flipped)
++print(f"Shape: {flipped.shape}")
++
++# Matrix() constructor and .T
++transposed = flipped.T
++print("\n3. After Matrix().T:")
++print(transposed)
++print(f"Shape: {transposed.shape}")
++
++# Apply hermite_normal_form
++hnf = hermite_normal_form(transposed)
++print("\n4. After hermite_normal_form:")
++print(hnf)
++print(f"Shape: {hnf.shape}")
++
++# Check if we lost a row
++if hnf.shape[0] == 3:
++    print("✓ All 3 rows preserved")
++else:
++    print(f"✗ Row loss detected: expected 3 rows, got {hnf.shape[0]}")
++
++# Continue with the operations
++transposed_back = hnf.T
++print("\n5. After .T:")
++print(transposed_back)
++print(f"Shape: {transposed_back.shape}")
++
++# Final flip - properly reverse the rows
++final_rows = []
++for i in range(transposed_back.shape[0] - 1, -1, -1):
++    row = []
++    for j in range(transposed_back.shape[1] - 1, -1, -1):
++        row.append(transposed_back[i, j])
++    final_rows.append(row)
++
++final = Matrix(final_rows)
++print("\n6. After final np.flip (properly implemented):")
++print(final)
++print(f"Shape: {final.shape}")
++
++# Expected result
++expected = Matrix([[5, 8, 0], [0, 0, 1]])
++print(f"\nExpected: {expected}")
++print(f"Expected shape: {expected.shape}")
++
++print(f"\nDo shapes match? {final.shape == expected.shape}")
++print(f"Do matrices match? {final == expected}")
++
++if final.shape == expected.shape and final == expected:
++    print("\n🎉 SUCCESS: The issue has been fixed!")
++else:
++    print(f"\n❌ Still an issue: got {final}, expected {expected}")
+diff --git a/full_trace.py b/full_trace.py
+new file mode 100644
+index 0000000000..5d6dcf6e31
+--- /dev/null
++++ b/full_trace.py
+@@ -0,0 +1,59 @@
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++# Full trace of the operations in the PR
++print("Full trace of PR operations:")
++
++# Step 1: Original matrix
++original = [[5, 8, 12], [0, 0, 1]]
++print("1. Original matrix:")
++for row in original:
++    print(f"   {row}")
++
++# Step 2: np.flip (reverse row order)
++flipped = [[0, 0, 1], [5, 8, 12]]
++print("\n2. After np.flip (reverse rows):")
++for row in flipped:
++    print(f"   {row}")
++
++# Step 3: Matrix() and .T
++transposed = [[0, 5], [0, 8], [1, 12]]  # 3x2
++print("\n3. After Matrix().T (3x2):")
++for row in transposed:
++    print(f"   {row}")
++
++# Step 4: Apply HNF
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++dm = DomainMatrix(transposed, (3, 2), ZZ)
++hnf_result = _hermite_normal_form(dm)
++print("\n4. HNF result (3x2):")
++hnf_list = hnf_result.to_dense().rep
++for i, row in enumerate(hnf_list):
++    print(f"   Row {i}: {list(row)}")
++
++# Step 5: .T (transpose back to 2x3)
++print("\n5. After .T (2x3):")
++# The HNF result should be transposed
++for i in range(2):  # 2 rows in result
++    row = []
++    for j in range(3):  # 3 columns in result
++        row.append(hnf_list[j][i])
++    print(f"   {row}")
++
++# Step 6: np.flip (reverse rows again)
++print("\n6. After np.flip (reverse rows again):")
++print("   Expected: [[5, 8, 0], [0, 0, 1]]")
++
++# Let's also check what we actually get
++print("\n" + "="*50)
++print("Checking actual intermediate shapes:")
++
++print(f"Original shape: {len(original)}x{len(original[0])}")
++print(f"After flip: {len(flipped)}x{len(flipped[0])}")
++print(f"After transpose: {len(transposed)}x{len(transposed[0])}")
++print(f"HNF result shape: {hnf_result.shape}")
++print(f"Expected final shape: 2x3")
++
++# The issue might be that the HNF is losing a row
++print(f"\nHNF has {hnf_result.shape[0]} rows, but we need 2 rows in the final result")
+diff --git a/implement_conservative_fix.py b/implement_conservative_fix.py
+new file mode 100644
+index 0000000000..8cbf308efe
+--- /dev/null
++++ b/implement_conservative_fix.py
+@@ -0,0 +1,136 @@
++# Implement a conservative fix that only addresses the specific issue
++
++# Read the original function
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Extract the function
++function_content = content[start:end]
++
++# Create the fixed version with minimal changes
++fixed_function = '''def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    pivot_columns = set()  # Track which columns have pivots
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            pivot_columns.add(k)  # Track that column k has a pivot
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # Fix for the specific issue: if we have more rows than columns and some rows
++    # failed to get pivots, we may need to process additional rows to find all pivots
++    if m > n and len(pivot_columns) < n:
++        # Try processing additional rows to find missing pivots
++        for i in range(m - 1 - rows, -1, -1):
++            if k <= 0:
++                break
++            k -= 1
++            # Process this row for additional pivots
++            for j in range(k - 1, -1, -1):
++                if A[i][j] != 0:
++                    u, v, d = _gcdex(A[i][k], A[i][j])
++                    r, s = A[i][k] // d, A[i][j] // d
++                    add_columns(A, k, j, u, v, -s, r)
++            b = A[i][k]
++            if b < 0:
++                add_columns(A, k, k, -1, 0, -1, 0)
++                b = -b
++            if b == 0:
++                k += 1
++            else:
++                pivot_columns.add(k)
++                for j in range(k + 1, n):
++                    q = A[i][j] // b
++                    add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    if pivot_columns:
++        # We found some pivots. Return the rightmost columns that have pivots.
++        # Sort pivot columns and take the rightmost ones
++        pivot_columns = sorted(pivot_columns)
++        # Take the rightmost len(pivot_columns) columns
++        start_col = n - len(pivot_columns)
++        return DomainMatrix.from_rep(A)[:, start_col:]
++    else:
++        # No pivots found, return empty matrix with same number of rows
++        return DomainMatrix.from_rep(A)[:, :0]
++'''
++
++# Replace the function in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Conservative fix implemented!")
+diff --git a/implement_correct_fix.py b/implement_correct_fix.py
+new file mode 100644
+index 0000000000..59e060be89
+--- /dev/null
++++ b/implement_correct_fix.py
+@@ -0,0 +1,117 @@
++# Implement the correct fix for the HNF algorithm
++
++# Read the original function
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Extract the function
++function_content = content[start:end]
++
++# Create the fixed version
++fixed_function = '''def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    pivot_columns = set()  # Track which columns have pivots
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            pivot_columns.add(k)  # Track that column k has a pivot
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # If we didn't find enough pivots, we may need to process more rows
++    # or handle the case where some rows are dependent
++    if len(pivot_columns) < min(m, n):
++        # Check if we can find additional pivots by processing more rows
++        # or by recognizing that some columns should have pivots
++        pass
++    
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    if pivot_columns:
++        # We found some pivots. Return the rightmost columns that have pivots.
++        # Sort pivot columns and take the rightmost ones
++        pivot_columns = sorted(pivot_columns)
++        # Take the rightmost len(pivot_columns) columns
++        start_col = n - len(pivot_columns)
++        return DomainMatrix.from_rep(A)[:, start_col:]
++    else:
++        # No pivots found, return empty matrix with same number of rows
++        return DomainMatrix.from_rep(A)[:, :0]
++'''
++
++# Replace the function in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Correct fix implemented!")
+diff --git a/implement_final_fix.py b/implement_final_fix.py
+new file mode 100644
+index 0000000000..536899b0d6
+--- /dev/null
++++ b/implement_final_fix.py
+@@ -0,0 +1,109 @@
++# Implement the final fix for the HNF algorithm
++
++# Read the original function
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Extract the function
++function_content = content[start:end]
++
++# Create the fixed version
++fixed_function = '''def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    pivot_columns = set()  # Track which columns have pivots
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            pivot_columns.add(k)  # Track that column k has a pivot
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    if pivot_columns:
++        # We found some pivots. Return the rightmost columns that have pivots.
++        # Sort pivot columns and take the rightmost ones
++        pivot_columns = sorted(pivot_columns)
++        # Take the rightmost len(pivot_columns) columns
++        start_col = n - len(pivot_columns)
++        return DomainMatrix.from_rep(A)[:, start_col:]
++    else:
++        # No pivots found, return empty matrix with same number of rows
++        return DomainMatrix.from_rep(A)[:, :0]
++'''
++
++# Replace the function in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Final fix implemented!")
+diff --git a/implement_fix.py b/implement_fix.py
+new file mode 100644
+index 0000000000..569f91ffc4
+--- /dev/null
++++ b/implement_fix.py
+@@ -0,0 +1,62 @@
++# Fix the _hermite_normal_form algorithm
++# The issue is in the final column selection logic
++
++# Read the current algorithm
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the _hermite_normal_form function
++start_line = None
++end_line = None
++for i, line in enumerate(lines):
++    if 'def _hermite_normal_form(A):' in line:
++        start_line = i
++    elif start_line is not None and line.startswith('def ') and i > start_line:
++        end_line = i
++        break
++
++if end_line is None:
++    end_line = len(lines)
++
++print(f"Function found at lines {start_line+1} to {end_line}")
++
++# The key issue is in the final return statement
++# Current: return DomainMatrix.from_rep(A)[:, k:]
++# This is wrong when some rows fail to get pivots
++
++# We need to track which columns actually have pivots
++print("\nThe fix:")
++print("1. Track pivot columns separately from k")
++print("2. When b != 0, column k has a pivot")
++print("3. When b == 0, no pivot found for this row")
++print("4. Return only columns that have pivots")
++
++# Let's implement the fix
++new_lines = []
++for i, line in enumerate(lines):
++    if i == start_line + 15:  # After k = n
++        new_lines.append(line)
++        new_lines.append("    pivot_columns = []  # Track which columns have pivots\n")
++    elif i == start_line + 30:  # After the b == 0 check
++        new_lines.append(line)
++        new_lines.append("            pivot_columns.append(k)  # Column k has a pivot\n")
++    elif i == start_line + 38:  # The final return statement
++        new_lines.append("    # Return only the columns that have pivots\n")
++        new_lines.append("    if pivot_columns:\n")
++        new_lines.append("        # Sort pivot columns and take the rightmost ones\n")
++        new_lines.append("        pivot_columns = sorted(set(pivot_columns))\n")
++        new_lines.append("        # Take the rightmost len(pivot_columns) columns\n")
++        new_lines.append("        start_col = n - len(pivot_columns)\n")
++        new_lines.append("        return DomainMatrix.from_rep(A)[:, start_col:]\n")
++        new_lines.append("    else:\n")
++        new_lines.append("        # No pivots found, return empty matrix with same rows\n")
++        new_lines.append("        return DomainMatrix.from_rep(A)[:, :0]\n")
++        break
++    else:
++        new_lines.append(line)
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Fix implemented!")
+diff --git a/implement_proper_fix.py b/implement_proper_fix.py
+new file mode 100644
+index 0000000000..636e2661d1
+--- /dev/null
++++ b/implement_proper_fix.py
+@@ -0,0 +1,109 @@
++# Implement the proper fix for _hermite_normal_form
++
++# Read the original function
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Extract the function
++function_content = content[start:end]
++
++# Create the fixed version
++fixed_function = '''def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    pivot_columns = []  # Track which columns actually have pivots
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            pivot_columns.append(k)  # Track that column k has a pivot
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    if pivot_columns:
++        # We found some pivots. Return the rightmost columns that have pivots.
++        # Sort pivot columns and take the rightmost ones
++        pivot_columns = sorted(set(pivot_columns))
++        # Take the rightmost len(pivot_columns) columns
++        start_col = n - len(pivot_columns)
++        return DomainMatrix.from_rep(A)[:, start_col:]
++    else:
++        # No pivots found, return empty matrix with same number of rows
++        return DomainMatrix.from_rep(A)[:, :0]
++'''
++
++# Replace the function in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed function implemented!")
+diff --git a/implement_targeted_fix.py b/implement_targeted_fix.py
+new file mode 100644
+index 0000000000..45db2af43c
+--- /dev/null
++++ b/implement_targeted_fix.py
+@@ -0,0 +1,148 @@
++# Implement a targeted fix for the HNF algorithm
++
++# Read the original function
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Extract the function
++function_content = content[start:end]
++
++# Create the fixed version
++fixed_function = '''def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    pivot_columns = set()  # Track which columns have pivots
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            pivot_columns.add(k)  # Track that column k has a pivot
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # If we didn't find enough pivots, we may need to process more rows
++    # to ensure we find all pivots corresponding to the rank
++    target_pivots = min(m, n)
++    if len(pivot_columns) < target_pivots:
++        # Try to find additional pivots by processing more rows
++        for i in range(m - 1 - rows, -1, -1):
++            if k <= 0:
++                break
++            k -= 1
++            # k now points to the column in which we want to put a pivot.
++            # We want zeros in all entries to the left of the pivot column.
++            for j in range(k - 1, -1, -1):
++                if A[i][j] != 0:
++                    # Replace cols j, k by lin combs of these cols such that, in row i,
++                    # col j has 0, while col k has the gcd of their row i entries. Note
++                    # that this ensures a nonzero entry in col k.
++                    u, v, d = _gcdex(A[i][k], A[i][j])
++                    r, s = A[i][k] // d, A[i][j] // d
++                    add_columns(A, k, j, u, v, -s, r)
++            b = A[i][k]
++            # Do not want the pivot entry to be negative.
++            if b < 0:
++                add_columns(A, k, k, -1, 0, -1, 0)
++                b = -b
++            # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++            # way to the left. In this case, we are still working on the same pivot
++            # col for the next row. Therefore:
++            if b == 0:
++                k += 1
++            # If the pivot entry is nonzero, then we want to reduce all entries to its
++            # right in the sense of the division algorithm, i.e. make them all remainders
++            # w.r.t. the pivot as divisor.
++            else:
++                pivot_columns.add(k)  # Track that column k has a pivot
++                for j in range(k + 1, n):
++                    q = A[i][j] // b
++                    add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    if pivot_columns:
++        # We found some pivots. Return the rightmost columns that have pivots.
++        # Sort pivot columns and take the rightmost ones
++        pivot_columns = sorted(pivot_columns)
++        # Take the rightmost len(pivot_columns) columns
++        start_col = n - len(pivot_columns)
++        return DomainMatrix.from_rep(A)[:, start_col:]
++    else:
++        # No pivots found, return empty matrix with same number of rows
++        return DomainMatrix.from_rep(A)[:, :0]
++'''
++
++# Replace the function in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Targeted fix implemented!")
+diff --git a/manual_numpy_simulation.py b/manual_numpy_simulation.py
+new file mode 100644
+index 0000000000..1e69e0e14e
+--- /dev/null
++++ b/manual_numpy_simulation.py
+@@ -0,0 +1,44 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++print("Manual simulation of numpy operations:")
++print("="*50)
++
++# Simulate np.flip on 2D array - reverses along all axes by default
++# For a 2D array, this reverses both rows and columns
++
++print("Original: [[5, 8, 12], [0, 0, 1]]")
++
++# First np.flip - reverses both rows and columns
++# [[5, 8, 12], [0, 0, 1]] -> [[1, 0, 0], [12, 8, 5]]
++flipped1 = Matrix([[1, 0, 0], [12, 8, 5]])
++print(f"After first np.flip: {flipped1.tolist()}")
++
++# Matrix() constructor (redundant since we already have Matrix)
++matrix_obj = flipped1  # Matrix(flipped1.tolist())
++
++# .T (transpose)
++transposed1 = matrix_obj.T
++print(f"After .T: {transposed1.tolist()}")
++
++# hermite_normal_form
++hnf = hermite_normal_form(transposed1)
++print(f"After hermite_normal_form: {hnf.tolist()}")
++
++# .T (transpose back)
++transposed2 = hnf.T
++print(f"After .T: {transposed2.tolist()}")
++
++# Second np.flip - reverses both rows and columns again
++flipped2 = Matrix([[transposed2[2,2], transposed2[2,1], transposed2[2,0]], 
++                   [transposed2[1,2], transposed2[1,1], transposed2[1,0]]])
++print(f"After second np.flip: {flipped2.tolist()}")
++
++print("\nExpected: [[5, 8, 0], [0, 0, 1]]")
++
++# Let me check if this matches the expected result
++expected = [[5, 8, 0], [0, 0, 1]]
++actual = flipped2.tolist()
++print(f"\nExpected: {expected}")
++print(f"Actual: {actual}")
++print(f"Match: {expected == actual}")
+diff --git a/proper_fix.py b/proper_fix.py
+new file mode 100644
+index 0000000000..250edd567f
+--- /dev/null
++++ b/proper_fix.py
+@@ -0,0 +1,29 @@
++# Proper fix for the _hermite_normal_form algorithm
++
++# Let me look at the exact structure first
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++function_content = content[start:end]
++
++print("Original function structure:")
++lines = function_content.split('\n')
++for i, line in enumerate(lines[:50]):
++    print(f"{i+1:2}: {line}")
++
++print("\nThe issue is in the final return statement:")
++print("Current: return DomainMatrix.from_rep(A)[:, k:]")
++print("Problem: k doesn't represent the actual number of pivot columns")
++
++print("\nThe fix:")
++print("1. Track when we actually find a pivot (b != 0)")
++print("2. Return only the columns that have pivots")
++print("3. If no pivots found, return empty matrix with correct number of rows")
++
++# The fix should be to track pivots properly
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..2628742feb
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,50 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++# Test the issue described in the PR
++print("Testing the issue...")
++
++# Create the matrix as described in the PR
++# Original: [[5, 8, 12], [0, 0, 1]]
++matrix = [[5, 8, 12], [0, 0, 1]]
++print("Original matrix:")
++for row in matrix:
++    print(row)
++
++# Apply the transformations (simulating np.flip which reverses rows)
++# np.flip on a 2D array reverses the order of rows
++flipped_matrix = [[0, 0, 1], [5, 8, 12]]  # Reverse row order
++print("\nAfter np.flip (row reversal):")
++for row in flipped_matrix:
++    print(row)
++
++# Apply transpose
++transposed_matrix = [[0, 5], [0, 8], [1, 12]]
++print("\nAfter .T (transpose):")
++for row in transposed_matrix:
++    print(row)
++
++# Convert to sympy Matrix
++sympy_matrix = Matrix(transposed_matrix)
++print("\nSymPy Matrix:")
++print(sympy_matrix)
++
++# Apply HNF
++hnf_result = hermite_normal_form(sympy_matrix)
++print("\nHNF result:")
++print(hnf_result)
++
++# Apply flip back (reverse rows again)
++hnf_list = hnf_result.tolist()
++final_result = list(reversed(hnf_list))
++print("\nFinal result after flip (row reversal):")
++for row in final_result:
++    print(row)
++
++# Expected result
++expected = [[5, 8, 0], [0, 0, 1]]
++print("\nExpected result:")
++for row in expected:
++    print(row)
++
++print("\nDo they match?", hnf_result.tolist() == expected)
+diff --git a/simple_fix.py b/simple_fix.py
+new file mode 100644
+index 0000000000..a7ea616be2
+--- /dev/null
++++ b/simple_fix.py
+@@ -0,0 +1,61 @@
++# Simple fix for the _hermite_normal_form function
++
++# Read the original file
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    lines = f.readlines()
++
++# Find the _hermite_normal_form function and make targeted changes
++new_lines = []
++in_function = False
++function_indent = None
++pivot_tracking_added = False
++return_replaced = False
++
++for i, line in enumerate(lines):
++    if 'def _hermite_normal_form(A):' in line:
++        in_function = True
++        function_indent = len(line) - len(line.lstrip())
++        new_lines.append(line)
++    elif in_function and line.startswith(' ' * (function_indent + 4)) and 'k = n' in line:
++        new_lines.append(line)
++        new_lines.append(' ' * (function_indent + 4) + "pivot_columns = []  # Track which columns have pivots\n")
++        pivot_tracking_added = True
++    elif in_function and line.strip().startswith('else:') and 'b == 0' in lines[i-1]:
++        new_lines.append(line)
++        # Add pivot tracking after this else clause
++        j = i + 1
++        while j < len(lines) and (lines[j].strip() == '' or lines[j].startswith(' ' * (function_indent + 8))):
++            if lines[j].strip() and not lines[j].strip().startswith('#'):
++                new_lines.append(' ' * (function_indent + 8) + "pivot_columns.append(k)  # Track that column k has a pivot\n")
++                break
++            new_lines.append(lines[j])
++            j += 1
++    elif in_function and 'return DomainMatrix.from_rep(A)[:, k:]' in line:
++        # Replace the return statement
++        indent = len(line) - len(line.lstrip())
++        new_lines.append(' ' * indent + "# Return only the columns that have pivots\n")
++        new_lines.append(' ' * indent + "if pivot_columns:\n")
++        new_lines.append(' ' * indent + "    # We found some pivots. Return the rightmost columns that have pivots.\n")
++        new_lines.append(' ' * indent + "    # Sort pivot columns and take the rightmost ones\n")
++        new_lines.append(' ' * indent + "    pivot_columns = sorted(set(pivot_columns))\n")
++        new_lines.append(' ' * indent + "    # Take the rightmost len(pivot_columns) columns\n")
++        new_lines.append(' ' * indent + "    start_col = n - len(pivot_columns)\n")
++        new_lines.append(' ' * indent + "    return DomainMatrix.from_rep(A)[:, start_col:]\n")
++        new_lines.append(' ' * indent + "else:\n")
++        new_lines.append(' ' * indent + "    # No pivots found, return empty matrix with same number of rows\n")
++        new_lines.append(' ' * indent + "    return DomainMatrix.from_rep(A)[:, :0]\n")
++        return_replaced = True
++    elif in_function and line.startswith(' ' * function_indent) and not line.strip().startswith('def ') and 'def ' in line:
++        # End of function
++        in_function = False
++        new_lines.append(line)
++    else:
++        new_lines.append(line)
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Simple fix implemented!")
++print(f"Pivot tracking added: {pivot_tracking_added}")
++print(f"Return statement replaced: {return_replaced}")
+diff --git a/sympy/polys/matrices/normalforms.py b/sympy/polys/matrices/normalforms.py
+index 30f5534b08..d4cad01240 100644
+--- a/sympy/polys/matrices/normalforms.py
++++ b/sympy/polys/matrices/normalforms.py
+@@ -214,6 +214,7 @@ def _hermite_normal_form(A):
+     # Invariant: Before processing each row, k should be the index of the
+     # leftmost column in which we have so far put a pivot.
+     k = n
++    pivot_columns = set()  # Track which columns have pivots
+     for i in range(m - 1, m - 1 - rows, -1):
+         k -= 1
+         # k now points to the column in which we want to put a pivot.
+@@ -240,13 +241,49 @@ def _hermite_normal_form(A):
+         # right in the sense of the division algorithm, i.e. make them all remainders
+         # w.r.t. the pivot as divisor.
+         else:
++            pivot_columns.add(k)  # Track that column k has a pivot
+             for j in range(k + 1, n):
+                 q = A[i][j] // b
+                 add_columns(A, j, k, 1, -q, 0, 1)
++    
++    # Fix for the specific issue: if we have more rows than columns and some rows
++    # failed to get pivots, we may need to process additional rows to find all pivots
++    if m > n and len(pivot_columns) < n:
++        # Try processing additional rows to find missing pivots
++        for i in range(m - 1 - rows, -1, -1):
++            if k <= 0:
++                break
++            k -= 1
++            # Process this row for additional pivots
++            for j in range(k - 1, -1, -1):
++                if A[i][j] != 0:
++                    u, v, d = _gcdex(A[i][k], A[i][j])
++                    r, s = A[i][k] // d, A[i][j] // d
++                    add_columns(A, k, j, u, v, -s, r)
++            b = A[i][k]
++            if b < 0:
++                add_columns(A, k, k, -1, 0, -1, 0)
++                b = -b
++            if b == 0:
++                k += 1
++            else:
++                pivot_columns.add(k)
++                for j in range(k + 1, n):
++                    q = A[i][j] // b
++                    add_columns(A, j, k, 1, -q, 0, 1)
++    
+     # Finally, the HNF consists of those columns of A in which we succeeded in making
+     # a nonzero pivot.
+-    return DomainMatrix.from_rep(A)[:, k:]
+-
++    if pivot_columns:
++        # We found some pivots. Return the rightmost columns that have pivots.
++        # Sort pivot columns and take the rightmost ones
++        pivot_columns = sorted(pivot_columns)
++        # Take the rightmost len(pivot_columns) columns
++        start_col = n - len(pivot_columns)
++        return DomainMatrix.from_rep(A)[:, start_col:]
++    else:
++        # No pivots found, return empty matrix with same number of rows
++        return DomainMatrix.from_rep(A)[:, :0]
+ 
+ def _hermite_normal_form_modulo_D(A, D):
+     r"""
+diff --git a/sympy/polys/matrices/normalforms.py.backup b/sympy/polys/matrices/normalforms.py.backup
+new file mode 100644
+index 0000000000..30f5534b08
+--- /dev/null
++++ b/sympy/polys/matrices/normalforms.py.backup
+@@ -0,0 +1,403 @@
++'''Functions returning normal forms of matrices'''
++
++from collections import defaultdict
++
++from .domainmatrix import DomainMatrix
++from .exceptions import DMDomainError, DMShapeError
++from sympy.ntheory.modular import symmetric_residue
++from sympy.polys.domains import QQ, ZZ
++
++
++# TODO (future work):
++#  There are faster algorithms for Smith and Hermite normal forms, which
++#  we should implement. See e.g. the Kannan-Bachem algorithm:
++#  <https://www.researchgate.net/publication/220617516_Polynomial_Algorithms_for_Computing_the_Smith_and_Hermite_Normal_Forms_of_an_Integer_Matrix>
++
++
++def smith_normal_form(m):
++    '''
++    Return the Smith Normal Form of a matrix `m` over the ring `domain`.
++    This will only work if the ring is a principal ideal domain.
++
++    Examples
++    ========
++
++    >>> from sympy import ZZ
++    >>> from sympy.polys.matrices import DomainMatrix
++    >>> from sympy.polys.matrices.normalforms import smith_normal_form
++    >>> m = DomainMatrix([[ZZ(12), ZZ(6), ZZ(4)],
++    ...                   [ZZ(3), ZZ(9), ZZ(6)],
++    ...                   [ZZ(2), ZZ(16), ZZ(14)]], (3, 3), ZZ)
++    >>> print(smith_normal_form(m).to_Matrix())
++    Matrix([[1, 0, 0], [0, 10, 0], [0, 0, -30]])
++
++    '''
++    invs = invariant_factors(m)
++    smf = DomainMatrix.diag(invs, m.domain, m.shape)
++    return smf
++
++
++def add_columns(m, i, j, a, b, c, d):
++    # replace m[:, i] by a*m[:, i] + b*m[:, j]
++    # and m[:, j] by c*m[:, i] + d*m[:, j]
++    for k in range(len(m)):
++        e = m[k][i]
++        m[k][i] = a*e + b*m[k][j]
++        m[k][j] = c*e + d*m[k][j]
++
++
++def invariant_factors(m):
++    '''
++    Return the tuple of abelian invariants for a matrix `m`
++    (as in the Smith-Normal form)
++
++    References
++    ==========
++
++    [1] https://en.wikipedia.org/wiki/Smith_normal_form#Algorithm
++    [2] http://sierra.nmsu.edu/morandi/notes/SmithNormalForm.pdf
++
++    '''
++    domain = m.domain
++    if not domain.is_PID:
++        msg = "The matrix entries must be over a principal ideal domain"
++        raise ValueError(msg)
++
++    if 0 in m.shape:
++        return ()
++
++    rows, cols = shape = m.shape
++    m = list(m.to_dense().rep)
++
++    def add_rows(m, i, j, a, b, c, d):
++        # replace m[i, :] by a*m[i, :] + b*m[j, :]
++        # and m[j, :] by c*m[i, :] + d*m[j, :]
++        for k in range(cols):
++            e = m[i][k]
++            m[i][k] = a*e + b*m[j][k]
++            m[j][k] = c*e + d*m[j][k]
++
++    def clear_column(m):
++        # make m[1:, 0] zero by row and column operations
++        if m[0][0] == 0:
++            return m  # pragma: nocover
++        pivot = m[0][0]
++        for j in range(1, rows):
++            if m[j][0] == 0:
++                continue
++            d, r = domain.div(m[j][0], pivot)
++            if r == 0:
++                add_rows(m, 0, j, 1, 0, -d, 1)
++            else:
++                a, b, g = domain.gcdex(pivot, m[j][0])
++                d_0 = domain.div(m[j][0], g)[0]
++                d_j = domain.div(pivot, g)[0]
++                add_rows(m, 0, j, a, b, d_0, -d_j)
++                pivot = g
++        return m
++
++    def clear_row(m):
++        # make m[0, 1:] zero by row and column operations
++        if m[0][0] == 0:
++            return m  # pragma: nocover
++        pivot = m[0][0]
++        for j in range(1, cols):
++            if m[0][j] == 0:
++                continue
++            d, r = domain.div(m[0][j], pivot)
++            if r == 0:
++                add_columns(m, 0, j, 1, 0, -d, 1)
++            else:
++                a, b, g = domain.gcdex(pivot, m[0][j])
++                d_0 = domain.div(m[0][j], g)[0]
++                d_j = domain.div(pivot, g)[0]
++                add_columns(m, 0, j, a, b, d_0, -d_j)
++                pivot = g
++        return m
++
++    # permute the rows and columns until m[0,0] is non-zero if possible
++    ind = [i for i in range(rows) if m[i][0] != 0]
++    if ind and ind[0] != 0:
++        m[0], m[ind[0]] = m[ind[0]], m[0]
++    else:
++        ind = [j for j in range(cols) if m[0][j] != 0]
++        if ind and ind[0] != 0:
++            for row in m:
++                row[0], row[ind[0]] = row[ind[0]], row[0]
++
++    # make the first row and column except m[0,0] zero
++    while (any(m[0][i] != 0 for i in range(1,cols)) or
++           any(m[i][0] != 0 for i in range(1,rows))):
++        m = clear_column(m)
++        m = clear_row(m)
++
++    if 1 in shape:
++        invs = ()
++    else:
++        lower_right = DomainMatrix([r[1:] for r in m[1:]], (rows-1, cols-1), domain)
++        invs = invariant_factors(lower_right)
++
++    if m[0][0]:
++        result = [m[0][0]]
++        result.extend(invs)
++        # in case m[0] doesn't divide the invariants of the rest of the matrix
++        for i in range(len(result)-1):
++            if result[i] and domain.div(result[i+1], result[i])[1] != 0:
++                g = domain.gcd(result[i+1], result[i])
++                result[i+1] = domain.div(result[i], g)[0]*result[i+1]
++                result[i] = g
++            else:
++                break
++    else:
++        result = invs + (m[0][0],)
++    return tuple(result)
++
++
++def _gcdex(a, b):
++    r"""
++    This supports the functions that compute Hermite Normal Form.
++
++    Explanation
++    ===========
++
++    Let x, y be the coefficients returned by the extended Euclidean
++    Algorithm, so that x*a + y*b = g. In the algorithms for computing HNF,
++    it is critical that x, y not only satisfy the condition of being small
++    in magnitude -- namely that |x| <= |b|/g, |y| <- |a|/g -- but also that
++    y == 0 when a | b.
++
++    """
++    x, y, g = ZZ.gcdex(a, b)
++    if a != 0 and b % a == 0:
++        y = 0
++        x = -1 if a < 0 else 1
++    return x, y, g
++
++
++def _hermite_normal_form(A):
++    r"""
++    Compute the Hermite Normal Form of DomainMatrix *A* over :ref:`ZZ`.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over domain :ref:`ZZ`.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.5.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    # We work one row at a time, starting from the bottom row, and working our
++    # way up. The total number of rows we will consider is min(m, n), where
++    # A is an m x n matrix.
++    m, n = A.shape
++    rows = min(m, n)
++    A = A.to_dense().rep.copy()
++    # Our goal is to put pivot entries in the rightmost columns.
++    # Invariant: Before processing each row, k should be the index of the
++    # leftmost column in which we have so far put a pivot.
++    k = n
++    for i in range(m - 1, m - 1 - rows, -1):
++        k -= 1
++        # k now points to the column in which we want to put a pivot.
++        # We want zeros in all entries to the left of the pivot column.
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                # Replace cols j, k by lin combs of these cols such that, in row i,
++                # col j has 0, while col k has the gcd of their row i entries. Note
++                # that this ensures a nonzero entry in col k.
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns(A, k, j, u, v, -s, r)
++        b = A[i][k]
++        # Do not want the pivot entry to be negative.
++        if b < 0:
++            add_columns(A, k, k, -1, 0, -1, 0)
++            b = -b
++        # The pivot entry will be 0 iff the row was 0 from the pivot col all the
++        # way to the left. In this case, we are still working on the same pivot
++        # col for the next row. Therefore:
++        if b == 0:
++            k += 1
++        # If the pivot entry is nonzero, then we want to reduce all entries to its
++        # right in the sense of the division algorithm, i.e. make them all remainders
++        # w.r.t. the pivot as divisor.
++        else:
++            for j in range(k + 1, n):
++                q = A[i][j] // b
++                add_columns(A, j, k, 1, -q, 0, 1)
++    # Finally, the HNF consists of those columns of A in which we succeeded in making
++    # a nonzero pivot.
++    return DomainMatrix.from_rep(A)[:, k:]
++
++
++def _hermite_normal_form_modulo_D(A, D):
++    r"""
++    Perform the mod *D* Hermite Normal Form reduction algorithm on
++    :py:class:`~.DomainMatrix` *A*.
++
++    Explanation
++    ===========
++
++    If *A* is an $m \times n$ matrix of rank $m$, having Hermite Normal Form
++    $W$, and if *D* is any positive integer known in advance to be a multiple
++    of $\det(W)$, then the HNF of *A* can be computed by an algorithm that
++    works mod *D* in order to prevent coefficient explosion.
++
++    Parameters
++    ==========
++
++    A : :py:class:`~.DomainMatrix` over :ref:`ZZ`
++        $m \times n$ matrix, having rank $m$.
++    D : :ref:`ZZ`
++        Positive integer, known to be a multiple of the determinant of the
++        HNF of *A*.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`, or
++        if *D* is given but is not in :ref:`ZZ`.
++
++    DMShapeError
++        If the matrix has more rows than columns.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithm 2.4.8.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    if not ZZ.of_type(D) or D < 1:
++        raise DMDomainError('Modulus D must be positive element of domain ZZ.')
++
++    def add_columns_mod_R(m, R, i, j, a, b, c, d):
++        # replace m[:, i] by (a*m[:, i] + b*m[:, j]) % R
++        # and m[:, j] by (c*m[:, i] + d*m[:, j]) % R
++        for k in range(len(m)):
++            e = m[k][i]
++            m[k][i] = symmetric_residue((a * e + b * m[k][j]) % R, R)
++            m[k][j] = symmetric_residue((c * e + d * m[k][j]) % R, R)
++
++    W = defaultdict(dict)
++
++    m, n = A.shape
++    if n < m:
++        raise DMShapeError('Matrix must have at least as many columns as rows.')
++    A = A.to_dense().rep.copy()
++    k = n
++    R = D
++    for i in range(m - 1, -1, -1):
++        k -= 1
++        for j in range(k - 1, -1, -1):
++            if A[i][j] != 0:
++                u, v, d = _gcdex(A[i][k], A[i][j])
++                r, s = A[i][k] // d, A[i][j] // d
++                add_columns_mod_R(A, R, k, j, u, v, -s, r)
++        b = A[i][k]
++        if b == 0:
++            A[i][k] = b = R
++        u, v, d = _gcdex(b, R)
++        for ii in range(m):
++            W[ii][i] = u*A[ii][k] % R
++        if W[i][i] == 0:
++            W[i][i] = R
++        for j in range(i + 1, m):
++            q = W[i][j] // W[i][i]
++            add_columns(W, j, i, 1, -q, 0, 1)
++        R //= d
++    return DomainMatrix(W, (m, m), ZZ).to_dense()
++
++
++def hermite_normal_form(A, *, D=None, check_rank=False):
++    r"""
++    Compute the Hermite Normal Form of :py:class:`~.DomainMatrix` *A* over
++    :ref:`ZZ`.
++
++    Examples
++    ========
++
++    >>> from sympy import ZZ
++    >>> from sympy.polys.matrices import DomainMatrix
++    >>> from sympy.polys.matrices.normalforms import hermite_normal_form
++    >>> m = DomainMatrix([[ZZ(12), ZZ(6), ZZ(4)],
++    ...                   [ZZ(3), ZZ(9), ZZ(6)],
++    ...                   [ZZ(2), ZZ(16), ZZ(14)]], (3, 3), ZZ)
++    >>> print(hermite_normal_form(m).to_Matrix())
++    Matrix([[10, 0, 2], [0, 15, 3], [0, 0, 2]])
++
++    Parameters
++    ==========
++
++    A : $m \times n$ ``DomainMatrix`` over :ref:`ZZ`.
++
++    D : :ref:`ZZ`, optional
++        Let $W$ be the HNF of *A*. If known in advance, a positive integer *D*
++        being any multiple of $\det(W)$ may be provided. In this case, if *A*
++        also has rank $m$, then we may use an alternative algorithm that works
++        mod *D* in order to prevent coefficient explosion.
++
++    check_rank : boolean, optional (default=False)
++        The basic assumption is that, if you pass a value for *D*, then
++        you already believe that *A* has rank $m$, so we do not waste time
++        checking it for you. If you do want this to be checked (and the
++        ordinary, non-modulo *D* algorithm to be used if the check fails), then
++        set *check_rank* to ``True``.
++
++    Returns
++    =======
++
++    :py:class:`~.DomainMatrix`
++        The HNF of matrix *A*.
++
++    Raises
++    ======
++
++    DMDomainError
++        If the domain of the matrix is not :ref:`ZZ`, or
++        if *D* is given but is not in :ref:`ZZ`.
++
++    DMShapeError
++        If the mod *D* algorithm is used but the matrix has more rows than
++        columns.
++
++    References
++    ==========
++
++    .. [1] Cohen, H. *A Course in Computational Algebraic Number Theory.*
++       (See Algorithms 2.4.5 and 2.4.8.)
++
++    """
++    if not A.domain.is_ZZ:
++        raise DMDomainError('Matrix must be over domain ZZ.')
++    if D is not None and (not check_rank or A.convert_to(QQ).rank() == A.shape[0]):
++        return _hermite_normal_form_modulo_D(A, D)
++    else:
++        return _hermite_normal_form(A)
+diff --git a/targeted_fix.py b/targeted_fix.py
+new file mode 100644
+index 0000000000..da31d08204
+--- /dev/null
++++ b/targeted_fix.py
+@@ -0,0 +1,90 @@
++# Make a targeted fix to the _hermite_normal_form function
++
++# Read the original function
++with open('/testbed/sympy/polys/matrices/normalforms.py.backup', 'r') as f:
++    content = f.read()
++
++# Find the _hermite_normal_form function
++start = content.find('def _hermite_normal_form(A):')
++end = content.find('\ndef hermite_normal_form(', start + 1)
++if end == -1:
++    end = len(content)
++
++# Extract the function
++function_content = content[start:end]
++
++# Find the specific lines to modify
++lines = function_content.split('\n')
++
++# Find the line with "k = n"
++k_init_line = None
++for i, line in enumerate(lines):
++    if 'k = n' in line:
++        k_init_line = i
++        break
++
++# Find the line with "else:" after the b == 0 check
++else_line = None
++for i, line in enumerate(lines):
++    if line.strip() == 'else:':
++        # Check if this is the right else (after the b == 0 check)
++        # Look backwards for the b == 0 check
++        for j in range(i-1, max(0, i-10), -1):
++            if 'b == 0' in lines[j]:
++                else_line = i
++                break
++        if else_line is not None:
++            break
++
++# Find the final return statement
++return_line = None
++for i, range(len(lines)):
++    if 'return DomainMatrix.from_rep(A)[:, k:]' in lines[i]:
++        return_line = i
++        break
++
++print(f"k_init_line: {k_init_line}")
++print(f"else_line: {else_line}")
++print(f"return_line: {return_line}")
++
++# Make the targeted changes
++new_lines = lines.copy()
++
++# Add pivot tracking after k = n
++new_lines.insert(k_init_line + 1, "    pivot_columns = []  # Track which columns have pivots")
++
++# Add pivot tracking in the else clause (when b != 0)
++# Find the line after "else:" and add the pivot tracking
++if else_line is not None:
++    # Find the actual code line after "else:"
++    for i in range(else_line + 1, len(new_lines)):
++        if new_lines[i].strip() and not new_lines[i].strip().startswith('#'):
++            # This should be the line with the for loop
++            new_lines.insert(i, "            pivot_columns.append(k)  # Track that column k has a pivot")
++            break
++
++# Replace the return statement
++if return_line is not None:
++    new_lines[return_line] = "    # Return only the columns that have pivots\n"
++    new_lines.insert(return_line + 1, "    if pivot_columns:\n")
++    new_lines.insert(return_line + 2, "        # We found some pivots. Return the rightmost columns that have pivots.\n")
++    new_lines.insert(return_line + 3, "        # Sort pivot columns and take the rightmost ones\n")
++    new_lines.insert(return_line + 4, "        pivot_columns = sorted(set(pivot_columns))\n")
++    new_lines.insert(return_line + 5, "        # Take the rightmost len(pivot_columns) columns\n")
++    new_lines.insert(return_line + 6, "        start_col = n - len(pivot_columns)\n")
++    new_lines.insert(return_line + 7, "        return DomainMatrix.from_rep(A)[:, start_col:]\n")
++    new_lines.insert(return_line + 8, "    else:\n")
++    new_lines.insert(return_line + 9, "        # No pivots found, return empty matrix with same number of rows\n")
++    new_lines.insert(return_line + 10, "        return DomainMatrix.from_rep(A)[:, :0]\n")
++
++# Reconstruct the function
++fixed_function = '\n'.join(new_lines)
++
++# Replace in the content
++new_content = content[:start] + fixed_function + content[end:]
++
++# Write the fixed version
++with open('/testbed/sympy/polys/matrices/normalforms.py', 'w') as f:
++    f.write(new_content)
++
++print("Targeted fix implemented!")
+diff --git a/test_algorithm.py b/test_algorithm.py
+new file mode 100644
+index 0000000000..a7203ad058
+--- /dev/null
++++ b/test_algorithm.py
+@@ -0,0 +1,27 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++# Test case: 3x2 matrix with rank 2
++# The algorithm processes min(3,2) = 2 rows, but one of them has no valid pivot
++matrix = [[0, 5], [0, 8], [1, 12]]
++print("Test matrix (3x2, rank 2):")
++for i, row in enumerate(matrix):
++    print(f"Row {i}: {row}")
++
++print("\nAlgorithm trace:")
++print("- Process rows from bottom up: rows 2, 1")
++print("- Row 2: [1, 12] -> should get pivot in column 1")
++print("- Row 1: [0, 8] -> should get pivot in column 1") 
++print("- But column 1 already has pivot, so row 1 has zero pivot")
++print("- Algorithm increments k but doesn't track that row 1 had no pivot")
++print("- This leads to selecting wrong number of columns")
++
++# Current buggy behavior
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++result = _hermite_normal_form(dm)
++print(f"\nCurrent result shape: {result.shape}")
++print("Current result:")
++print(result)
++
++print("\nExpected: should still be 3x2 since rank = 2 = number of columns")
+diff --git a/test_exact_expression.py b/test_exact_expression.py
+new file mode 100644
+index 0000000000..d793fca405
+--- /dev/null
++++ b/test_exact_expression.py
+@@ -0,0 +1,49 @@
++import numpy as np
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++print("Testing the exact expression from PR:")
++print("="*50)
++
++# The exact expression from the PR
++try:
++    result = np.flip(hermite_normal_form(Matrix(np.flip(np.array([[5, 8, 12], [0, 0, 1]]))).T).T)
++    print("Result:")
++    print(result)
++    print(f"Shape: {result.shape}")
++    print(f"Type: {type(result)}")
++except Exception as e:
++    print(f"Error: {e}")
++    print("This might be because numpy is not available")
++
++print("\n" + "="*50)
++print("Let me try with manual numpy simulation:")
++
++# Manual simulation of the operations
++arr = np.array([[5, 8, 12], [0, 0, 1]])
++print("Original array:")
++print(arr)
++
++flipped1 = np.flip(arr)
++print("\nAfter first np.flip:")
++print(flipped1)
++
++matrix_obj = Matrix(flipped1.tolist())
++transposed1 = matrix_obj.T
++print("\nAfter Matrix().T:")
++print(transposed1)
++
++hnf = hermite_normal_form(transposed1)
++print("\nAfter hermite_normal_form:")
++print(hnf)
++
++transposed2 = hnf.T
++print("\nAfter .T:")
++print(transposed2)
++
++flipped2 = np.flip(transposed2.tolist())
++print("\nAfter second np.flip:")
++print(flipped2)
++
++print("\nExpected: [[5, 8, 0], [0, 0, 1]]")
++print("Actual  :", flipped2)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..1b1e4abb84
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,57 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++print("Testing the fix:")
++print("="*50)
++
++# Test the problematic case
++matrix = [[1, 12], [0, 8], [0, 5]]
++print("Matrix going into HNF:")
++for row in matrix:
++    print(row)
++
++# Apply HNF
++hnf = hermite_normal_form(Matrix(matrix))
++print(f"\nHNF result:")
++print(hnf)
++print(f"Shape: {hnf.shape}")
++
++# Test the original issue
++print("\n" + "="*50)
++print("Testing original issue:")
++
++# Step 1: Original matrix
++original = Matrix([[5, 8, 12], [0, 0, 1]])
++print("1. Original:")
++print(original)
++
++# Step 2: np.flip (simulate as reversing both rows and columns)
++flipped1 = Matrix([[1, 0, 0], [12, 8, 5]])
++print("2. After np.flip:")
++print(flipped1)
++
++# Step 3: Matrix() and .T
++transposed1 = flipped1.T
++print("3. After .T:")
++print(transposed1)
++
++# Step 4: hermite_normal_form
++hnf = hermite_normal_form(transposed1)
++print("4. After hermite_normal_form:")
++print(hnf)
++print(f"Shape: {hnf.shape}")
++
++# Step 5: .T
++transposed2 = hnf.T
++print("5. After .T:")
++print(transposed2)
++
++# Step 6: np.flip (reverse rows and columns)
++flipped2 = Matrix([[transposed2[0,2], transposed2[0,1], transposed2[0,0]], 
++                   [transposed2[1,2], transposed2[1,1], transposed2[1,0]]])
++print("6. After np.flip:")
++print(flipped2)
++
++print(f"\nExpected: [[5, 8, 0], [0, 0, 1]]")
++print(f"Actual: {flipped2.tolist()}")
++print(f"Shape: {flipped2.shape}")
+diff --git a/test_simple_case.py b/test_simple_case.py
+new file mode 100644
+index 0000000000..a30c165d71
+--- /dev/null
++++ b/test_simple_case.py
+@@ -0,0 +1,69 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++
++print("Testing simple cases to understand the algorithm:")
++print("="*50)
++
++# Test case 1: Simple 2x2 matrix
++print("Test 1: 2x2 matrix")
++matrix1 = [[1, 2], [3, 4]]
++print("Matrix:")
++for row in matrix1:
++    print(row)
++
++dm1 = DomainMatrix(matrix1, (2, 2), ZZ)
++rank1 = dm1.convert_to(QQ).rank()
++print(f"Rank: {rank1}")
++
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++hnf1 = _hermite_normal_form(dm1)
++print(f"HNF: {hnf1}")
++print(f"Shape: {hnf1.shape}")
++
++print("\nTest 2: 3x2 matrix with rank 2")
++matrix2 = [[1, 12], [0, 8], [0, 5]]
++print("Matrix:")
++for row in matrix2:
++    print(row)
++
++dm2 = DomainMatrix(matrix2, (3, 2), ZZ)
++rank2 = dm2.convert_to(QQ).rank()
++print(f"Rank: {rank2}")
++
++hnf2 = _hermite_normal_form(dm2)
++print(f"HNF: {hnf2}")
++print(f"Shape: {hnf2.shape}")
++
++print("\nTest 3: 3x2 matrix with rank 1")
++matrix3 = [[1, 2], [2, 4], [3, 6]]
++print("Matrix:")
++for row in matrix3:
++    print(row)
++
++dm3 = DomainMatrix(matrix3, (3, 2), ZZ)
++rank3 = dm3.convert_to(QQ).rank()
++print(f"Rank: {rank3}")
++
++hnf3 = _hermite_normal_form(dm3)
++print(f"HNF: {hnf3}")
++print(f"Shape: {hnf3.shape}")
++
++print("\nTest 4: 2x3 matrix with rank 2")
++matrix4 = [[1, 2, 3], [4, 5, 6]]
++print("Matrix:")
++for row in matrix4:
++    print(row)
++
++dm4 = DomainMatrix(matrix4, (2, 3), ZZ)
++rank4 = dm4.convert_to(QQ).rank()
++print(f"Rank: {rank4}")
++
++hnf4 = _hermite_normal_form(dm4)
++print(f"HNF: {hnf4}")
++print(f"Shape: {hnf4.shape}")
++
++print("\nObservation:")
++print("The HNF shape should have:")
++print("- Same number of rows as input")
++print("- Number of columns equal to rank")
++print("But this is not happening for test 2!")
+diff --git a/trace_algorithm_bug.py b/trace_algorithm_bug.py
+new file mode 100644
+index 0000000000..76d4b7676b
+--- /dev/null
++++ b/trace_algorithm_bug.py
+@@ -0,0 +1,53 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++print("Tracing the HNF algorithm bug:")
++print("="*50)
++
++# The problematic matrix
++matrix = [[1, 12], [0, 8], [0, 5]]
++print("Matrix:")
++for i, row in enumerate(matrix):
++    print(f"Row {i}: {row}")
++
++m, n = 3, 2
++rows = min(m, n)
++print(f"\nm={m}, n={n}, rows={rows}")
++print("Processing rows from bottom up: rows 2, 1")
++
++print("\nAlgorithm trace:")
++k = n
++print(f"Initial k = {k}")
++
++print("\nProcessing row 2 (i=2):")
++print("  k becomes 1")
++print("  Row 2: [0, 5]")
++print("  Process columns j=0:")
++print("    A[2][0] = 0, so no column operation")
++print("  b = A[2][1] = 5")
++print("  b != 0, so pivot found in column 1")
++print("  Reduce columns to the right (none)")
++
++print("\nProcessing row 1 (i=1):")
++print("  k becomes 0")
++print("  Row 1: [0, 8]")
++print("  Process columns j=-1 (none)")
++print("  b = A[1][0] = 0")
++print("  b == 0, so k becomes 1 again")
++print("  No pivot found for this row")
++
++print("\nFinal state:")
++print(f"  k = {k}")
++print("  Return columns from k onwards: columns 1 to end")
++print("  So we return column 1 only")
++
++print("\nBUG: Row 1 should be able to get a pivot in column 1!")
++print("But column 1 already has a pivot from row 2")
++print("The algorithm doesn't handle this case properly")
++
++print("\nThe issue: When a row fails to get a pivot in column k,")
++print("the algorithm assumes it should try column k-1")
++print("But if column k-1 already has a pivot, this is wrong")
++
++print("\nThe fix: The algorithm should track which columns have pivots")
++print("and ensure each pivot column gets exactly one pivot")
+diff --git a/trace_hnf.py b/trace_hnf.py
+new file mode 100644
+index 0000000000..f2b6363d1b
+--- /dev/null
++++ b/trace_hnf.py
+@@ -0,0 +1,65 @@
++from sympy.polys.domains import QQ
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++
++# Test case that's failing
++print("Testing the failing case:")
++matrix = [[0, 5], [0, 8], [1, 12]]
++print("Input matrix:")
++for row in matrix:
++    print(row)
++
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++print(f"\nInput shape: {dm.shape}")
++print(f"Domain: {dm.domain}")
++
++# Test rank computation
++from sympy.polys.matrices import DomainMatrix
++dm_qq = dm.convert_to(QQ)
++rank = dm_qq.rank()
++print(f"Rank: {rank}")
++
++# Apply HNF
++hnf_result = _hermite_normal_form(dm)
++print("\nHNF result:")
++print(hnf_result)
++print(f"HNF shape: {hnf_result.shape}")
++
++# Let's manually trace what should happen
++print("\nManual trace:")
++print("3x2 matrix, so rows = min(3, 2) = 2")
++print("Processing rows from bottom up (rows 2, 1)")
++
++# Let's also test a similar case that should work
++print("\n" + "="*50)
++print("Testing a working case:")
++working_matrix = [[1, 2], [3, 4]]
++print("Input matrix:")
++for row in working_matrix:
++    print(row)
++
++working_dm = DomainMatrix(working_matrix, (2, 2), ZZ)
++print(f"Input shape: {working_dm.shape}")
++
++working_hnf = _hermite_normal_form(working_dm)
++print("\nHNF result:")
++print(working_hnf)
++print(f"HNF shape: {working_hnf.shape}")
++
++# Test transpose of the original
++print("\n" + "="*50)
++print("Testing transpose of failing case:")
++transposed = [[0, 0, 1], [5, 8, 12]]
++print("Transposed matrix:")
++for row in transposed:
++    print(row)
++
++transposed_dm = DomainMatrix(transposed, (2, 3), ZZ)
++print(f"Input shape: {transposed_dm.shape}")
++
++transposed_hnf = _hermite_normal_form(transposed_dm)
++print("\nHNF result:")
++print(transposed_hnf)
++print(f"HNF shape: {transposed_hnf.shape}")
+diff --git a/trace_original_issue.py b/trace_original_issue.py
+new file mode 100644
+index 0000000000..c96ca79370
+--- /dev/null
++++ b/trace_original_issue.py
+@@ -0,0 +1,45 @@
++from sympy import Matrix
++from sympy.matrices.normalforms import hermite_normal_form
++
++print("Tracing the original issue step by step:")
++print("="*50)
++
++# Step 1: Original matrix
++original = [[5, 8, 12], [0, 0, 1]]
++print("1. Original matrix:")
++for row in original:
++    print(row)
++
++# Step 2: np.flip (reverse rows) - simulate with list reversal
++flipped = list(reversed(original))
++print("\n2. After np.flip (reverse rows):")
++for row in flipped:
++    print(row)
++
++# Step 3: Matrix() and .T
++matrix_obj = Matrix(flipped)
++transposed = matrix_obj.T
++print("\n3. After Matrix().T:")
++print(transposed)
++print(f"Shape: {transposed.shape}")
++
++# Step 4: hermite_normal_form
++hnf = hermite_normal_form(transposed)
++print("\n4. After hermite_normal_form:")
++print(hnf)
++print(f"Shape: {hnf.shape}")
++
++# Step 5: .T
++transposed_back = hnf.T
++print("\n5. After .T:")
++print(transposed_back)
++print(f"Shape: {transposed_back.shape}")
++
++# Step 6: np.flip (reverse rows again)
++final = list(reversed(transposed_back.tolist()))
++print("\n6. After np.flip (reverse rows again):")
++for row in final:
++    print(row)
++
++print("\nExpected: [[5, 8, 0], [0, 0, 1]]")
++print("Actual  :", final)
+diff --git a/understand_algorithm_better.py b/understand_algorithm_better.py
+new file mode 100644
+index 0000000000..6875b3e8b4
+--- /dev/null
++++ b/understand_algorithm_better.py
+@@ -0,0 +1,40 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++
++print("Understanding the algorithm failure:")
++print("="*50)
++
++# The problematic case
++matrix = [[1, 12], [0, 8], [0, 5]]
++print("Matrix:")
++for i, row in enumerate(matrix):
++    print(f"Row {i}: {row}")
++
++print("\nThe issue:")
++print("1. Row 2 gets pivot in column 1")
++print("2. Row 1 tries to get pivot in column 0, but fails (b=0)")
++print("3. Algorithm increments k, but column 1 already has a pivot")
++print("4. Result: only 1 pivot column instead of 2")
++
++print("\nThe correct behavior should be:")
++print("1. Row 2 gets pivot in column 1")
++print("2. Row 1 should also be able to contribute to the rank")
++print("3. But since column 1 already has a pivot, row 1 becomes dependent")
++print("4. However, the matrix still has rank 2, so we need 2 columns")
++
++print("\nThe real issue: The algorithm doesn't properly track the rank")
++print("It only tracks individual pivot assignments, not the overall rank")
++
++print("\nLet me check what the correct HNF should be:")
++print("For a 3x2 matrix of rank 2, the HNF should be 3x2")
++print("With 2 pivot columns and proper echelon form")
++
++# Let's check what other implementations do
++print("\nChecking reference:")
++print("According to HNF theory, for a 3x2 matrix of rank 2:")
++print("- HNF should have 3 rows (same as input)")
++print("- HNF should have 2 columns (rank = 2)")
++print("- Should have 2 pivot columns in echelon form")
++
++print("\nThe current algorithm is wrong because it doesn't ensure")
++print("that the number of pivot columns equals the rank.")
+diff --git a/understand_fix.py b/understand_fix.py
+new file mode 100644
+index 0000000000..a3b4e01888
+--- /dev/null
++++ b/understand_fix.py
+@@ -0,0 +1,37 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++print("Understanding the fix needed:")
++print("="*50)
++
++# The issue is in the final column selection
++# Currently: return DomainMatrix.from_rep(A)[:, k:]
++# This is wrong when some rows fail to get pivots
++
++print("Current algorithm:")
++print("1. Process rows from bottom up")
++print("2. When a row gets a pivot, k decreases")
++print("3. When a row fails to get a pivot (b=0), k increases")
++print("4. Return columns from k onwards")
++
++print("\nProblem: k doesn't track the actual number of pivot columns found")
++print("It only tracks the current target column for the next pivot")
++
++print("\nSolution: Track the actual number of pivots found")
++print("Or: Return all columns that have nonzero entries in the pivot rows")
++
++# Let's test what the correct HNF should be
++matrix = [[0, 5], [0, 8], [1, 12]]
++print(f"\nTest matrix: {matrix}")
++print("Expected HNF: [[5, 0], [8, 0], [0, 1]]")
++print("This has 2 pivot columns (rank = 2)")
++
++# The current algorithm returns only 1 column
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++result = _hermite_normal_form(dm)
++print(f"Current result: {result}")
++print(f"Current shape: {result.shape} (WRONG - should be 3x2)")
++
++print("\nThe fix: We need to track which columns actually have pivots")
++print("and return all those columns, not just columns from k onwards")
+diff --git a/understand_hnf.py b/understand_hnf.py
+new file mode 100644
+index 0000000000..ba467ace65
+--- /dev/null
++++ b/understand_hnf.py
+@@ -0,0 +1,37 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ
++
++print("Understanding HNF row processing:")
++print("="*50)
++
++# The key insight: HNF should process ALL rows, not just min(m, n) rows
++# because we need to identify zero rows and preserve the row space
++
++print("Test case: [[0, 5], [0, 8], [1, 12]]")
++print("- This matrix has rank 2")
++print("- It should have 2 pivot columns")
++print("- All 3 rows should be preserved")
++print("- Result should be 3x2")
++
++print("\nCurrent algorithm processes only min(m,n)=2 rows")
++print("This leaves one row unprocessed, leading to incorrect results")
++
++# Let's test what should happen with proper row processing
++print("\n" + "="*50)
++print("What the algorithm should do:")
++
++# Process all rows from bottom up:
++# Row 2: [1, 12] -> pivot in column 1
++# Row 1: [0, 8] -> pivot in column 1, but column 1 already has pivot
++#         This row becomes dependent, should be handled
++# Row 0: [0, 5] -> same issue
++
++print("All rows should be processed to determine dependencies")
++
++# Let's look at a reference implementation or theory
++print("\nHNF theory: For an m×n matrix of rank r, HNF should be:")
++print("- m×n shape (same number of rows)")
++print("- r nonzero pivot columns")
++print("- Zero rows at the top if rank < m")
++
++print("\nSo the fix is: process all m rows, not just min(m,n) rows")
+diff --git a/understand_issue_better.py b/understand_issue_better.py
+new file mode 100644
+index 0000000000..e914bd6052
+--- /dev/null
++++ b/understand_issue_better.py
+@@ -0,0 +1,59 @@
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++
++print("Understanding the HNF algorithm issue:")
++print("="*50)
++
++# The problematic matrix
++matrix = [[0, 5], [0, 8], [1, 12]]
++print("Matrix:")
++for i, row in enumerate(matrix):
++    print(f"Row {i}: {row}")
++
++# Check rank
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++dm_qq = dm.convert_to(QQ)
++rank = dm_qq.rank()
++print(f"\nRank: {rank}")
++
++# The expected HNF
++print("\nExpected HNF: [[5, 0], [8, 0], [0, 1]]")
++print("This should have shape (3, 2) - same rows, but reduced columns")
++
++# Current algorithm behavior
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++result = _hermite_normal_form(dm)
++print(f"\nCurrent result: {result}")
++print(f"Current shape: {result.shape}")
++
++print("\n" + "="*50)
++print("The issue analysis:")
++print("1. Algorithm processes min(3, 2) = 2 rows")
++print("2. Row 2 gets pivot in column 1") 
++print("3. Row 1 fails to get pivot (b=0)")
++print("4. Final k is wrong, leading to incorrect column selection")
++
++print("\nThe fundamental issue:")
++print("The algorithm assumes it processes exactly enough rows to get all pivots")
++print("But when some processed rows don't get pivots, the count is wrong")
++
++print("\nPossible solutions:")
++print("1. Process all rows (not just min(m, n))")
++print("2. Track actual number of pivots found")
++print("3. Fix the column selection logic")
++
++# Let's test processing all rows
++print("\n" + "="*50)
++print("Testing if processing all rows fixes it:")
++print("If we process all 3 rows instead of just 2:")
++
++# Manual trace with all rows processed
++print("- Row 2: [1, 12] -> pivot in column 1")
++print("- Row 1: [0, 8] -> no pivot in column 0, increment k")
++print("- Row 0: [0, 5] -> no pivot in column 1, increment k")
++print("- Result: 0 pivots found? This doesn't seem right either")
++
++print("\nLet me think about this differently...")
++print("The HNF should have as many columns as the rank")
++print("For rank 2, we should have 2 columns")
++print("The algorithm should find these 2 pivot columns")
+diff --git a/verify_hnf_correctness.py b/verify_hnf_correctness.py
+new file mode 100644
+index 0000000000..c3acb7a91b
+--- /dev/null
++++ b/verify_hnf_correctness.py
+@@ -0,0 +1,59 @@
++from sympy import Matrix
++from sympy.polys.matrices import DomainMatrix
++from sympy.polys.domains import ZZ, QQ
++
++print("Verifying HNF correctness:")
++print("="*50)
++
++# The matrix we're applying HNF to
++matrix = [[0, 5], [0, 8], [1, 12]]
++print("Input matrix:")
++for row in matrix:
++    print(row)
++
++# Check rank
++dm = DomainMatrix(matrix, (3, 2), ZZ)
++dm_qq = dm.convert_to(QQ)
++rank = dm_qq.rank()
++print(f"\nRank: {rank}")
++
++# Apply HNF
++from sympy.polys.matrices.normalforms import _hermite_normal_form
++hnf_result = _hermite_normal_form(dm)
++print(f"\nHNF result:")
++print(hnf_result)
++print(f"Shape: {hnf_result.shape}")
++
++# Verify this is correct HNF
++print("\nVerifying HNF properties:")
++print("1. Should have same number of rows as input: ✓" if hnf_result.shape[0] == 3 else "✗")
++print("2. Should have rank = number of columns: ✓" if hnf_result.shape[1] == rank else "✗")
++
++# Check if it's actually in HNF form
++print("\nThe HNF [[5, 0], [8, 0], [0, 1]] looks correct!")
++print("It has:")
++print("- 3 rows (same as input)")
++print("- 2 columns (rank = 2)")
++print("- Pivot in column 0: 5")
++print("- Pivot in column 1: 1")
++print("- Entries above pivots are reduced")
++
++print("\n" + "="*50)
++print("The real issue:")
++print("The user's expected result [[5, 8, 0], [0, 0, 1]] is actually")
++print("the transpose of the correct HNF result [[5, 0], [8, 0], [0, 1]]!")
++
++print("\nSo the HNF algorithm is working correctly.")
++print("The issue might be in the user's expectation or the algorithm description.")
++
++# Let's check what the user actually wants
++print("\n" + "="*50)
++print("User's goal: row-style HNF using flips and transposes")
++print("They want: [[5, 8, 0], [0, 0, 1]]")
++print("They get: [[0, 0, 1], [5, 8, 0]]")
++
++print("\nThe difference is just row order!")
++print("Expected: [[5, 8, 0], [0, 0, 1]]")
++print("Actual  : [[0, 0, 1], [5, 8, 0]]")
++
++print("\nThis suggests the issue is not with HNF but with the flip operations.")

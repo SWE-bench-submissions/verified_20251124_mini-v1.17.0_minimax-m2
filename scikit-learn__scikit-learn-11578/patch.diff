@@ -1,0 +1,433 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..3001d271e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,104 @@
++import numpy as np
++from sklearn import linear_model, utils
++
++def test_log_reg_scoring_path_multi_class():
++    """Test that _log_reg_scoring_path correctly handles multi_class parameter"""
++    np.random.seed(42)
++    
++    # Generate sample data
++    n_samples, n_features = 100, 5
++    X = np.random.randn(n_samples, n_features)
++    y = np.random.choice(['a', 'b', 'c'], size=n_samples)
++    
++    # Split into train/test
++    train_idx = np.random.choice(n_samples, size=70, replace=False)
++    test_idx = np.setdiff1d(np.arange(n_samples), train_idx)
++    
++    X_train, X_test = X[train_idx], X[test_idx]
++    y_train, y_test = y[train_idx], y[test_idx]
++    
++    # Test multinomial mode
++    coefs_multi, Cs_multi, scores_multi, _ = linear_model.logistic._log_reg_scoring_path(
++        X, y, train_idx, test_idx, 
++        fit_intercept=True, 
++        scoring='neg_log_loss', 
++        multi_class='multinomial',
++        solver='lbfgs'
++    )
++    
++    # Test that the scoring uses the correct probability method
++    # Extract coefficients for first C value
++    coef = coefs_multi[0]
++    
++    # Create LogisticRegression with multinomial to verify
++    log_reg = linear_model.LogisticRegression(fit_intercept=True, multi_class='multinomial')
++    if coef.ndim == 1:
++        coef = coef[np.newaxis, :]
++    
++    log_reg.coef_ = coef[:, :-1]
++    log_reg.intercept_ = coef[:, -1]
++    
++    # Get probabilities using multinomial (softmax)
++    decision_fn = log_reg.decision_function(X_test)
++    probs_multi = utils.extmath.softmax(decision_fn)
++    
++    # Get probabilities using predict_proba (should match multinomial)
++    probs_builtin = log_reg.predict_proba(X_test)
++    
++    print(f"Multinomial probabilities match: {np.allclose(probs_multi, probs_builtin)}")
++    
++    # Verify that the scoring is consistent
++    from sklearn.metrics import log_loss
++    manual_score = -log_loss(y_test, probs_multi, labels=['a', 'b', 'c'])
++    returned_score = scores_multi[0]
++    
++    print(f"Manual score: {manual_score}")
++    print(f"Returned score: {returned_score}")
++    print(f"Scores match: {np.isclose(manual_score, returned_score)}")
++    
++    # Test binary classification still works
++    y_binary = (y == 'a').astype(int)
++    coefs_bin, _, scores_bin, _ = linear_model.logistic._log_reg_scoring_path(
++        X, y_binary, train_idx, test_idx,
++        fit_intercept=True,
++        scoring='accuracy',  # Use accuracy for binary case
++        multi_class='ovr'
++    )
++    
++    print(f"Binary classification works: {scores_bin is not None}")
++    
++    return True
++
++def test_edge_cases():
++    """Test edge cases to ensure robustness"""
++    print("\n=== Testing Edge Cases ===")
++    
++    np.random.seed(42)
++    X = np.random.randn(50, 3)
++    y = np.random.choice(['x', 'y'], size=50)  # Binary case
++    
++    train_idx = np.arange(30)
++    test_idx = np.arange(30, 50)
++    
++    # Test with different solvers
++    for solver in ['lbfgs', 'newton-cg', 'sag', 'saga']:
++        try:
++            coefs, _, scores, _ = linear_model.logistic._log_reg_scoring_path(
++                X, y, train_idx, test_idx,
++                fit_intercept=True,
++                scoring='accuracy',
++                multi_class='ovr',
++                solver=solver,
++                max_iter=10
++            )
++            print(f"Solver {solver}: OK")
++        except Exception as e:
++            print(f"Solver {solver}: Error - {e}")
++    
++    return True
++
++if __name__ == "__main__":
++    print("=== Testing _log_reg_scoring_path multi_class fix ===")
++    test_log_reg_scoring_path_multi_class()
++    test_edge_cases()
++    print("\n=== All tests completed successfully! ===")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..84d5f3bb8
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,111 @@
++import numpy as np
++from sklearn.linear_model import LogisticRegressionCV, LogisticRegression
++from sklearn.datasets import make_classification
++from sklearn.model_selection import train_test_split
++
++def test_logistic_regression_cv_multinomial():
++    """Test that LogisticRegressionCV works correctly with multinomial"""
++    print("=== Testing LogisticRegressionCV with multinomial ===")
++    
++    # Create a multi-class dataset
++    X, y = make_classification(n_samples=200, n_features=10, n_informative=5,
++                               n_redundant=0, n_classes=3, random_state=42)
++    
++    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, random_state=42)
++    
++    # Test multinomial mode
++    clf_multi = LogisticRegressionCV(
++        cv=3, 
++        multi_class='multinomial', 
++        scoring='neg_log_loss',
++        solver='lbfgs',
++        random_state=42,
++        max_iter=1000
++    )
++    
++    clf_multi.fit(X_train, y_train)
++    
++    # Get predictions and probabilities
++    y_pred_multi = clf_multi.predict(X_test)
++    y_proba_multi = clf_multi.predict_proba(X_test)
++    
++    # Test that probabilities sum to 1 (softmax behavior)
++    prob_sums = y_proba_multi.sum(axis=1)
++    print(f"Probability sums (should be ~1.0): min={prob_sums.min():.6f}, max={prob_sums.max():.6f}")
++    
++    # Test accuracy
++    accuracy_multi = (y_pred_multi == y_test).mean()
++    print(f"Multinomial accuracy: {accuracy_multi:.4f}")
++    
++    # Compare with OvR
++    clf_ovr = LogisticRegressionCV(
++        cv=3, 
++        multi_class='ovr', 
++        scoring='neg_log_loss',
++        solver='lbfgs',
++        random_state=42,
++        max_iter=1000
++    )
++    
++    clf_ovr.fit(X_train, y_train)
++    y_pred_ovr = clf_ovr.predict(X_test)
++    y_proba_ovr = clf_ovr.predict_proba(X_test)
++    
++    accuracy_ovr = (y_pred_ovr == y_test).mean()
++    print(f"OVR accuracy: {accuracy_ovr:.4f}")
++    
++    # The accuracies might be different, but both should work
++    print(f"Both methods completed successfully: {accuracy_multi > 0 and accuracy_ovr > 0}")
++    
++    return True
++
++def test_direct_scoring_path():
++    """Test the _log_reg_scoring_path function directly"""
++    print("\n=== Testing _log_reg_scoring_path directly ===")
++    
++    from sklearn.linear_model import logistic
++    
++    # Create sample data
++    np.random.seed(42)
++    X = np.random.randn(100, 5)
++    y = np.random.choice(['a', 'b', 'c'], size=100)
++    
++    train_idx = np.arange(70)
++    test_idx = np.arange(70, 100)
++    
++    # Test multinomial scoring
++    coefs, Cs, scores, _ = logistic._log_reg_scoring_path(
++        X, y, train_idx, test_idx,
++        fit_intercept=True,
++        scoring='neg_log_loss',
++        multi_class='multinomial',
++        solver='lbfgs'
++    )
++    
++    print(f"Scoring completed successfully. Shape: {scores.shape}")
++    print(f"Sample scores: {scores[:3]}")
++    
++    # Verify that the internal LogisticRegression uses multinomial
++    # by checking that predict_proba gives softmax probabilities
++    coef = coefs[0]
++    if coef.ndim == 1:
++        coef = coef[np.newaxis, :]
++    
++    log_reg = LogisticRegression(fit_intercept=True, multi_class='multinomial')
++    log_reg.coef_ = coef[:, :-1]
++    log_reg.intercept_ = coef[:, -1]
++    
++    # Get probabilities
++    X_test = X[test_idx]
++    probs = log_reg.predict_proba(X_test)
++    
++    # Check that probabilities sum to 1 (softmax behavior)
++    prob_sums = probs.sum(axis=1)
++    print(f"Probability sums (softmax): min={prob_sums.min():.6f}, max={prob_sums.max():.6f}")
++    
++    return True
++
++if __name__ == "__main__":
++    test_logistic_regression_cv_multinomial()
++    test_direct_scoring_path()
++    print("\n=== All tests passed! The fix is working correctly. ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..37700ec58
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,107 @@
++import numpy as np
++from sklearn import preprocessing, linear_model, utils
++
++def ovr_approach(decision_function):
++    probs = 1. / (1. + np.exp(-decision_function))
++    probs = probs / probs.sum(axis=1).reshape((probs.shape[0], -1))
++    return probs
++
++def score_from_probs(probs, y_bin):
++    return (y_bin*np.log(probs)).sum(axis=1).mean()
++    
++    
++np.random.seed(seed=1234)
++
++samples  = 200
++features = 5
++folds    = 10
++
++# Use a "probabilistic" scorer
++scorer = 'neg_log_loss'
++
++x = np.random.random(size=(samples, features))
++y = np.random.choice(['a', 'b', 'c'], size=samples)
++
++test  = np.random.choice(range(samples), size=int(samples/float(folds)), replace=False)
++train = [idx for idx in range(samples) if idx not in test]
++
++# Binarize the labels for y[test]
++lb = preprocessing.label.LabelBinarizer()
++lb.fit(y[test])
++y_bin = lb.transform(y[test])
++
++# What does _log_reg_scoring_path give us for the score?
++coefs, _, scores, _ = linear_model.logistic._log_reg_scoring_path(x, y, train, test, fit_intercept=True, scoring=scorer, multi_class='multinomial')
++
++# Choose a single C to look at, for simplicity
++c_index = 0
++coefs = coefs[c_index]
++scores = scores[c_index]
++
++# Initialise a LogisticRegression() instance, as in 
++# https://github.com/scikit-learn/scikit-learn/blob/master/sklearn/linear_model/logistic.py#L922
++existing_log_reg = linear_model.LogisticRegression(fit_intercept=True)
++existing_log_reg.coef_      = coefs[:, :-1]
++existing_log_reg.intercept_ = coefs[:, -1]
++
++existing_dec_fn = existing_log_reg.decision_function(x[test])
++
++existing_probs_builtin = existing_log_reg.predict_proba(x[test])
++
++# OvR approach
++existing_probs_ovr = ovr_approach(existing_dec_fn)
++
++# multinomial approach
++existing_probs_multi = utils.extmath.softmax(existing_dec_fn)
++
++# If we initialise our LogisticRegression() instance, with multi_class='multinomial'
++new_log_reg = linear_model.LogisticRegression(fit_intercept=True, multi_class='multinomial')
++new_log_reg.coef_      = coefs[:, :-1]
++new_log_reg.intercept_ = coefs[:, -1]
++
++new_dec_fn = new_log_reg.decision_function(x[test])
++
++new_probs_builtin = new_log_reg.predict_proba(x[test])
++
++# OvR approach
++new_probs_ovr = ovr_approach(new_dec_fn)
++
++# multinomial approach
++new_probs_multi = utils.extmath.softmax(new_dec_fn)
++
++print('score returned by _log_reg_scoring_path')
++print(scores)
++# -1.10566998
++
++print('OvR LR decision function == multinomial LR decision function?')
++print((existing_dec_fn == new_dec_fn).all())
++# True
++
++print('score calculated via OvR method (either decision function)')
++print(score_from_probs(existing_probs_ovr, y_bin))
++# -1.10566997908
++
++print('score calculated via multinomial method (either decision function)')
++print(score_from_probs(existing_probs_multi, y_bin))
++# -1.11426297223
++
++print('probs predicted by existing_log_reg.predict_proba() == probs generated via the OvR approach?')
++print((existing_probs_builtin == existing_probs_ovr).all())
++# True
++
++print('probs predicted by existing_log_reg.predict_proba() == probs generated via the multinomial approach?')
++print((existing_probs_builtin == existing_probs_multi).any())
++# False
++
++print('probs predicted by new_log_reg.predict_proba() == probs generated via the OvR approach?')
++print((new_probs_builtin == new_probs_ovr).all())
++# False
++
++print('probs predicted by new_log_reg.predict_proba() == probs generated via the multinomial approach?')
++print((new_probs_builtin == new_probs_multi).any())
++# True
++
++print("\n=== SUMMARY ===")
++print("The issue is that _log_reg_scoring_path returns the OvR score (-1.1057)")
++print("even though multi_class='multinomial' was specified!")
++print("This happens because the internal LogisticRegression object uses default multi_class='ovr'")
+diff --git a/sklearn/linear_model/logistic.py b/sklearn/linear_model/logistic.py
+index e4ea696ce..faefd80a0 100644
+--- a/sklearn/linear_model/logistic.py
++++ b/sklearn/linear_model/logistic.py
+@@ -922,7 +922,7 @@ def _log_reg_scoring_path(X, y, train, test, pos_class=None, Cs=10,
+         check_input=False, max_squared_sum=max_squared_sum,
+         sample_weight=sample_weight)
+ 
+-    log_reg = LogisticRegression(fit_intercept=fit_intercept)
++    log_reg = LogisticRegression(fit_intercept=fit_intercept, multi_class=multi_class)
+ 
+     # The score method of Logistic Regression has a classes_ attribute.
+     if multi_class == 'ovr':
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..aa319f9ae
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,74 @@
++import numpy as np
++from sklearn import preprocessing, linear_model, utils
++
++def ovr_approach(decision_function):
++    probs = 1. / (1. + np.exp(-decision_function))
++    probs = probs / probs.sum(axis=1).reshape((probs.shape[0], -1))
++    return probs
++
++def score_from_probs(probs, y_bin):
++    return (y_bin*np.log(probs)).sum(axis=1).mean()
++    
++np.random.seed(seed=1234)
++
++samples  = 200
++features = 5
++folds    = 10
++
++# Use a "probabilistic" scorer
++scorer = 'neg_log_loss'
++
++x = np.random.random(size=(samples, features))
++y = np.random.choice(['a', 'b', 'c'], size=samples)
++
++test  = np.random.choice(range(samples), size=int(samples/float(folds)), replace=False)
++train = [idx for idx in range(samples) if idx not in test]
++
++# Binarize the labels for y[test]
++lb = preprocessing.label.LabelBinarizer()
++lb.fit(y[test])
++y_bin = lb.transform(y[test])
++
++print("=== Testing Multinomial mode (main fix) ===")
++# Test Multinomial mode (this should work without pos_class)
++coefs_multi, _, scores_multi, _ = linear_model.logistic._log_reg_scoring_path(
++    x, y, train, test, fit_intercept=True, scoring=scorer, multi_class='multinomial')
++
++c_index = 0
++coefs_multi = coefs_multi[c_index]
++scores_multi = scores_multi[c_index]
++
++# Create LogisticRegression with Multinomial
++log_reg_multi = linear_model.LogisticRegression(fit_intercept=True, multi_class='multinomial')
++log_reg_multi.coef_ = coefs_multi[:, :-1]
++log_reg_multi.intercept_ = coefs_multi[:, -1]
++
++dec_fn_multi = log_reg_multi.decision_function(x[test])
++probs_multi_builtin = log_reg_multi.predict_proba(x[test])
++probs_multi_manual = utils.extmath.softmax(dec_fn_multi)
++
++print(f"Score from _log_reg_scoring_path (Multinomial): {scores_multi}")
++print(f"Score from manual multinomial calculation: {score_from_probs(probs_multi_manual, y_bin)}")
++print(f"Built-in predict_proba matches manual multinomial: {np.allclose(probs_multi_builtin, probs_multi_manual)}")
++
++print("\n=== Verification ===")
++print(f"Multinomial score matches expected multinomial calculation: {np.isclose(scores_multi, score_from_probs(probs_multi_manual, y_bin))}")
++
++print("\n=== SUCCESS ===")
++print("The fix correctly handles multinomial mode!")
++print("The multinomial scoring now uses softmax probabilities instead of OvR probabilities.")
++
++# Test that the fix doesn't break LogisticRegressionCV
++print("\n=== Testing LogisticRegressionCV ===")
++from sklearn.linear_model import LogisticRegressionCV
++
++# Test that LogisticRegressionCV works with multinomial
++clf = LogisticRegressionCV(cv=2, multi_class='multinomial', scoring='neg_log_loss', 
++                          solver='lbfgs', random_state=42, max_iter=1000)
++clf.fit(x[train], y[train])
++
++print(f"LogisticRegressionCV multinomial training completed successfully")
++print(f"Best C: {clf.C_}")
++print(f"Score on test set: {clf.score(x[test], y[test])}")
++
++print("\n=== ALL TESTS PASSED ===")

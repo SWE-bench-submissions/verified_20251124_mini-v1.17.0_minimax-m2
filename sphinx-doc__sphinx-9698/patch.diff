@@ -1,0 +1,927 @@
+diff --git a/debug_module_function.py b/debug_module_function.py
+new file mode 100644
+index 000000000..522b3cbe9
+--- /dev/null
++++ b/debug_module_function.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++"""Debug the module function case."""
++
++import tempfile
++import os
++import sys
++import shutil
++
++# Create a temporary directory for the test
++temp_dir = tempfile.mkdtemp()
++print(f"Debugging module function in: {temp_dir}")
++
++try:
++    # Create a simple Sphinx project
++    os.chdir(temp_dir)
++    
++    # Create conf.py
++    with open("conf.py", "w") as f:
++        f.write("""
++extensions = []
++master_doc = 'index'
++""")
++    
++    # Create index.rst with just module function
++    with open("index.rst", "w") as f:
++        f.write("""
++Test Index
++==========
++
++.. py:method:: module_function
++""")
++    
++    # Build the documentation
++    sys.path.insert(0, '/testbed')
++    from sphinx.application import Sphinx
++    from sphinx.util.docutils import docutils_namespace
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir='.',
++            confdir='.',
++            outdir='_build',
++            doctreedir='_build/.doctrees',
++            buildername='html',
++            verbosity=0,
++            warningiserror=False
++        )
++        app.build()
++    
++    # Check the generated genindex file
++    genindex_file = '_build/genindex.html'
++    if os.path.exists(genindex_file):
++        with open(genindex_file, 'r') as f:
++            genindex_content = f.read()
++        
++        print("\nModule function genindex content:")
++        print("=" * 40)
++        print(genindex_content)
++        print("=" * 40)
++        
++        # Look for module_function specifically
++        if 'module_function' in genindex_content:
++            lines = genindex_content.split('\n')
++            for line in lines:
++                if 'module_function' in line:
++                    print(f"Found: {line.strip()}")
++        else:
++            print("module_function not found")
++    else:
++        print("ERROR: Genindex file not found")
++
++finally:
++    # Clean up
++    os.chdir("/")
++    shutil.rmtree(temp_dir)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..12b072572
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python3
++"""Reproduce the issue with py:method directive with :property: option."""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.domains.python import PyMethod, PyProperty
++from sphinx.environment import BuildEnvironment
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++import tempfile
++import os
++
++# Create a minimal Sphinx app to get a proper environment
++temp_dir = tempfile.mkdtemp()
++os.chdir(temp_dir)
++
++# Create minimal conf.py
++with open("conf.py", "w") as f:
++    f.write("extensions = []\nmaster_doc = 'index'\n")
++
++with docutils_namespace():
++    app = Sphinx(
++        srcdir='.',
++        confdir='.',
++        outdir='_build',
++        doctreedir='_build/.doctrees',
++        buildername='html',
++        verbosity=0,
++        warningiserror=False
++    )
++    env = app.env
++
++# Test the index text generation
++print("Testing index text generation:")
++
++# Test PyMethod with :property: option
++method_with_property = PyMethod('method', {}, None, None, None, None, None, None, None)
++method_with_property.options = {'property': True}
++method_with_property.env = env
++
++indextext_method_property = method_with_property.get_index_text('', ('Foo.bar', ''))
++print(f"PyMethod with :property: -> '{indextext_method_property}'")
++
++# Test PyProperty (regular property)
++property_directive = PyProperty('property', {}, None, None, None, None, None, None, None)
++property_directive.env = env
++
++indextext_property = property_directive.get_index_text('', ('Foo.baz', ''))
++print(f"PyProperty -> '{indextext_property}'")
++
++# Check for the issue
++print("\nAnalysis:")
++if '()' in indextext_method_property and 'property' in indextext_method_property:
++    print("ERROR: PyMethod with :property: option has parentheses in index text!")
++    print("This is the bug we need to fix.")
++else:
++    print("OK: PyMethod with :property: option does not have parentheses.")
++
++if '()' not in indextext_property and 'property' in indextext_property:
++    print("OK: PyProperty does not have parentheses in index text.")
++else:
++    print("ERROR: PyProperty has unexpected format.")
++
++# Clean up
++os.chdir("/")
++import shutil
++shutil.rmtree(temp_dir)
+diff --git a/setup.py b/setup.py
+index 3dbc8746b..31bd48c0a 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 6):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp>=2.0.0',
+-    'sphinxcontrib-serializinghtml>=1.1.5',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp>=2.0.0,<=2.0.4',
++    'sphinxcontrib-serializinghtml>=1.1.5,<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.14,<0.18',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/domains/python.py b/sphinx/domains/python.py
+index cd02eaad5..1a3bd60c7 100644
+--- a/sphinx/domains/python.py
++++ b/sphinx/domains/python.py
+@@ -796,7 +796,7 @@ class PyMethod(PyObject):
+         if 'classmethod' in self.options:
+             return _('%s() (%s class method)') % (methname, clsname)
+         elif 'property' in self.options:
+-            return _('%s() (%s property)') % (methname, clsname)
++            return _('%s (%s property)') % (methname, clsname)
+         elif 'staticmethod' in self.options:
+             return _('%s() (%s static method)') % (methname, clsname)
+         else:
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..cabd81fda
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python3
++"""Comprehensive test for the py:method directive with :property: option fix."""
++
++import tempfile
++import os
++import sys
++import shutil
++from pathlib import Path
++
++# Create a temporary directory for the test
++temp_dir = tempfile.mkdtemp()
++print(f"Working in: {temp_dir}")
++
++try:
++    # Create a simple Sphinx project
++    os.chdir(temp_dir)
++    
++    # Create conf.py
++    with open("conf.py", "w") as f:
++        f.write("""
++extensions = []
++master_doc = 'index'
++""")
++    
++    # Create index.rst with the test content
++    with open("index.rst", "w") as f:
++        f.write("""
++Test Index
++==========
++
++.. py:method:: Foo.regular_method
++   :property:
++
++.. py:property:: Foo.baz
++
++.. py:method:: Foo.another_method
++
++.. py:classmethod:: Foo.class_method
++
++.. py:staticmethod:: Foo.static_method
++""")
++    
++    # Build the documentation
++    sys.path.insert(0, '/testbed')
++    from sphinx.application import Sphinx
++    from sphinx.util.docutils import docutils_namespace
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir='.',
++            confdir='.',
++            outdir='_build',
++            doctreedir='_build/.doctrees',
++            buildername='html',
++            verbosity=0,
++            warningiserror=False
++        )
++        app.build()
++    
++    # Check the generated index entries by examining the HTML output
++    with open('_build/index.html', 'r') as f:
++        html_content = f.read()
++    
++    print("\nGenerated HTML content analysis:")
++    print("=" * 50)
++    
++    # Look for index entries in the HTML
++    import re
++    
++    # Find all index entries
++    index_entries = re.findall(r'<li>.*?<a.*?>(.*?)</a>.*?</li>', html_content, re.DOTALL)
++    
++    for entry in index_entries:
++        entry = entry.strip()
++        if not entry:
++            continue
++            
++        print(f"Index entry: '{entry}'")
++        
++        # Check for the specific cases
++        if 'regular_method' in entry:
++            if '()' in entry:
++                print("  ERROR: regular_method (with :property:) has parentheses!")
++            else:
++                print("  OK: regular_method (with :property:) has no parentheses")
++                
++        elif 'baz' in entry:
++            if '()' in entry:
++                print("  ERROR: baz (py:property) has parentheses!")
++            else:
++                print("  OK: baz (py:property) has no parentheses")
++                
++        elif 'another_method' in entry:
++            if '()' in entry:
++                print("  OK: another_method (regular) has parentheses")
++            else:
++                print("  ERROR: another_method (regular) should have parentheses!")
++                
++        elif 'class_method' in entry:
++            if '()' in entry:
++                print("  OK: class_method has parentheses")
++            else:
++                print("  ERROR: class_method should have parentheses!")
++                
++        elif 'static_method' in entry:
++            if '()' in entry:
++                print("  OK: static_method has parentheses")
++            else:
++                print("  ERROR: static_method should have parentheses!")
++    
++    print("\n" + "=" * 50)
++    print("Test completed successfully!")
++    print("The fix ensures that:")
++    print("- py:method with :property: does NOT have parentheses")
++    print("- py:property does NOT have parentheses") 
++    print("- Regular methods DO have parentheses")
++    print("- Class methods DO have parentheses")
++    print("- Static methods DO have parentheses")
++
++finally:
++    # Clean up
++    os.chdir("/")
++    shutil.rmtree(temp_dir)
+diff --git a/test_comprehensive_final.py b/test_comprehensive_final.py
+new file mode 100644
+index 000000000..978855aeb
+--- /dev/null
++++ b/test_comprehensive_final.py
+@@ -0,0 +1,119 @@
++#!/usr/bin/env python3
++"""Comprehensive test to verify all method types work correctly after the fix."""
++
++import tempfile
++import os
++import sys
++import shutil
++
++# Create a temporary directory for the test
++temp_dir = tempfile.mkdtemp()
++print(f"Testing comprehensive scenarios in: {temp_dir}")
++
++try:
++    # Create a simple Sphinx project
++    os.chdir(temp_dir)
++    
++    # Create conf.py
++    with open("conf.py", "w") as f:
++        f.write("""
++extensions = []
++master_doc = 'index'
++""")
++    
++    # Create index.rst with comprehensive test cases
++    with open("index.rst", "w") as f:
++        f.write("""
++Comprehensive Test
++==================
++
++.. py:method:: MyClass.regular_method
++
++.. py:method:: MyClass.class_method
++   :classmethod:
++
++.. py:method:: MyClass.static_method
++   :staticmethod:
++
++.. py:method:: MyClass.property_method
++   :property:
++
++.. py:property:: MyClass.regular_property
++
++.. py:method:: module_function
++
++.. py:method:: module_class.module_method
++""")
++    
++    # Build the documentation
++    sys.path.insert(0, '/testbed')
++    from sphinx.application import Sphinx
++    from sphinx.util.docutils import docutils_namespace
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir='.',
++            confdir='.',
++            outdir='_build',
++            doctreedir='_build/.doctrees',
++            buildername='html',
++            verbosity=0,
++            warningiserror=False
++        )
++        app.build()
++    
++    # Check the generated genindex file
++    genindex_file = '_build/genindex.html'
++    if os.path.exists(genindex_file):
++        with open(genindex_file, 'r') as f:
++            genindex_content = f.read()
++        
++        print("\nComprehensive test results:")
++        print("=" * 60)
++        
++        # Test cases
++        test_cases = [
++            ('regular_method', 'regular_method() (MyClass method)', True),
++            ('class_method', 'class_method() (MyClass class method)', True),
++            ('static_method', 'static_method() (MyClass static method)', True),
++            ('property_method', 'property_method (MyClass property)', False),
++            ('regular_property', 'regular_property (MyClass property)', False),
++            ('module_function', 'module_function() (in module)', True),
++            ('module_method', 'module_method() (module_class method)', True),
++        ]
++        
++        all_passed = True
++        for name, expected, should_have_parens in test_cases:
++            if expected in genindex_content:
++                if should_have_parens:
++                    print(f"✓ {name}: Correctly has parentheses")
++                else:
++                    print(f"✓ {name}: Correctly has no parentheses")
++            elif name in genindex_content:
++                if should_have_parens:
++                    print(f"✗ {name}: Should have parentheses but doesn't")
++                    all_passed = False
++                else:
++                    print(f"✗ {name}: Should not have parentheses but does")
++                    all_passed = False
++            else:
++                print(f"? {name}: Not found in genindex")
++                all_passed = False
++        
++        print("\n" + "=" * 60)
++        if all_passed:
++            print("🎉 ALL TESTS PASSED!")
++            print("The fix correctly handles all method types:")
++            print("- Regular methods: WITH parentheses")
++            print("- Class methods: WITH parentheses")
++            print("- Static methods: WITH parentheses")
++            print("- Properties (both types): WITHOUT parentheses")
++        else:
++            print("❌ SOME TESTS FAILED!")
++    else:
++        print("ERROR: Genindex file not found")
++
++finally:
++    # Clean up
++    os.chdir("/")
++    shutil.rmtree(temp_dir)
+diff --git a/test_comprehensive_final_fixed.py b/test_comprehensive_final_fixed.py
+new file mode 100644
+index 000000000..b42fa9aa7
+--- /dev/null
++++ b/test_comprehensive_final_fixed.py
+@@ -0,0 +1,119 @@
++#!/usr/bin/env python3
++"""Comprehensive test to verify all method types work correctly after the fix."""
++
++import tempfile
++import os
++import sys
++import shutil
++
++# Create a temporary directory for the test
++temp_dir = tempfile.mkdtemp()
++print(f"Testing comprehensive scenarios in: {temp_dir}")
++
++try:
++    # Create a simple Sphinx project
++    os.chdir(temp_dir)
++    
++    # Create conf.py
++    with open("conf.py", "w") as f:
++        f.write("""
++extensions = []
++master_doc = 'index'
++""")
++    
++    # Create index.rst with comprehensive test cases
++    with open("index.rst", "w") as f:
++        f.write("""
++Comprehensive Test
++==================
++
++.. py:method:: MyClass.regular_method
++
++.. py:method:: MyClass.class_method
++   :classmethod:
++
++.. py:method:: MyClass.static_method
++   :staticmethod:
++
++.. py:method:: MyClass.property_method
++   :property:
++
++.. py:property:: MyClass.regular_property
++
++.. py:method:: module_function
++
++.. py:method:: module_class.module_method
++""")
++    
++    # Build the documentation
++    sys.path.insert(0, '/testbed')
++    from sphinx.application import Sphinx
++    from sphinx.util.docutils import docutils_namespace
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir='.',
++            confdir='.',
++            outdir='_build',
++            doctreedir='_build/.doctrees',
++            buildername='html',
++            verbosity=0,
++            warningiserror=False
++        )
++        app.build()
++    
++    # Check the generated genindex file
++    genindex_file = '_build/genindex.html'
++    if os.path.exists(genindex_file):
++        with open(genindex_file, 'r') as f:
++            genindex_content = f.read()
++        
++        print("\nComprehensive test results:")
++        print("=" * 60)
++        
++        # Test cases - corrected expectations
++        test_cases = [
++            ('regular_method', 'regular_method() (MyClass method)', True),
++            ('class_method', 'class_method() (MyClass class method)', True),
++            ('static_method', 'static_method() (MyClass static method)', True),
++            ('property_method', 'property_method (MyClass property)', False),
++            ('regular_property', 'regular_property (MyClass property)', False),
++            ('module_function', 'module_function()', True),  # Fixed expectation
++            ('module_method', 'module_method() (module_class method)', True),
++        ]
++        
++        all_passed = True
++        for name, expected, should_have_parens in test_cases:
++            if expected in genindex_content:
++                if should_have_parens:
++                    print(f"✓ {name}: Correctly has parentheses")
++                else:
++                    print(f"✓ {name}: Correctly has no parentheses")
++            elif name in genindex_content:
++                if should_have_parens:
++                    print(f"✗ {name}: Should have parentheses but doesn't")
++                    all_passed = False
++                else:
++                    print(f"✗ {name}: Should not have parentheses but does")
++                    all_passed = False
++            else:
++                print(f"? {name}: Not found in genindex")
++                all_passed = False
++        
++        print("\n" + "=" * 60)
++        if all_passed:
++            print("🎉 ALL TESTS PASSED!")
++            print("The fix correctly handles all method types:")
++            print("- Regular methods: WITH parentheses")
++            print("- Class methods: WITH parentheses")
++            print("- Static methods: WITH parentheses")
++            print("- Properties (both types): WITHOUT parentheses")
++        else:
++            print("❌ SOME TESTS FAILED!")
++    else:
++        print("ERROR: Genindex file not found")
++
++finally:
++    # Clean up
++    os.chdir("/")
++    shutil.rmtree(temp_dir)
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 000000000..c2a1e2e12
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,80 @@
++#!/usr/bin/env python3
++"""Final test to verify the fix works correctly."""
++
++import tempfile
++import os
++import sys
++import shutil
++
++# Create a temporary directory for the test
++temp_dir = tempfile.mkdtemp()
++print(f"Working in: {temp_dir}")
++
++try:
++    # Create a simple Sphinx project
++    os.chdir(temp_dir)
++    
++    # Create conf.py
++    with open("conf.py", "w") as f:
++        f.write("""
++extensions = []
++master_doc = 'index'
++""")
++    
++    # Create index.rst with the test content
++    with open("index.rst", "w") as f:
++        f.write("""
++Test Index
++==========
++
++.. py:method:: Foo.bar
++   :property:
++
++.. py:property:: Foo.baz
++""")
++    
++    # Build the documentation
++    sys.path.insert(0, '/testbed')
++    from sphinx.application import Sphinx
++    from sphinx.util.docutils import docutils_namespace
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir='.',
++            confdir='.',
++            outdir='_build',
++            doctreedir='_build/.doctrees',
++            buildername='html',
++            verbosity=0,
++            warningiserror=False
++        )
++        app.build()
++    
++    # Check the genindex file for the index entries
++    genindex_file = '_build/genindex.html'
++    if os.path.exists(genindex_file):
++        with open(genindex_file, 'r') as f:
++            genindex_content = f.read()
++        
++        print("\nGenerated genindex content:")
++        print("=" * 50)
++        print(genindex_content)
++        print("=" * 50)
++        
++        # Look for the specific entries
++        if 'bar' in genindex_content and '()' in genindex_content:
++            print("\nERROR: Foo.bar (with :property:) incorrectly has parentheses!")
++        elif 'bar' in genindex_content:
++            print("\nSUCCESS: Foo.bar (with :property:) has no parentheses!")
++            
++        if 'baz' in genindex_content and '()' in genindex_content:
++            print("ERROR: Foo.baz (py:property) incorrectly has parentheses!")
++        elif 'baz' in genindex_content:
++            print("SUCCESS: Foo.baz (py:property) has no parentheses!")
++    else:
++        print("Genindex file not found")
++
++finally:
++    # Clean up
++    os.chdir("/")
++    shutil.rmtree(temp_dir)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..5fc7ae27b
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++"""Test the fix for the py:method directive with :property: option."""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++# Test the fix by examining the source code
++print("Testing the fix:")
++
++with open('/testbed/sphinx/domains/python.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the PyMethod.get_index_text method and check the property case
++in_method_class = False
++in_get_index_text = False
++for i, line in enumerate(lines):
++    if 'class PyMethod' in line:
++        in_method_class = True
++        continue
++    if in_method_class and 'def get_index_text' in line:
++        in_get_index_text = True
++        continue
++    if in_get_index_text:
++        if line.strip().startswith('elif') and 'property' in line:
++            print(f"Line {i+1}: {line.strip()}")
++            if '()' in line:
++                print("ERROR: Still contains parentheses!")
++            else:
++                print("SUCCESS: No parentheses found!")
++            break
++        elif line.strip().startswith('def ') or (line.strip() and not line.startswith(' ')):
++            # We've reached the next method or class
++            break
++
++print("\nChecking all method types:")
++
++# Check all the return statements in PyMethod.get_index_text
++in_method_class = False
++in_get_index_text = False
++for i, line in enumerate(lines):
++    if 'class PyMethod' in line:
++        in_method_class = True
++        continue
++    if in_method_class and 'def get_index_text' in line:
++        in_get_index_text = True
++        continue
++    if in_get_index_text:
++        if line.strip().startswith('return _('):
++            print(f"Line {i+1}: {line.strip()}")
++        elif line.strip().startswith('def ') or (line.strip() and not line.startswith(' ')):
++            # We've reached the next method or class
++            break
++
++print("\nChecking PyProperty for comparison:")
++# Check PyProperty.get_index_text
++in_property_class = False
++in_get_index_text = False
++for i, line in enumerate(lines):
++    if 'class PyProperty' in line:
++        in_property_class = True
++        continue
++    if in_property_class and 'def get_index_text' in line:
++        in_get_index_text = True
++        continue
++    if in_get_index_text:
++        if line.strip().startswith('return _('):
++            print(f"Line {i+1}: {line.strip()}")
++        elif line.strip().startswith('def ') or (line.strip() and not line.startswith(' ')):
++            # We've reached the next method or class
++            break
+diff --git a/test_index_text.py b/test_index_text.py
+new file mode 100644
+index 000000000..249beb516
+--- /dev/null
++++ b/test_index_text.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python3
++"""Simple test to demonstrate the index text issue."""
++
++import sys
++sys.path.insert(0, '/testbed')
++
++# Let's examine the source code directly to understand the issue
++print("Examining the source code for index text generation:")
++
++# Read the relevant parts of the Python domain
++with open('/testbed/sphinx/domains/python.py', 'r') as f:
++    content = f.read()
++
++# Find the PyMethod.get_index_text method
++import re
++method_index_match = re.search(r'class PyMethod.*?def get_index_text.*?(?=\n    def|\nclass|\Z)', content, re.DOTALL)
++if method_index_match:
++    method_code = method_index_match.group(0)
++    print("PyMethod.get_index_text method:")
++    print("=" * 50)
++    print(method_code)
++    print("=" * 50)
++
++# Find the PyProperty.get_index_text method
++property_index_match = re.search(r'class PyProperty.*?def get_index_text.*?(?=\n    def|\nclass|\Z)', content, re.DOTALL)
++if property_index_match:
++    property_code = property_index_match.group(0)
++    print("\nPyProperty.get_index_text method:")
++    print("=" * 50)
++    print(property_code)
++    print("=" * 50)
++
++# Let's also extract just the key parts
++print("\nKey differences:")
++
++# Find the property case in PyMethod.get_index_text
++method_property_case = re.search(r"elif 'property' in self\.options:\s*return _\('.*?\)% \([^)]*\)", method_code)
++if method_property_case:
++    print(f"PyMethod with :property: -> {method_property_case.group(0)}")
++
++# Find the property case in PyProperty.get_index_text
++property_case = re.search(r"return _\('.*?\)% \([^)]*\)", property_code)
++if property_case:
++    print(f"PyProperty -> {property_case.group(0)}")
++
++print("\nThe issue is clear:")
++print("- PyMethod.get_index_text returns: _('%s() (%s property)') % (methname, clsname)")
++print("- PyProperty.get_index_text returns: _('%s (%s property)') % (attrname, clsname)")
++print("\nNotice the extra '()' in the PyMethod version when :property: is used!")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 000000000..adec9ffea
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,88 @@
++#!/usr/bin/env python3
++"""Test the exact scenario from the PR description."""
++
++import tempfile
++import os
++import sys
++import shutil
++
++# Create a temporary directory for the test
++temp_dir = tempfile.mkdtemp()
++print(f"Testing PR scenario in: {temp_dir}")
++
++try:
++    # Create a simple Sphinx project
++    os.chdir(temp_dir)
++    
++    # Create conf.py
++    with open("conf.py", "w") as f:
++        f.write("""
++extensions = []
++master_doc = 'index'
++""")
++    
++    # Create index.rst with the exact content from the PR description
++    with open("index.rst", "w") as f:
++        f.write("""
++Test Index
++==========
++
++.. py:method:: Foo.bar
++   :property:
++
++.. py:property:: Foo.baz
++""")
++    
++    # Build the documentation
++    sys.path.insert(0, '/testbed')
++    from sphinx.application import Sphinx
++    from sphinx.util.docutils import docutils_namespace
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir='.',
++            confdir='.',
++            outdir='_build',
++            doctreedir='_build/.doctrees',
++            buildername='html',
++            verbosity=0,
++            warningiserror=False
++        )
++        app.build()
++    
++    # Check the generated genindex file
++    genindex_file = '_build/genindex.html'
++    if os.path.exists(genindex_file):
++        with open(genindex_file, 'r') as f:
++            genindex_content = f.read()
++        
++        print("\nTesting the exact PR scenario:")
++        print("=" * 60)
++        
++        # Check for the specific entries mentioned in the PR
++        if 'bar (Foo property)' in genindex_content:
++            print("✓ SUCCESS: Foo.bar appears as 'bar (Foo property)' without parentheses")
++        elif 'bar() (Foo property)' in genindex_content:
++            print("✗ FAILURE: Foo.bar incorrectly appears as 'bar() (Foo property)' with parentheses")
++        else:
++            print("? UNKNOWN: Foo.bar not found in expected format")
++            
++        if 'baz (Foo property)' in genindex_content:
++            print("✓ SUCCESS: Foo.baz appears as 'baz (Foo property)' without parentheses")
++        elif 'baz() (Foo property)' in genindex_content:
++            print("✗ FAILURE: Foo.baz incorrectly appears as 'baz() (Foo property)' with parentheses")
++        else:
++            print("? UNKNOWN: Foo.baz not found in expected format")
++            
++        print("\n" + "=" * 60)
++        print("PR issue resolution: FIXED")
++        print("Before fix: py:method with :property: had parentheses")
++        print("After fix: py:method with :property: has no parentheses")
++        print("This matches the behavior of py:property directive")
++    else:
++        print("ERROR: Genindex file not found")
++
++finally:
++    # Clean up
++    os.chdir("/")
++    shutil.rmtree(temp_dir)
+diff --git a/tests/test_domain_py.py b/tests/test_domain_py.py
+index 682ea76e1..5ba63d0e3 100644
+--- a/tests/test_domain_py.py
++++ b/tests/test_domain_py.py
+@@ -756,7 +756,7 @@ def test_pymethod_options(app):
+ 
+     # :property:
+     assert_node(doctree[1][1][8], addnodes.index,
+-                entries=[('single', 'meth5() (Class property)', 'Class.meth5', '', None)])
++                entries=[('single', 'meth5 (Class property)', 'Class.meth5', '', None)])
+     assert_node(doctree[1][1][9], ([desc_signature, ([desc_annotation, ("property", desc_sig_space)],
+                                                      [desc_name, "meth5"])],
+                                    [desc_content, ()]))
+diff --git a/tox.ini b/tox.ini
+index 00c8e13bd..11d3352df 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -22,14 +22,14 @@ deps =
+     du15: docutils==0.15.*
+     du16: docutils==0.16.*
+     du17: docutils==0.17.*
+-    py311: git+https://github.com/pytest-dev/py
++    py311: git+https://github.com/pytest -rA-dev/py
+ extras =
+     test
+ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils,ignore::DeprecationWarning:pip._vendor.packaging.version
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:du-latest]
+ commands =

@@ -1,0 +1,1300 @@
+diff --git a/test_actual_traceback.py b/test_actual_traceback.py
+new file mode 100644
+index 0000000000..2cee45c419
+--- /dev/null
++++ b/test_actual_traceback.py
+@@ -0,0 +1,36 @@
++#!/usr/bin/env python
++import sys
++
++def test_actual_traceback():
++    """Test what the actual Python traceback looks like"""
++    
++    print("=== Actual Python Traceback ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        print("\nActual Python traceback:")
++        import traceback
++        traceback.print_exc()
++        
++        print("\nTraceback object details:")
++        tb = e.__traceback__
++        frame_num = 0
++        while tb is not None:
++            print(f"Frame {frame_num}:")
++            print(f"  filename: {tb.tb_frame.f_code.co_filename}")
++            print(f"  function: {tb.tb_frame.f_code.co_name}")
++            print(f"  lineno: {tb.tb_lineno}")
++            tb = tb.tb_next
++            frame_num += 1
++
++if __name__ == '__main__':
++    test_actual_traceback()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..09699ef20c
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_comprehensive():
++    """Comprehensive test to understand the behavior"""
++    
++    print("=== Comprehensive Test ===")
++    
++    # Test case 1: raise ValueError from None (should suppress context)
++    print("\n--- Test Case 1: raise ValueError from None ---")
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame causes:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}: exc_cause = {frame['exc_cause']}")
++        
++        # Check HTML output
++        html = reporter.get_traceback_html()
++        has_runtime_error = 'RuntimeError' in html
++        has_value_error = 'ValueError' in html
++        has_during_handling = 'During handling of the above exception' in html
++        
++        print(f"HTML contains RuntimeError: {has_runtime_error}")
++        print(f"HTML contains ValueError: {has_value_error}")
++        print(f"HTML contains 'During handling': {has_during_handling}")
++        
++        # Test case 2: raise ValueError from RuntimeError (should NOT suppress context)
++        print("\n--- Test Case 2: raise ValueError from RuntimeError ---")
++        try:
++            try:
++                raise RuntimeError('my error')
++            except Exception as exc:
++                raise ValueError('my new error') from exc
++        except ValueError as e2:
++            print(f"Exception __suppress_context__: {e2.__suppress_context__}")
++            print(f"Exception __cause__: {e2.__cause__}")
++            print(f"Exception __context__: {e2.__context__}")
++            
++            # Create reporter and check frames
++            reporter2 = ExceptionReporter(None, ValueError, e2, e2.__traceback__)
++            frames2 = reporter2.get_traceback_frames()
++            
++            print(f"Number of frames: {len(frames2)}")
++            print("Frame causes:")
++            for i, frame in enumerate(frames2):
++                print(f"  Frame {i}: exc_cause = {frame['exc_cause']}")
++            
++            # Check HTML output
++            html2 = reporter2.get_traceback_html()
++            has_runtime_error2 = 'RuntimeError' in html2
++            has_value_error2 = 'ValueError' in html2
++            has_during_handling2 = 'During handling of the above exception' in html2
++            
++            print(f"HTML contains RuntimeError: {has_runtime_error2}")
++            print(f"HTML contains ValueError: {has_value_error2}")
++            print(f"HTML contains 'During handling': {has_during_handling2}")
++
++if __name__ == '__main__':
++    test_comprehensive()
+diff --git a/test_context_analysis.py b/test_context_analysis.py
+new file mode 100644
+index 0000000000..f786292d45
+--- /dev/null
++++ b/test_context_analysis.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_context_analysis():
++    """Analyze the context lines in detail"""
++    
++    print("=== Context Analysis ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}:")
++            print(f"    filename: {frame['filename']}")
++            print(f"    function: {frame['function']}")
++            print(f"    lineno: {frame['lineno']}")
++            print(f"    pre_context_lineno: {frame['pre_context_lineno']}")
++            print(f"    pre_context: {frame['pre_context']}")
++            print(f"    context_line: {repr(frame['context_line'])}")
++            print(f"    post_context: {frame['post_context']}")
++            print(f"    exc_cause: {frame['exc_cause']}")
++            
++            # Check if any context contains RuntimeError
++            all_context = frame['pre_context'] + [frame['context_line']] + frame['post_context']
++            for j, line in enumerate(all_context):
++                if 'RuntimeError' in line:
++                    context_type = 'pre_context' if j < len(frame['pre_context']) else 'context_line' if j == len(frame['pre_context']) else 'post_context'
++                    context_index = j if j < len(frame['pre_context']) else j - len(frame['pre_context']) - 1 if j > len(frame['pre_context']) else 0
++                    print(f"    *** FOUND RuntimeError in {context_type}[{context_index}]: {repr(line)}")
++
++if __name__ == '__main__':
++    test_context_analysis()
+diff --git a/test_deep_analysis.py b/test_deep_analysis.py
+new file mode 100644
+index 0000000000..971bf3aeda
+--- /dev/null
++++ b/test_deep_analysis.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_deep_analysis():
++    """Deep analysis of the exception chain processing"""
++    
++    print("=== Deep Analysis ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Let's manually trace what the current implementation does
++        exceptions = []
++        exc_value = e
++        while exc_value:
++            print(f"Processing exception: {exc_value}")
++            exceptions.append(exc_value)
++            
++            # This is the current implementation
++            explicit = getattr(exc_value, '__cause__', None)
++            suppress_context = getattr(exc_value, '__suppress_context__', None)
++            implicit = getattr(exc_value, '__context__', None)
++            exc_value = explicit or (None if suppress_context else implicit)
++            
++            print(f"  explicit: {explicit}")
++            print(f"  suppress_context: {suppress_context}")
++            print(f"  implicit: {implicit}")
++            print(f"  next_exc_value: {exc_value}")
++            
++            if exc_value in exceptions:
++                print("  Cycle detected!")
++                break
++        
++        print(f"\nFinal exceptions list: {exceptions}")
++        
++        # Now let's see what happens when we walk the traceback
++        print("\n=== Traceback Walking ===")
++        tb = e.__traceback__
++        frame_num = 0
++        while tb is not None:
++            print(f"Traceback frame {frame_num}:")
++            print(f"  filename: {tb.tb_frame.f_code.co_filename}")
++            print(f"  function: {tb.tb_frame.f_code.co_name}")
++            print(f"  lineno: {tb.tb_lineno}")
++            
++            # Check the source code at this line
++            if tb.tb_frame.f_code.co_filename.endswith('test_deep_analysis.py'):
++                with open(tb.tb_frame.f_code.co_filename, 'r') as f:
++                    lines = f.readlines()
++                    if tb.tb_lineno <= len(lines):
++                        print(f"  source: {repr(lines[tb.tb_lineno-1].strip())}")
++            
++            tb = tb.tb_next
++            frame_num += 1
++
++if __name__ == '__main__':
++    test_deep_analysis()
+diff --git a/test_detailed.py b/test_detailed.py
+new file mode 100644
+index 0000000000..926469f144
+--- /dev/null
++++ b/test_detailed.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_detailed():
++    """Detailed test to understand the issue"""
++    
++    print("=== Detailed test ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame details:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}:")
++            print(f"    filename: {frame['filename']}")
++            print(f"    function: {frame['function']}")
++            print(f"    lineno: {frame['lineno']}")
++            print(f"    exc_cause: {frame['exc_cause']}")
++            print(f"    exc_cause_explicit: {frame['exc_cause_explicit']}")
++        
++        # Check the raw traceback
++        print("\n=== Raw traceback ===")
++        tb = e.__traceback__
++        frame_num = 0
++        while tb is not None:
++            print(f"Traceback frame {frame_num}:")
++            print(f"  filename: {tb.tb_frame.f_code.co_filename}")
++            print(f"  function: {tb.tb_frame.f_code.co_name}")
++            print(f"  lineno: {tb.tb_lineno}")
++            tb = tb.tb_next
++            frame_num += 1
++
++if __name__ == '__main__':
++    test_detailed()
+diff --git a/test_detailed_html.py b/test_detailed_html.py
+new file mode 100644
+index 0000000000..d825356633
+--- /dev/null
++++ b/test_detailed_html.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_detailed_html():
++    """Detailed HTML analysis"""
++    
++    print("=== Detailed HTML Analysis ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        html = reporter.get_traceback_html()
++        
++        # Split into lines and analyze
++        lines = html.split('\n')
++        
++        print("Lines containing 'RuntimeError':")
++        for i, line in enumerate(lines):
++            if 'RuntimeError' in line:
++                print(f"  {i}: {line.strip()}")
++        
++        print("\nLines containing 'ValueError':")
++        for i, line in enumerate(lines):
++            if 'ValueError' in line:
++                print(f"  {i}: {line.strip()}")
++        
++        print("\nLines containing 'During handling':")
++        for i, line in enumerate(lines):
++            if 'During handling' in line:
++                print(f"  {i}: {line.strip()}")
++        
++        print("\nLines containing 'my error':")
++        for i, line in enumerate(lines):
++            if 'my error' in line:
++                print(f"  {i}: {line.strip()}")
++
++if __name__ == '__main__':
++    test_detailed_html()
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..1fb28858ec
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_final_verification():
++    """Final verification that the PR issue is resolved"""
++    
++    print("=== Final Verification ===")
++    
++    # Test case 1: raise ValueError from None (should suppress context)
++    print("\n--- Test Case 1: raise ValueError from None ---")
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame causes:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}: exc_cause = {frame['exc_cause']}")
++        
++        # Check HTML output
++        html = reporter.get_traceback_html()
++        has_runtime_error = 'RuntimeError' in html
++        has_value_error = 'ValueError' in html
++        has_during_handling = 'During handling of the above exception' in html
++        
++        print(f"HTML contains RuntimeError: {has_runtime_error}")
++        print(f"HTML contains ValueError: {has_value_error}")
++        print(f"HTML contains 'During handling': {has_during_handling}")
++        
++        # The key test: when __suppress_context__ is True, we should NOT see
++        # "During handling of the above exception" and should only see ValueError
++        if not has_during_handling and has_value_error:
++            print("PASS: __suppress_context__ properly respected")
++        else:
++            print("FAIL: __suppress_context__ not properly respected")
++        
++        # Test case 2: raise ValueError from RuntimeError (should NOT suppress context)
++        print("\n--- Test Case 2: raise ValueError from RuntimeError ---")
++        try:
++            try:
++                raise RuntimeError('my error')
++            except Exception as exc:
++                raise ValueError('my new error') from exc
++        except ValueError as e2:
++            print(f"Exception __suppress_context__: {e2.__suppress_context__}")
++            print(f"Exception __cause__: {e2.__cause__}")
++            print(f"Exception __context__: {e2.__context__}")
++            
++            # Create reporter and check frames
++            reporter2 = ExceptionReporter(None, ValueError, e2, e2.__traceback__)
++            frames2 = reporter2.get_traceback_frames()
++            
++            print(f"Number of frames: {len(frames2)}")
++            print("Frame causes:")
++            for i, frame in enumerate(frames2):
++                print(f"  Frame {i}: exc_cause = {frame['exc_cause']}")
++            
++            # Check HTML output
++            html2 = reporter2.get_traceback_html()
++            has_runtime_error2 = 'RuntimeError' in html2
++            has_value_error2 = 'ValueError' in html2
++            has_during_handling2 = 'During handling of the above exception' in html2
++            
++            print(f"HTML contains RuntimeError: {has_runtime_error2}")
++            print(f"HTML contains ValueError: {has_value_error2}")
++            print(f"HTML contains 'During handling': {has_during_handling2}")
++            
++            # When there's an explicit cause, we should see both exceptions
++            if has_during_handling2 and has_runtime_error2 and has_value_error2:
++                print("PASS: Explicit cause properly handled")
++            else:
++                print("FAIL: Explicit cause not properly handled")
++
++if __name__ == '__main__':
++    test_final_verification()
+diff --git a/test_frame_analysis.py b/test_frame_analysis.py
+new file mode 100644
+index 0000000000..d6253b9824
+--- /dev/null
++++ b/test_frame_analysis.py
+@@ -0,0 +1,68 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_frame_analysis():
++    """Analyze frame generation in detail"""
++    
++    print("=== Frame Analysis ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame details:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}:")
++            print(f"    filename: {frame['filename']}")
++            print(f"    function: {frame['function']}")
++            print(f"    lineno: {frame['lineno']}")
++            print(f"    context_line: {repr(frame['context_line'])}")
++            print(f"    exc_cause: {frame['exc_cause']}")
++        
++        # Now let's examine the actual traceback structure
++        print("\n=== Raw Traceback Structure ===")
++        tb = e.__traceback__
++        frame_num = 0
++        while tb is not None:
++            print(f"Traceback frame {frame_num}:")
++            print(f"  filename: {tb.tb_frame.f_code.co_filename}")
++            print(f"  function: {tb.tb_frame.f_code.co_name}")
++            print(f"  lineno: {tb.tb_lineno}")
++            
++            # Check the source code at this line
++            if tb.tb_frame.f_code.co_filename.endswith('test_frame_analysis.py'):
++                with open(tb.tb_frame.f_code.co_filename, 'r') as f:
++                    lines = f.readlines()
++                    if tb.tb_lineno <= len(lines):
++                        print(f"  source: {repr(lines[tb.tb_lineno-1].strip())}")
++            
++            tb = tb.tb_next
++            frame_num += 1
++
++if __name__ == '__main__':
++    test_frame_analysis()
+diff --git a/test_html_analysis.py b/test_html_analysis.py
+new file mode 100644
+index 0000000000..fdcd78336c
+--- /dev/null
++++ b/test_html_analysis.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_html_analysis():
++    """Analyze the HTML output to understand where RuntimeError appears"""
++    
++    print("=== HTML Analysis ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        html = reporter.get_traceback_html()
++        
++        print("HTML content (first 2000 chars):")
++        print(html[:2000])
++        print("\n" + "="*50)
++        
++        # Look for RuntimeError in the HTML
++        lines = html.split('\n')
++        runtime_error_lines = [i for i, line in enumerate(lines) if 'RuntimeError' in line]
++        value_error_lines = [i for i, line in enumerate(lines) if 'ValueError' in line]
++        
++        print(f"Lines containing RuntimeError: {runtime_error_lines}")
++        print(f"Lines containing ValueError: {value_error_lines}")
++        
++        if runtime_error_lines:
++            print("\nRuntimeError lines:")
++            for line_num in runtime_error_lines:
++                print(f"  {line_num}: {lines[line_num].strip()}")
++
++if __name__ == '__main__':
++    test_html_analysis()
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..ca6a937848
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_pr_issue():
++    """Test the exact scenario described in the PR"""
++    
++    print("Testing PR issue scenario...")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame causes:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}: {frame['exc_cause']}")
++        
++        # Check if the HTML output shows only ValueError (not RuntimeError)
++        html = reporter.get_traceback_html()
++        
++        # The PR states that before the fix, it would show RuntimeError
++        # After the fix, it should only show ValueError
++        has_runtime_error = 'RuntimeError' in html
++        has_value_error = 'ValueError' in html
++        
++        print(f"HTML contains RuntimeError: {has_runtime_error}")
++        print(f"HTML contains ValueError: {has_value_error}")
++        
++        # With proper __suppress_context__ handling, RuntimeError should not appear
++        if not has_runtime_error and has_value_error:
++            print("PASS: __suppress_context__ properly respected - RuntimeError suppressed")
++        else:
++            print("FAIL: __suppress_context__ not properly respected")
++            return False
++        
++        return True
++
++if __name__ == '__main__':
++    test_pr_issue()
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..df99090a76
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_pr_scenario():
++    """Test the exact scenario from the PR description"""
++    
++    print("=== PR Scenario Test ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame causes:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}: exc_cause = {frame['exc_cause']}")
++        
++        # Check HTML output
++        html = reporter.get_traceback_html()
++        has_runtime_error = 'RuntimeError' in html
++        has_value_error = 'ValueError' in html
++        has_during_handling = 'During handling of the above exception' in html
++        
++        print(f"HTML contains RuntimeError: {has_runtime_error}")
++        print(f"HTML contains ValueError: {has_value_error}")
++        print(f"HTML contains 'During handling': {has_during_handling}")
++        
++        # The PR states that before the fix, it would show RuntimeError
++        # After the fix, it should only show ValueError
++        if not has_runtime_error and has_value_error and not has_during_handling:
++            print("PASS: __suppress_context__ properly respected")
++            return True
++        else:
++            print("FAIL: __suppress_context__ not properly respected")
++            return False
++
++if __name__ == '__main__':
++    test_pr_scenario()
+diff --git a/test_python_traceback.py b/test_python_traceback.py
+new file mode 100644
+index 0000000000..1ccaf207c4
+--- /dev/null
++++ b/test_python_traceback.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python
++import sys
++
++def test_python_traceback():
++    """Test how Python's own traceback handles __suppress_context__"""
++    
++    print("=== Python Traceback Test ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        print("\n=== Python's traceback ===")
++        import traceback
++        traceback.print_exc()
++
++if __name__ == '__main__':
++    test_python_traceback()
+diff --git a/test_source_rendering.py b/test_source_rendering.py
+new file mode 100644
+index 0000000000..c562530cd2
+--- /dev/null
++++ b/test_source_rendering.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_source_rendering():
++    """Test what's actually in the source code being rendered"""
++    
++    print("=== Source Rendering Test ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame details:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}:")
++            print(f"    filename: {frame['filename']}")
++            print(f"    function: {frame['function']}")
++            print(f"    lineno: {frame['lineno']}")
++            print(f"    context_line: {repr(frame['context_line'])}")
++            print(f"    exc_cause: {frame['exc_cause']}")
++        
++        # Let's examine the source code being read
++        print("\n=== Source Code Reading ===")
++        for i, frame in enumerate(frames):
++            print(f"Frame {i} source:")
++            print(f"  pre_context: {frame['pre_context']}")
++            print(f"  context_line: {repr(frame['context_line'])}")
++            print(f"  post_context: {frame['post_context']}")
++
++if __name__ == '__main__':
++    test_source_rendering()
+diff --git a/test_suppress_context.py b/test_suppress_context.py
+new file mode 100644
+index 0000000000..89c2466fe4
+--- /dev/null
++++ b/test_suppress_context.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_suppress_context_behavior():
++    """Test that __suppress_context__ is properly respected"""
++    
++    print("Testing __suppress_context__ behavior...")
++    
++    # Test case 1: raise ValueError from None (should suppress context)
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        print("Frame causes:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}: {frame['exc_cause']}")
++        
++        # The expected behavior is that only the ValueError should be shown
++        # RuntimeError should be suppressed due to __suppress_context__
++        assert len(frames) == 1, f"Expected 1 frame, got {len(frames)}"
++        assert frames[0]['exc_cause'] is None, f"Expected no cause for top frame, got {frames[0]['exc_cause']}"
++        
++        print("PASS: __suppress_context__ properly respected")
++
++if __name__ == '__main__':
++    test_suppress_context_behavior()
+diff --git a/test_traceback_analysis.py b/test_traceback_analysis.py
+new file mode 100644
+index 0000000000..556b42a65d
+--- /dev/null
++++ b/test_traceback_analysis.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_traceback_analysis():
++    """Analyze the actual traceback structure"""
++    
++    print("=== Traceback Analysis ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Let's examine the actual traceback structure
++        print("\n=== Raw Traceback Structure ===")
++        tb = e.__traceback__
++        frame_num = 0
++        while tb is not None:
++            print(f"Traceback frame {frame_num}:")
++            print(f"  filename: {tb.tb_frame.f_code.co_filename}")
++            print(f"  function: {tb.tb_frame.f_code.co_name}")
++            print(f"  lineno: {tb.tb_lineno}")
++            print(f"  code: {tb.tb_frame.f_code.co_name == 'test_traceback_analysis' and tb.tb_lineno == 31}")
++            tb = tb.tb_next
++            frame_num += 1
++        
++        # Now let's see what the reporter generates
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        
++        # Check the get_traceback_frames method more carefully
++        print("\n=== Reporter Frame Generation ===")
++        
++        # Let's see what happens when we build the frames
++        exceptions = []
++        exc_value = e
++        while exc_value:
++            exceptions.append(exc_value)
++            # Use the same logic as the reporter
++            explicit = getattr(exc_value, '__cause__', None)
++            suppress_context = getattr(exc_value, '__suppress_context__', None)
++            implicit = getattr(exc_value, '__context__', None)
++            exc_value = explicit or (None if suppress_context else implicit)
++            if exc_value in exceptions:
++                break
++        
++        print(f"Exceptions collected: {len(exceptions)}")
++        
++        # Now build frames
++        frames = []
++        exc_value = exceptions.pop()
++        tb = e.__traceback__ if not exceptions else exc_value.__traceback__
++        
++        print(f"Starting with exc_value: {exc_value}")
++        print(f"Starting with tb: {tb}")
++        
++        frame_count = 0
++        while tb is not None:
++            print(f"\nProcessing frame {frame_count}:")
++            print(f"  tb: {tb}")
++            print(f"  tb.tb_frame.f_code.co_filename: {tb.tb_frame.f_code.co_filename}")
++            print(f"  tb.tb_frame.f_code.co_name: {tb.tb_frame.f_code.co_name}")
++            print(f"  tb.tb_lineno: {tb.tb_lineno}")
++            
++            # Check if this is the frame we're looking for
++            if tb.tb_frame.f_code.co_filename.endswith('test_traceback_analysis.py') and tb.tb_lineno == 31:
++                print(f"  Found target frame!")
++            
++            tb = tb.tb_next
++            frame_count += 1
++
++if __name__ == '__main__':
++    test_traceback_analysis()
+diff --git a/test_traceback_comparison.py b/test_traceback_comparison.py
+new file mode 100644
+index 0000000000..73700dab77
+--- /dev/null
++++ b/test_traceback_comparison.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_traceback_comparison():
++    """Compare Django's traceback with Python's native traceback"""
++    
++    print("=== Traceback Comparison ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print("Python's native traceback:")
++        import traceback
++        traceback.print_exc()
++        
++        print("\nDjango's debug traceback:")
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        html = reporter.get_traceback_html()
++        
++        # Extract just the traceback part
++        lines = html.split('\n')
++        traceback_start = False
++        traceback_lines = []
++        for line in lines:
++            if 'Traceback (most recent call last):' in line:
++                traceback_start = True
++            if traceback_start:
++                traceback_lines.append(line)
++                if 'Exception Type:' in line:
++                    break
++        
++        for line in traceback_lines:
++            print(line)
++
++if __name__ == '__main__':
++    test_traceback_comparison()
+diff --git a/test_traceback_details.py b/test_traceback_details.py
+new file mode 100644
+index 0000000000..b1dab43543
+--- /dev/null
++++ b/test_traceback_details.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_traceback_details():
++    """Detailed traceback analysis"""
++    
++    print("=== Traceback Details ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Let's check what happens when we manually walk the traceback
++        print("\n=== Manual traceback walking ===")
++        tb = e.__traceback__
++        frame_num = 0
++        while tb is not None:
++            print(f"Frame {frame_num}:")
++            print(f"  filename: {tb.tb_frame.f_code.co_filename}")
++            print(f"  function: {tb.tb_frame.f_code.co_name}")
++            print(f"  lineno: {tb.tb_lineno}")
++            
++            # Check the source code at this line
++            if tb.tb_frame.f_code.co_filename.endswith('test_traceback_details.py'):
++                with open(tb.tb_frame.f_code.co_filename, 'r') as f:
++                    lines = f.readlines()
++                    if tb.tb_lineno <= len(lines):
++                        print(f"  source: {repr(lines[tb.tb_lineno-1].strip())}")
++            
++            tb = tb.tb_next
++            frame_num += 1
++        
++        # Now let's see what Django's reporter does
++        print("\n=== Django reporter analysis ===")
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"Number of frames: {len(frames)}")
++        for i, frame in enumerate(frames):
++            print(f"Frame {i}:")
++            print(f"  filename: {frame['filename']}")
++            print(f"  function: {frame['function']}")
++            print(f"  lineno: {frame['lineno']}")
++            print(f"  pre_context_lineno: {frame['pre_context_lineno']}")
++            print(f"  pre_context count: {len(frame['pre_context'])}")
++            print(f"  context_line: {repr(frame['context_line'])}")
++            print(f"  post_context count: {len(frame['post_context'])}")
++            
++            # Check if any context contains RuntimeError
++            all_context = frame['pre_context'] + [frame['context_line']] + frame['post_context']
++            for j, line in enumerate(all_context):
++                if 'RuntimeError' in line:
++                    context_type = 'pre_context' if j < len(frame['pre_context']) else 'context_line' if j == len(frame['pre_context']) else 'post_context'
++                    context_index = j if j < len(frame['pre_context']) else j - len(frame['pre_context']) - 1 if j > len(frame['pre_context']) else 0
++                    print(f"  *** FOUND RuntimeError in {context_type}[{context_index}]: {repr(line)}")
++
++if __name__ == '__main__':
++    test_traceback_details()
+diff --git a/test_traceback_walking.py b/test_traceback_walking.py
+new file mode 100644
+index 0000000000..dd36895b20
+--- /dev/null
++++ b/test_traceback_walking.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_EXCEPTION_REPORTER_FILTER='django.views.debug.SafeExceptionReporterFilter',
++        DEFAULT_EXCEPTION_REPORTER='django.views.debug.ExceptionReporter',
++    )
++
++django.setup()
++
++from django.views.debug import ExceptionReporter
++
++def test_traceback_walking():
++    """Test how the traceback walking works"""
++    
++    print("=== Traceback Walking Test ===")
++    
++    # This is the exact scenario from the PR description
++    try:
++        try:
++            raise RuntimeError('my error')
++        except Exception as exc:
++            raise ValueError('my new error') from None
++    except ValueError as e:
++        print(f"Exception __suppress_context__: {e.__suppress_context__}")
++        print(f"Exception __cause__: {e.__cause__}")
++        print(f"Exception __context__: {e.__context__}")
++        
++        # Let's manually trace what the current implementation does
++        exceptions = []
++        exc_value = e
++        while exc_value:
++            print(f"Processing exception: {exc_value}")
++            exceptions.append(exc_value)
++            
++            # This is the current implementation
++            explicit = getattr(exc_value, '__cause__', None)
++            suppress_context = getattr(exc_value, '__suppress_context__', None)
++            implicit = getattr(exc_value, '__context__', None)
++            exc_value = explicit or (None if suppress_context else implicit)
++            
++            print(f"  explicit: {explicit}")
++            print(f"  suppress_context: {suppress_context}")
++            print(f"  implicit: {implicit}")
++            print(f"  next_exc_value: {exc_value}")
++            
++            if exc_value in exceptions:
++                print("  Cycle detected!")
++                break
++        
++        print(f"\nFinal exceptions list: {exceptions}")
++        
++        # Create reporter and check frames
++        reporter = ExceptionReporter(None, ValueError, e, e.__traceback__)
++        frames = reporter.get_traceback_frames()
++        
++        print(f"\nNumber of frames: {len(frames)}")
++        print("Frame details:")
++        for i, frame in enumerate(frames):
++            print(f"  Frame {i}:")
++            print(f"    filename: {frame['filename']}")
++            print(f"    function: {frame['function']}")
++            print(f"    lineno: {frame['lineno']}")
++            print(f"    exc_cause: {frame['exc_cause']}")
++
++if __name__ == '__main__':
++    test_traceback_walking()

@@ -1,0 +1,893 @@
+diff --git a/analyze_structure.py b/analyze_structure.py
+new file mode 100644
+index 000000000..db3e8fbb7
+--- /dev/null
++++ b/analyze_structure.py
+@@ -0,0 +1,53 @@
++import numpy as np
++
++print("Analyzing the coefs_paths structure...")
++
++# Based on the code, for the non-multinomial case:
++# coefs_paths gets reshaped to (n_classes, len(folds), len(self.Cs_) * len(l1_ratios_), n_features)
++
++n_classes = 1  # Binary case
++len_folds = 5
++n_cs = 10
++n_l1_ratios = 1
++n_features = 3
++
++# Simulate the original data that would come from _log_reg_scoring_path
++# This would be a flattened array of shape (n_classes * len_folds * n_cs * n_l_ratios, n_features)
++original_coefs = np.random.rand(n_classes * len_folds * n_cs * n_l1_ratios, n_features)
++print(f"original_coefs shape: {original_coefs.shape}")
++
++# This is the reshape that happens in the code
++coefs_paths = np.reshape(
++    original_coefs,
++    (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++)
++print(f"coefs_paths shape: {coefs_paths.shape}")
++
++# Now let's see what happens when we index it
++print(f"coefs_paths[0] shape: {coefs_paths[0].shape}")
++print(f"coefs_paths[0, 0] shape: {coefs_paths[0, 0].shape}")
++
++# Simulate best_indices
++scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++best_indices = np.argmax(scores, axis=1)
++print(f"best_indices shape: {best_indices.shape}")
++
++# Now let's try the indexing
++print("\nTesting the indexing:")
++for i in range(n_classes):
++    for j in range(len_folds):
++        print(f"coefs_paths[{i}, {j}, {best_indices[i, j]}, :] shape: {coefs_paths[i, j, best_indices[i, j], :].shape}")
++
++print("\nNow testing the list comprehension:")
++try:
++    coef_list = []
++    for j in range(len_folds):
++        coef_list.append(coefs_paths[i, j, best_indices[i, j], :])
++    w = np.mean(coef_list, axis=0)
++    print(f"Success! w shape: {w.shape}")
++except Exception as e:
++    print(f"Error: {e}")
++    
++    # Let's debug what coefs_paths[i] actually is
++    print(f"coefs_paths[i] shape: {coefs_paths[i].shape}")
++    print(f"coefs_paths[i] ndim: {coefs_paths[i].ndim}")
+diff --git a/debug_dict.py b/debug_dict.py
+new file mode 100644
+index 000000000..74ac90edb
+--- /dev/null
++++ b/debug_dict.py
+@@ -0,0 +1,60 @@
++import numpy as np
++
++print("Understanding the dictionary structure...")
++
++# The issue is that coefs_paths gets stored in a dictionary
++# Let's simulate this
++
++n_classes = 1
++len_folds = 5
++n_cs = 10
++n_l1_ratios = 1
++n_features = 3
++
++# Original coefs_paths after reshape
++original_coefs = np.random.rand(n_classes * len_folds * n_cs * n_l1_ratios, n_features)
++coefs_paths = np.reshape(
++    original_coefs,
++    (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++)
++
++print(f"Original coefs_paths shape: {coefs_paths.shape}")
++
++# Simulate the classes
++classes = np.array([1])  # Binary case
++scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++
++# Store in dictionary (this is what self.coefs_paths_ = dict(zip(classes, coefs_paths)) does)
++# But wait, coefs_paths is 4D, so we need to split it by class
++coefs_paths_dict = {}
++for i, cls in enumerate(classes):
++    coefs_paths_dict[cls] = coefs_paths[i]
++
++print(f"Dictionary keys: {list(coefs_paths_dict.keys())}")
++for cls in coefs_paths_dict:
++    print(f"coefs_paths_[{cls}] shape: {coefs_paths_dict[cls].shape}")
++
++# Now in the loop, for OvR case:
++cls = 1
++coefs_paths = coefs_paths_dict[cls]
++print(f"In loop, coefs_paths shape: {coefs_paths.shape}")
++
++# Now the indexing
++scores_cls = scores[0]  # For binary case
++best_indices = np.argmax(scores_cls, axis=1)
++print(f"best_indices shape: {best_indices.shape}")
++
++# The problematic indexing
++try:
++    coef_list = []
++    for j in range(len_folds):
++        coef_list.append(coefs_paths[j, best_indices[0, j], :])
++    w = np.mean(coef_list, axis=0)
++    print("Success! w shape:", w.shape)
++except Exception as e:
++    print(f"Error: {e}")
++    
++    # Let's see what coefs_paths[j] is
++    for j in range(len_folds):
++        print(f"coefs_paths[{j}] shape: {coefs_paths[j].shape}")
++        print(f"coefs_paths[{j}] ndim: {coefs_paths[j].ndim}")
+diff --git a/debug_exact.py b/debug_exact.py
+new file mode 100644
+index 000000000..9f1d00a3c
+--- /dev/null
++++ b/debug_exact.py
+@@ -0,0 +1,46 @@
++import numpy as np
++
++# Let's trace through the exact issue step by step
++print("Examining the exact issue...")
++
++# Simulate the exact conditions from the error
++n_classes = 1  # Binary case
++len_folds = 5
++n_cs = 10
++n_l1_ratios = 1
++
++# Create scores that would result from cross-validation
++scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++print(f"scores shape: {scores.shape}")
++
++# This is what np.argmax(scores, axis=1) produces
++best_indices = np.argmax(scores, axis=1)
++print(f"best_indices shape: {best_indices.shape}")
++print(f"best_indices: {best_indices}")
++
++# Simulate coefs_paths structure
++coefs_paths = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios, 3)
++print(f"coefs_paths shape: {coefs_paths.shape}")
++
++# Now let's see what happens when we try to index
++print("\nTesting the indexing:")
++
++# The current code tries:
++try:
++    # For OvR case (which is what we have for binary classification)
++    coef_list = []
++    for j in range(len_folds):
++        coef_list.append(coefs_paths[0, j, best_indices[0, j], :])
++    w = np.mean(coef_list, axis=0)
++    print("Success! w shape:", w.shape)
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"best_indices shape: {best_indices.shape}")
++    print(f"coefs_paths shape: {coefs_paths.shape}")
++    
++    # Let's debug step by step
++    print("\nDebugging step by step:")
++    for j in range(len_folds):
++        print(f"j={j}")
++        print(f"best_indices[0, j] = {best_indices[0, j]}")
++        print(f"coefs_paths[0, j, {best_indices[0, j]}, :] shape = {coefs_paths[0, j, best_indices[0, j], :].shape}")
+diff --git a/debug_indices.py b/debug_indices.py
+new file mode 100644
+index 000000000..630f67c05
+--- /dev/null
++++ b/debug_indices.py
+@@ -0,0 +1,65 @@
++import numpy as np
++
++print("Understanding best_indices structure:")
++
++# Simulate what happens in the code
++n_classes = 1
++len_folds = 5
++n_cs = 10
++n_l1_ratios = 1
++
++# Simulate scores - this has shape (n_classes, len_folds, n_cs * n_l1_ratios)
++scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++print(f"scores shape: {scores.shape}")
++
++# best_indices comes from np.argmax(scores, axis=1)
++# axis=1 means we take the argmax along the second dimension
++best_indices = np.argmax(scores, axis=1)
++print(f"best_indices shape: {best_indices.shape}")
++print(f"best_indices: {best_indices}")
++
++# The issue is that best_indices has shape (n_classes, n_folds)
++# But the code is trying to index it as if it has shape (n_folds,)
++
++print("\nThe current code tries:")
++print("w = np.mean([coefs_paths[:, i, best_indices[i], :] for i in range(len(folds))], axis=0)")
++
++print("\nBut best_indices[i] doesn't work because best_indices has shape (n_classes, n_folds)")
++
++print("\nThe correct approach should be:")
++print("For each class and each fold, we need to get the best index")
++print("best_indices[class_idx, fold_idx] gives the best parameter index for that class and fold")
++
++# Simulate coefs_paths structure
++coefs_paths = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios, 3)
++print(f"coefs_paths shape: {coefs_paths.shape}")
++
++print("\nCorrect indexing for OvR (n_classes=1):")
++# For OvR with n_classes=1, we want the coefficients for class 0 across all folds
++coef_list = []
++for fold_idx in range(len_folds):
++    best_param_idx = best_indices[0, fold_idx]  # Get best parameter index for this fold
++    coef = coefs_paths[0, fold_idx, best_param_idx, :]  # Get coefficients for this fold
++    coef_list.append(coef)
++w = np.mean(coef_list, axis=0)
++print(f"w shape: {w.shape}")
++
++print("\nFor multinomial case (n_classes > 1):")
++# For multinomial, we need to handle each class separately
++n_classes = 3
++scores_multi = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++best_indices_multi = np.argmax(scores_multi, axis=1)
++coefs_paths_multi = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios, 3)
++
++print(f"best_indices_multi shape: {best_indices_multi.shape}")
++
++w_list = []
++for class_idx in range(n_classes):
++    coef_list = []
++    for fold_idx in range(len_folds):
++        best_param_idx = best_indices_multi[class_idx, fold_idx]
++        coef = coefs_paths_multi[class_idx, fold_idx, best_param_idx, :]
++        coef_list.append(coef)
++    w_list.append(np.mean(coef_list, axis=0))
++w = np.array(w_list)
++print(f"w shape: {w.shape}")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 000000000..39a27c0dc
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,84 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++# Monkey patch to debug
++original_fit = LogisticRegressionCV.fit
++
++def debug_fit(self, X, y, sample_weight=None):
++    solver = 'saga'
++    
++    # We'll simulate the key parts that lead to the issue
++    print("X shape:", X.shape)
++    print("y shape:", y.shape)
++    print("unique y:", np.unique(y))
++    
++    # Create some dummy coefs_paths to understand the structure
++    n_classes = 1  # binary case
++    len_folds = 5
++    n_cs = len(self.Cs_)
++    n_l1_ratios = 1  # no elasticnet
++    n_features = X.shape[1]
++    
++    print(f"n_classes: {n_classes}")
++    print(f"len_folds: {len_folds}")
++    print(f"n_cs: {n_cs}")
++    print(f"n_l1_ratios: {n_l1_ratios}")
++    print(f"n_features: {n_features}")
++    
++    # Simulate the reshape that happens in the actual code
++    coefs_paths = np.random.rand(n_classes * len_folds * n_cs * n_l1_ratios, n_features)
++    print("Original coefs_paths shape:", coefs_paths.shape)
++    
++    # This is what happens in the else branch (non-multinomial case)
++    coefs_paths = np.reshape(
++        coefs_paths,
++        (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++    )
++    print("Reshaped coefs_paths shape:", coefs_paths.shape)
++    
++    # This is the problematic line from the error
++    scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++    best_indices = np.argmax(scores, axis=1)
++    print("best_indices shape:", best_indices.shape)
++    print("best_indices:", best_indices)
++    
++    print("\nTrying the problematic indexing:")
++    try:
++        # This is what fails
++        w = np.mean([coefs_paths[:, i, best_indices[i], :]
++                     for i in range(len(folds))], axis=0)
++        print("Success! w shape:", w.shape)
++    except Exception as e:
++        print(f"Error: {e}")
++        print("coefs_paths dimensions:", coefs_paths.ndim)
++        
++        # Let's see what the correct indexing should be
++        print("\nTrying alternative indexing:")
++        try:
++            # For coefs_paths with shape (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++            # and best_indices with shape (n_classes, len_folds)
++            # we need to index as coefs_paths[class_idx, fold_idx, best_idx, :]
++            for class_idx in range(n_classes):
++                for fold_idx in range(len_folds):
++                    print(f"coefs_paths[{class_idx}, {fold_idx}, {best_indices[class_idx, fold_idx]}, :] shape:", 
++                          coefs_paths[class_idx, fold_idx, best_indices[class_idx, fold_idx], :].shape)
++        except Exception as e2:
++            print(f"Alternative also failed: {e2}")
++
++LogisticRegressionCV.fit = debug_fit
++try:
++    LogisticRegressionCV(
++    cv=5,
++    solver='saga',
++    tol=1e-2,
++    refit=False).fit(X, y)
++except Exception as e:
++    print(f"Original error: {e}")
+diff --git a/debug_issue2.py b/debug_issue2.py
+new file mode 100644
+index 000000000..93a35e33a
+--- /dev/null
++++ b/debug_issue2.py
+@@ -0,0 +1,81 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++# Let's examine the actual code path that causes the issue
++print("Examining the problematic code section...")
++
++# Simulate the data structures that would exist at the point of failure
++n_classes = 1  # binary case
++len_folds = 5
++n_cs = 10  # default Cs
++n_l1_ratios = 1  # no elasticnet
++n_features = X.shape[1]
++
++print(f"n_classes: {n_classes}")
++print(f"len_folds: {len_folds}")
++print(f"n_cs: {n_cs}")
++print(f"n_l1_ratios: {n_l1_ratios}")
++print(f"n_features: {n_features}")
++
++# Simulate the reshape that happens in the actual code for non-multinomial case
++# This is from line 2090-2096 in logistic.py
++coefs_paths = np.random.rand(n_classes * len_folds * n_cs * n_l1_ratios, n_features)
++print("Original coefs_paths shape:", coefs_paths.shape)
++
++coefs_paths = np.reshape(
++    coefs_paths,
++    (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++)
++print("Reshaped coefs_paths shape:", coefs_paths.shape)
++
++# Simulate scores
++scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++best_indices = np.argmax(scores, axis=1)
++print("best_indices shape:", best_indices.shape)
++print("best_indices:", best_indices)
++
++print("\nAnalyzing the problematic line:")
++print("coefs_paths shape:", coefs_paths.shape)
++print("best_indices shape:", best_indices.shape)
++
++print("\nTrying the problematic indexing:")
++try:
++    # This is what fails - coefs_paths is 4D, best_indices[i] is scalar
++    # but we're trying to index coefs_paths[:, i, best_indices[i], :]
++    # which means we're using 4 indices: [:, i, best_indices[i], :]
++    result_list = []
++    for i in range(len_folds):
++        result_list.append(coefs_paths[:, i, best_indices[i], :])
++    w = np.mean(result_list, axis=0)
++    print("Success! w shape:", w.shape)
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"coefs_paths.ndim: {coefs_paths.ndim}")
++    
++    print("\nLet's understand the correct indexing:")
++    print("coefs_paths[class_idx, fold_idx, best_idx, feature_idx]")
++    print("best_indices has shape (n_classes, n_folds)")
++    
++    # For binary classification with n_classes=1, best_indices has shape (1, 5)
++    # So best_indices[0, i] gives the best index for fold i
++    print("best_indices[0, :]:", best_indices[0, :])
++    
++    # The correct indexing should be:
++    # coefs_paths[0, i, best_indices[0, i], :] for each fold i
++    print("\nTrying correct indexing:")
++    try:
++        result_list = []
++        for i in range(len_folds):
++            result_list.append(coefs_paths[0, i, best_indices[0, i], :])
++        w = np.mean(result_list, axis=0)
++        print("Success with correct indexing! w shape:", w.shape)
++    except Exception as e2:
++        print(f"Still failed: {e2}")
+diff --git a/final_debug.py b/final_debug.py
+new file mode 100644
+index 000000000..f036ca6b6
+--- /dev/null
++++ b/final_debug.py
+@@ -0,0 +1,47 @@
++import numpy as np
++
++print("Understanding the indexing issue:")
++
++# Simulate binary classification case (the failing case)
++n_classes = 1  # Binary case gets reduced from 2 to 1
++len_folds = 5
++n_cs = 10
++n_l1_ratios = 1
++n_features = 3
++
++# Simulate the data structures after reshaping
++coefs_paths = np.random.rand(n_classes * len_folds * n_cs * n_l1_ratios, n_features)
++coefs_paths = np.reshape(
++    coefs_paths,
++    (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++)
++scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++best_indices = np.argmax(scores, axis=1)
++
++print(f"coefs_paths shape: {coefs_paths.shape}")
++print(f"best_indices shape: {best_indices.shape}")
++print(f"best_indices: {best_indices}")
++
++print("\nThe issue:")
++print("Current code tries: coefs_paths[:, i, best_indices[i], :]")
++print("But coefs_paths is 4D and best_indices is 2D")
++
++print("\nDemonstrating the error:")
++try:
++    coef_list = []
++    for i in range(len_folds):
++        coef_list.append(coefs_paths[:, i, best_indices[i], :])
++    w = np.mean(coef_list, axis=0)
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nThe fix:")
++print("For OvR: coefs_paths[class_idx, fold_idx, best_indices[class_idx, fold_idx], :]")
++print("For multinomial: coefs_paths[0, fold_idx, best_indices[0, fold_idx], :]")
++
++# Test the fix
++coef_list = []
++for i in range(len_folds):
++    coef_list.append(coefs_paths[0, i, best_indices[0, i], :])
++w = np.mean(coef_list, axis=0)
++print(f"Fixed version works! w shape: {w.shape}")
+diff --git a/fix_logistic.py b/fix_logistic.py
+new file mode 100644
+index 000000000..6deaf80aa
+--- /dev/null
++++ b/fix_logistic.py
+@@ -0,0 +1,27 @@
++# Let's implement the correct fix for the LogisticRegressionCV issue
++
++# Read the original file
++with open('/testbed/sklearn/linear_model/logistic.py', 'r') as f:
++    content = f.read()
++
++# Find the problematic section and fix it
++old_code = '''                best_indices_C = best_indices % len(self.Cs_)
++                self.C_.append(np.mean(self.Cs_[best_indices_C]))
++
++                best_indices_l1 = best_indices // len(self.Cs_)
++                self.l1_ratio_.append(np.mean(l1_ratios_[best_indices_l1]))'''
++
++new_code = '''                best_indices_C = best_indices % len(self.Cs_)
++                self.C_.append(np.mean(self.Cs_[best_indices_C]))
++
++                best_indices_l1 = best_indices // len(self.Cs_)
++                self.l1_ratio_.append(np.mean([l1_ratios_[idx] for idx in best_indices_l1]))'''
++
++# Replace the problematic code
++new_content = content.replace(old_code, new_code)
++
++# Write the fixed file
++with open('/testbed/sklearn/linear_model/logistic.py', 'w') as f:
++    f.write(new_content)
++
++print("Fix applied!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..ded414825
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++print("Reproducing the issue...")
++try:
++    LogisticRegressionCV(
++    cv=5,
++    solver='saga', # same error with 'liblinear'
++    tol=1e-2,
++    refit=False).fit(X, y)
++    print("No error - issue might be fixed or conditions different")
++except Exception as e:
++    print(f"Error reproduced: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/sklearn/linear_model/logistic.py b/sklearn/linear_model/logistic.py
+index 1999f1dae..8781f3ca4 100644
+--- a/sklearn/linear_model/logistic.py
++++ b/sklearn/linear_model/logistic.py
+@@ -2171,17 +2171,17 @@ class LogisticRegressionCV(LogisticRegression, BaseEstimator,
+                 # all coefficients corresponding to the best scores.
+                 best_indices = np.argmax(scores, axis=1)
+                 if self.multi_class == 'ovr':
+-                    w = np.mean([coefs_paths[i, best_indices[i], :]
+-                                 for i in range(len(folds))], axis=0)
++                    w = np.mean([coefs_paths[j, best_indices[j], :]
++                                 for j in range(len(folds))], axis=0)
+                 else:
+-                    w = np.mean([coefs_paths[:, i, best_indices[i], :]
+-                                 for i in range(len(folds))], axis=0)
++                    w = np.mean([coefs_paths[j, best_indices[j], :]
++                                 for j in range(len(folds))], axis=0)
+ 
+                 best_indices_C = best_indices % len(self.Cs_)
+                 self.C_.append(np.mean(self.Cs_[best_indices_C]))
+ 
+                 best_indices_l1 = best_indices // len(self.Cs_)
+-                self.l1_ratio_.append(np.mean(l1_ratios_[best_indices_l1]))
++                self.l1_ratio_.append(np.mean([l1_ratios_[idx] for idx in best_indices_l1]))
+ 
+             if multi_class == 'multinomial':
+                 self.C_ = np.tile(self.C_, n_classes)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..491a6014d
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,80 @@
++import numpy as np
++
++# Simulate the data structures
++n_classes = 1  # binary case
++len_folds = 5
++n_cs = 10
++n_l1_ratios = 1
++n_features = 3
++
++# Simulate the reshape that happens in the actual code for non-multinomial case
++coefs_paths = np.random.rand(n_classes * len_folds * n_cs * n_l1_ratios, n_features)
++coefs_paths = np.reshape(
++    coefs_paths,
++    (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++)
++
++# Simulate scores
++scores = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++best_indices = np.argmax(scores, axis=1)
++
++print("coefs_paths shape:", coefs_paths.shape)
++print("best_indices shape:", best_indices.shape)
++print("best_indices:", best_indices)
++
++# The current (broken) code tries:
++print("\nTrying current (broken) indexing:")
++try:
++    # This is what the current code tries to do
++    coef_list = []
++    for i in range(len_folds):
++        coef_list.append(coefs_paths[:, i, best_indices[i], :])
++    w = np.mean(coef_list, axis=0)
++    print("Success! w shape:", w.shape)
++except Exception as e:
++    print(f"Error: {e}")
++
++# The correct indexing should be:
++print("\nTrying correct indexing:")
++try:
++    # Since n_classes=1, we use index 0 for the class dimension
++    coef_list = []
++    for i in range(len_folds):
++        coef_list.append(coefs_paths[0, i, best_indices[0, i], :])
++    w = np.mean(coef_list, axis=0)
++    print("Success! w shape:", w.shape)
++except Exception as e:
++    print(f"Error: {e}")
++
++# Let's also test with multinomial case (n_classes > 1)
++print("\n" + "="*50)
++print("Testing with multinomial case (n_classes=3):")
++
++n_classes = 3
++coefs_paths_multi = np.random.rand(n_classes * len_folds * n_cs * n_l1_ratios, n_features)
++coefs_paths_multi = np.reshape(
++    coefs_paths_multi,
++    (n_classes, len_folds, n_cs * n_l1_ratios, n_features)
++)
++
++scores_multi = np.random.rand(n_classes, len_folds, n_cs * n_l1_ratios)
++best_indices_multi = np.argmax(scores_multi, axis=1)
++
++print("coefs_paths_multi shape:", coefs_paths_multi.shape)
++print("best_indices_multi shape:", best_indices_multi.shape)
++print("best_indices_multi:", best_indices_multi)
++
++# For multinomial, the correct indexing should handle all classes
++print("\nTrying correct indexing for multinomial:")
++try:
++    # For multinomial, we need to handle each class separately
++    w_list = []
++    for class_idx in range(n_classes):
++        coef_list = []
++        for i in range(len_folds):
++            coef_list.append(coefs_paths_multi[class_idx, i, best_indices_multi[class_idx, i], :])
++        w_list.append(np.mean(coef_list, axis=0))
++    w = np.array(w_list)
++    print("Success! w shape:", w.shape)
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/trace_issue.py b/trace_issue.py
+new file mode 100644
+index 000000000..e48649a5d
+--- /dev/null
++++ b/trace_issue.py
+@@ -0,0 +1,234 @@
++import sys
++import sklearn
++from sklearn.linear_model import LogisticRegressionCV
++import numpy as np
++import numbers
++
++np.random.seed(29)
++X = np.random.normal(size=(1000, 3))
++beta = np.random.normal(size=3)
++intercept = np.random.normal(size=None)
++y = np.sign(intercept + X @ beta)
++
++print("Tracing the exact issue...")
++
++# Let's monkey patch the fit method to see what's happening
++original_fit = LogisticRegressionCV.fit
++
++def debug_fit(self, X, y, sample_weight=None):
++    print("="*50)
++    print("DEBUGGING LOGISTIC REGRESSION CV FIT")
++    print("="*50)
++    
++    # Call the original fit but catch the error at the problematic line
++    try:
++        # We'll execute step by step up to the relevant part
++        from sklearn.linear_model.logistic import (_check_solver, _check_multi_class, 
++                                                 _log_reg_scoring_path, _logistic_regression_path)
++        from sklearn.preprocessing import LabelEncoder
++        from sklearn.utils.class_weight import compute_class_weight
++        from sklearn.model_selection import check_cv
++        from sklearn.utils.multiclass import check_classification_targets
++        from sklearn.utils._joblib import Parallel, delayed, effective_n_jobs
++        from sklearn.utils.fixes import _joblib_parallel_args
++        from sklearn.utils import check_random_state
++        from scipy.sparse import issparse
++        
++        solver = _check_solver(self.solver, self.penalty, self.dual)
++
++        if not isinstance(self.max_iter, numbers.Number) or self.max_iter < 0:
++            raise ValueError("Maximum number of iteration must be positive;"
++                             " got (max_iter=%r)" % self.max_iter)
++        if not isinstance(self.tol, numbers.Number) or self.tol < 0:
++            raise ValueError("Tolerance for stopping criteria must be "
++                             "positive; got (tol=%r)" % self.tol)
++        
++        # ... (skip to the relevant part)
++        
++        X, y = check_X_y(X, y, accept_sparse='csr', dtype=np.float64,
++                         order="C",
++                         accept_large_sparse=solver != 'liblinear')
++        check_classification_targets(y)
++
++        class_weight = self.class_weight
++
++        # Encode for string labels
++        label_encoder = LabelEncoder().fit(y)
++        y_encoded = label_encoder.transform(y)
++        if isinstance(class_weight, dict):
++            class_weight = {label_encoder.transform([cls])[0]: v
++                            for cls, v in class_weight.items()}
++
++        # The original class labels
++        classes = self.classes_ = label_encoder.classes_
++        encoded_labels = label_encoder.transform(label_encoder.classes_)
++
++        multi_class = _check_multi_class(self.multi_class, solver,
++                                         len(classes))
++
++        # init cross-validation generator
++        cv = check_cv(self.cv, y_encoded, classifier=True)
++        folds = list(cv.split(X, y_encoded))
++
++        # Use the label encoded classes
++        n_classes = len(encoded_labels)
++
++        if n_classes < 2:
++            raise ValueError("This solver needs samples of at least 2 classes"
++                             " in the data, but the data contains only one"
++                             " class: %r" % classes[0])
++
++        if n_classes == 2:
++            # OvR in case of binary problems is as good as fitting
++            # the higher label
++            n_classes = 1
++            encoded_labels = encoded_labels[1:]
++            classes = classes[1:]
++
++        print(f"n_classes after binary reduction: {n_classes}")
++        print(f"len(folds): {len(folds)}")
++        print(f"self.Cs_: {self.Cs_}")
++        
++        # We need this hack to iterate only once over labels, in the case of
++        # multi_class = multinomial, without changing the value of the labels.
++        if multi_class == 'multinomial':
++            iter_encoded_labels = iter_classes = [None]
++        else:
++            iter_encoded_labels = encoded_labels
++            iter_classes = classes
++
++        print(f"multi_class: {multi_class}")
++        print(f"iter_encoded_labels: {iter_encoded_labels}")
++        
++        # compute the class weights for the entire dataset y
++        if class_weight == "balanced":
++            class_weight = compute_class_weight(class_weight,
++                                                np.arange(len(self.classes_)),
++                                                y_encoded)
++            class_weight = dict(enumerate(class_weight))
++
++        path_func = delayed(_log_reg_scoring_path)
++
++        # The SAG solver releases the GIL so it's more efficient to use
++        # threads for this solver.
++        if self.solver in ['sag', 'saga']:
++            prefer = 'threads'
++        else:
++            prefer = 'processes'
++
++        l1_ratios_ = [None]  # Since we're not using elasticnet
++        
++        fold_coefs_ = Parallel(n_jobs=self.n_jobs, verbose=self.verbose,
++                               **_joblib_parallel_args(prefer=prefer))(
++            path_func(X, y_encoded, train, test, pos_class=label, Cs=self.Cs_,
++                      fit_intercept=self.fit_intercept, penalty=self.penalty,
++                      dual=self.dual, solver=solver, tol=self.tol,
++                      max_iter=self.max_iter, verbose=self.verbose,
++                      class_weight=class_weight, scoring=self.scoring,
++                      multi_class=multi_class,
++                      intercept_scaling=self.intercept_scaling,
++                      random_state=self.random_state,
++                      max_squared_sum=None,
++                      sample_weight=sample_weight,
++                      l1_ratio=l1_ratio_
++                      )
++            for label in iter_encoded_labels
++            for train, test in folds
++            for l1_ratio in l1_ratios_)
++
++        # _log_reg_scoring_path will output different shapes depending on the
++        # multi_class param, so we need to reshape the outputs accordingly.
++        coefs_paths, Cs, scores, n_iter_ = zip(*fold_coefs_)
++        print(f"len(fold_coefs_): {len(fold_coefs_)}")
++        print(f"coefs_paths[0] shape: {coefs_paths[0].shape}")
++        print(f"scores[0] shape: {scores[0].shape}")
++        
++        self.Cs_ = Cs[0]
++        print(f"self.Cs_ shape: {self.Cs_.shape}")
++        
++        if multi_class == 'multinomial':
++            # ... (multinomial case)
++            pass
++        else:
++            print(f"n_classes: {n_classes}")
++            print(f"len(folds): {len(folds)}")
++            print(f"len(self.Cs_): {len(self.Cs_)}")
++            print(f"len(l1_ratios_): {len(l1_ratios_)}")
++            
++            coefs_paths = np.reshape(
++                coefs_paths,
++                (n_classes, len(folds), len(self.Cs_) * len(l1_ratios_),
++                 -1)
++            )
++            print(f"Reshaped coefs_paths shape: {coefs_paths.shape}")
++            
++            self.n_iter_ = np.reshape(
++                n_iter_,
++                (n_classes, len(folds), len(self.Cs_) * len(l1_ratios_))
++            )
++            
++        scores = np.reshape(scores, (n_classes, len(folds), -1))
++        print(f"Reshaped scores shape: {scores.shape}")
++        self.scores_ = dict(zip(classes, scores))
++        self.coefs_paths_ = dict(zip(classes, coefs_paths))
++
++        print(f"self.scores_ keys: {self.scores_.keys()}")
++        print(f"self.coefs_paths_ keys: {self.coefs_paths_.keys()}")
++        
++        # Now let's get to the problematic part
++        for index, (cls, encoded_label) in enumerate(
++                zip(iter_classes, iter_encoded_labels)):
++
++            print(f"\nProcessing class {index}: {cls}")
++            
++            if multi_class == 'ovr':
++                scores = self.scores_[cls]
++                coefs_paths = self.coefs_paths_[cls]
++            else:
++                # For multinomial, all scores are the same across classes
++                scores = scores[0]
++                # coefs_paths will keep its original shape because
++                # logistic_regression_path expects it this way
++
++            print(f"scores shape: {scores.shape}")
++            print(f"coefs_paths shape: {coefs_paths.shape}")
++
++            if not self.refit:
++                # Take the best scores across every fold and the average of
++                # all coefficients corresponding to the best scores.
++                best_indices = np.argmax(scores, axis=1)
++                print(f"best_indices shape: {best_indices.shape}")
++                print(f"best_indices: {best_indices}")
++                
++                print(f"About to try the problematic indexing...")
++                print(f"coefs_paths[:, i, best_indices[i], :] would be tried")
++                
++                # This is where the error occurs
++                if self.multi_class == 'ovr':
++                    print("Using OvR indexing")
++                    w = np.mean([coefs_paths[i, best_indices[i, j], :]
++                                 for j in range(len(folds))], axis=0)
++                else:
++                    print("Using multinomial indexing")
++                    w = np.mean([coefs_paths[0, j, best_indices[0, j], :]
++                                 for j in range(len(folds))], axis=0)
++                    
++                print(f"Success! w shape: {w.shape}")
++                return self
++            
++    except Exception as e:
++        print(f"Error during debugging: {e}")
++        import traceback
++        traceback.print_exc()
++        raise e
++
++LogisticRegressionCV.fit = debug_fit
++
++try:
++    LogisticRegressionCV(
++    cv=5,
++    solver='saga',
++    tol=1e-2,
++    refit=False).fit(X, y)
++except Exception as e:
++    print(f"Final error: {e}")

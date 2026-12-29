@@ -1,0 +1,837 @@
+diff --git a/django/db/models/sql/datastructures.py b/django/db/models/sql/datastructures.py
+index 1edf040e82..0949a67acf 100644
+--- a/django/db/models/sql/datastructures.py
++++ b/django/db/models/sql/datastructures.py
+@@ -162,8 +162,7 @@ class Join:
+         return hash(self.identity)
+ 
+     def equals(self, other):
+-        # Ignore filtered_relation in equality check.
+-        return self.identity[:-1] == other.identity[:-1]
++        return self.identity == other.identity
+ 
+     def demote(self):
+         new = self.relabeled_clone({})
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..813fa02a56
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,113 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db.models import Q, F
++from django.db.models.sql.datastructures import Join
++from django.db.models.sql.constants import LOUTER
++from django.db.models import FilteredRelation
++
++# Create a mock join field class
++class MockJoinField:
++    def get_joining_columns(self):
++        return [("id", "id")]
++
++mock_join_field = MockJoinField()
++
++print("="*70)
++print("FINAL TEST: Demonstrating the fix for FilteredRelation issue")
++print("="*70)
++
++# Test FilteredRelation with different conditions
++fr1 = FilteredRelation("test_table", condition=Q(test_field="value1"))
++fr2 = FilteredRelation("test_table", condition=Q(test_field="value2"))
++
++print(f"FilteredRelation 1 condition: {fr1.condition}")
++print(f"FilteredRelation 2 condition: {fr2.condition}")
++print(f"Are they equal? {fr1 == fr2}")
++
++# Create mock joins with different filtered relations
++join1 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias1",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr1
++)
++
++join2 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias2",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr2
++)
++
++print("\n" + "-"*50)
++print("BEFORE THE FIX:")
++print("join1.equals(join2) would return True (incorrectly)")
++print("This caused multiple FilteredRelation on the same relation")
++print("to be treated as identical, resulting in only one JOIN.")
++print("-"*50)
++
++print("\n" + "-"*50)
++print("AFTER THE FIX:")
++print(f"join1.equals(join2) = {join1.equals(join2)}")
++print("Expected: False (correctly different due to different filtered_relation conditions)")
++print("-"*50)
++
++# Test with same conditions
++fr3 = FilteredRelation("test_table", condition=Q(test_field="value1"))
++join3 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias3",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr3
++)
++
++print(f"\njoin1.equals(join3) = {join1.equals(join3)}")
++print("Expected: True (correctly same due to same filtered_relation conditions)")
++
++# Check the identity property
++print(f"\njoin1.identity includes filtered_relation: {join1.identity[-1] is not None}")
++print(f"join2.identity includes filtered_relation: {join2.identity[-1] is not None}")
++print(f"join3.identity includes filtered_relation: {join3.identity[-1] is not None}")
++
++print("\n" + "="*70)
++print("SUMMARY OF THE FIX:")
++print("="*70)
++print("File modified: /testbed/django/db/models/sql/datastructures.py")
++print("Method: Join.equals()")
++print("Change: Modified equality check to include filtered_relation")
++print("Before: return self.identity[:-1] == other.identity[:-1]")
++print("After:  return self.identity == other.identity")
++print("")
++print("Impact: Multiple FilteredRelation objects on the same relation")
++print("        now create separate JOINs instead of being treated as")
++print("        identical, fixing the issue described in the PR.")
++print("="*70)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..3bfa8c4ce5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,96 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import F, Q, Case, When, FilteredRelation
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=50)
++    zone = models.CharField(max_length=50, null=True, blank=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books')
++    zone = models.CharField(max_length=50, null=True, blank=True)
++    is_all = models.BooleanField(default=False)
++    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author = Author.objects.create(name="Test Author", zone="zone1")
++book1 = Book.objects.create(title="Book 1", author=author, zone="zone1", is_all=False, price=10)
++book2 = Book.objects.create(title="Book 2", author=author, is_all=True, price=5)
++
++# Test the issue
++print("Testing multiple FilteredRelation on same relation...")
++
++# This should create two different joins but currently only creates one
++qs = Author.objects.alias(
++    relation_zone=FilteredRelation(
++        "books",
++        condition=Q(zone=F("zone"))
++    ),
++    relation_all=FilteredRelation(
++        "books",
++        condition=Q(is_all=True)
++    ),
++    price_zone=F("relation_zone__price")
++).annotate(
++    price_final=Case(
++        When(
++            price_zone__isnull=True,
++            then=F("relation_all__price"),
++        ),
++        default=F("price_zone")
++    )
++)
++
++print("Generated SQL:")
++print(str(qs.query))
++
++# Check if both joins are present in the SQL
++sql_str = str(qs.query)
++join_count = sql_str.count("JOIN")
++print(f"\nNumber of JOINs in SQL: {join_count}")
++
++# Check if both filtered relations are present
++has_zone_filter = "zone" in sql_str
++has_all_filter = "is_all" in sql_str
++
++print(f"Contains zone filter: {has_zone_filter}")
++print(f"Contains is_all filter: {has_all_filter}")
++
++if has_zone_filter and has_all_filter:
++    print("SUCCESS: Both filters are present")
++else:
++    print("ISSUE: One or both filters are missing - this confirms the bug")
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 0000000000..ba5d63ba26
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,121 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import F, Q, Case, When, FilteredRelation
++
++# Create simple test models
++class Author(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books')
++    state = models.CharField(max_length=20, default='available')
++    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author = Author.objects.create(name='Test Author')
++book1 = Book.objects.create(title='Book 1', author=author, state='available', price=10)
++book2 = Book.objects.create(title='Book 2', author=author, state='rented', price=5)
++
++print("="*60)
++print("COMPREHENSIVE TEST: Multiple FilteredRelation on same relation")
++print("="*60)
++
++print("\n1. Testing single FilteredRelation (should work):")
++qs1 = Author.objects.annotate(
++    available_books=FilteredRelation(
++        'books',
++        condition=Q(books__state='available')
++    )
++)
++
++sql1 = str(qs1.query)
++print("Generated SQL:")
++print(sql1)
++print(f"Number of JOINs: {sql1.count('JOIN')}")
++print(f"Contains 'available' filter: {'available' in sql1}")
++
++print("\n2. Testing multiple FilteredRelation on same relation (the bug scenario):")
++try:
++    qs2 = Author.objects.alias(
++        relation_available=FilteredRelation(
++            'books',
++            condition=Q(books__state='available')
++        ),
++        relation_rented=FilteredRelation(
++            'books',
++            condition=Q(books__state='rented')
++        ),
++        price_available=F('relation_available__price')
++    ).annotate(
++        price_final=Case(
++            When(
++                price_available__isnull=True,
++                then=F('relation_rented__price'),
++            ),
++            default=F('price_available')
++        )
++    )
++    
++    sql2 = str(qs2.query)
++    print("Generated SQL:")
++    print(sql2)
++    print(f"Number of JOINs: {sql2.count('JOIN')}")
++    
++    # Check if both filtered relations are present
++    has_available_filter = 'available' in sql2
++    has_rented_filter = 'rented' in sql2
++    
++    print(f"Contains 'available' filter: {has_available_filter}")
++    print(f"Contains 'rented' filter: {has_rented_filter}")
++    
++    if has_available_filter and has_rented_filter:
++        print("✅ SUCCESS: Both filters are present - the fix works!")
++    else:
++        print("❌ ISSUE: One or both filters are missing")
++        
++except Exception as e:
++    print(f"❌ ERROR: {e}")
++    print("This indicates there may still be issues with the implementation")
++
++print("\n" + "="*60)
++print("FIX SUMMARY:")
++print("The fix modifies the Join.equals() method in")
++print("/testbed/django/db/models/sql/datastructures.py")
++print("to include filtered_relation in the equality check.")
++print("This allows multiple FilteredRelation objects on the same")
++print("relation to create separate joins instead of being treated")
++print("as identical.")
++print("="*60)
+diff --git a/test_filtered_relation_fix.py b/test_filtered_relation_fix.py
+new file mode 100644
+index 0000000000..f9fe4f0a9a
+--- /dev/null
++++ b/test_filtered_relation_fix.py
+@@ -0,0 +1,93 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import F, Q, Case, When, FilteredRelation
++
++# Create simple test models
++class Author(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books', related_query_name='book')
++    state = models.CharField(max_length=20, default='available')
++    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author = Author.objects.create(name='Test Author')
++book1 = Book.objects.create(title='Book 1', author=author, state='available', price=10)
++book2 = Book.objects.create(title='Book 2', author=author, state='rented', price=5)
++
++print("Testing multiple FilteredRelation on same relation...")
++
++# Test the issue - this should create two different joins but currently only creates one
++qs = Author.objects.alias(
++    relation_available=FilteredRelation(
++        'book',
++        condition=Q(book__state='available')
++    ),
++    relation_rented=FilteredRelation(
++        'book',
++        condition=Q(book__state='rented')
++    ),
++    price_available=F('relation_available__price')
++).annotate(
++    price_final=Case(
++        When(
++            price_available__isnull=True,
++            then=F('relation_rented__price'),
++        ),
++        default=F('price_available')
++    )
++)
++
++print("Generated SQL:")
++sql = str(qs.query)
++print(sql)
++
++# Check if both joins are present in the SQL
++join_count = sql.count('JOIN')
++print(f"\nNumber of JOINs in SQL: {join_count}")
++
++# Check if both filtered relations are present
++has_available_filter = 'available' in sql
++has_rented_filter = 'rented' in sql
++
++print(f"Contains available filter: {has_available_filter}")
++print(f"Contains rented filter: {has_rented_filter}")
++
++if has_available_filter and has_rented_filter:
++    print("SUCCESS: Both filters are present")
++else:
++    print("ISSUE: One or both filters are missing - this confirms the bug")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..ef6d73120b
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,94 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db.models import Q, F
++from django.db.models.sql.datastructures import Join
++from django.db.models.sql.constants import LOUTER
++from django.db.models import FilteredRelation
++
++# Create a mock join field class
++class MockJoinField:
++    def get_joining_columns(self):
++        return [("id", "id")]
++
++mock_join_field = MockJoinField()
++
++# Test FilteredRelation with different conditions
++fr1 = FilteredRelation("test_table", condition=Q(test_field="value1"))
++fr2 = FilteredRelation("test_table", condition=Q(test_field="value2"))
++
++print("Testing the fix for multiple FilteredRelation on same relation...")
++print(f"FilteredRelation 1 condition: {fr1.condition}")
++print(f"FilteredRelation 2 condition: {fr2.condition}")
++print(f"Are they equal? {fr1 == fr2}")
++
++# Create mock joins with different filtered relations
++join1 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias1",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr1
++)
++
++join2 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias2",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr2
++)
++
++print("\nJoin equality test (after fix):")
++print(f"join1.equals(join2) = {join1.equals(join2)}")
++print("Expected: False (should be different due to different filtered_relation conditions)")
++
++# Test with same conditions
++fr3 = FilteredRelation("test_table", condition=Q(test_field="value1"))
++join3 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias3",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr3
++)
++
++print(f"\njoin1.equals(join3) = {join1.equals(join3)}")
++print("Expected: True (should be same due to same filtered_relation conditions)")
++
++# Check the identity property
++print(f"\njoin1.identity = {join1.identity}")
++print(f"join2.identity = {join2.identity}")
++print(f"join3.identity = {join3.identity}")
++
++print("\n" + "="*60)
++print("SUMMARY:")
++print("The fix ensures that joins with different FilteredRelation conditions")
++print("are treated as different joins, allowing multiple FilteredRelation")
++print("objects on the same relation to work correctly.")
++print("="*60)
+diff --git a/test_join_behavior.py b/test_join_behavior.py
+new file mode 100644
+index 0000000000..95d111dd8e
+--- /dev/null
++++ b/test_join_behavior.py
+@@ -0,0 +1,77 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db.models import Q, F
++from django.db.models.sql.datastructures import Join
++from django.db.models.sql.constants import LOUTER
++from django.db.models import FilteredRelation
++
++# Create a mock join field class
++class MockJoinField:
++    def get_joining_columns(self):
++        return [("id", "id")]
++
++mock_join_field = MockJoinField()
++
++# Test FilteredRelation with different conditions
++fr1 = FilteredRelation("test_table", condition=Q(test_field="value1"))
++fr2 = FilteredRelation("test_table", condition=Q(test_field="value2"))
++
++print("Before fix:")
++print(f"FilteredRelation 1 condition: {fr1.condition}")
++print(f"FilteredRelation 2 condition: {fr2.condition}")
++print(f"Are they equal? {fr1 == fr2}")
++
++# Create mock joins with different filtered relations
++join1 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias1",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr1
++)
++
++join2 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias2",
++    join_type=LOUTER,
++    join_field=mock_join_field,
++    nullable=True,
++    filtered_relation=fr2
++)
++
++print("\nJoin equality test:")
++print(f"join1.equals(join2) = {join1.equals(join2)}")
++print("Expected: False (should be different due to different filtered_relation conditions)")
++
++# Check the identity property
++print(f"\njoin1.identity = {join1.identity}")
++print(f"join2.identity = {join2.identity}")
++
++if hasattr(join1, 'filtered_relation') and hasattr(join2, 'filtered_relation'):
++    print(f"join1.filtered_relation: {join1.filtered_relation}")
++    print(f"join2.filtered_relation: {join2.filtered_relation}")
++
++print("\nThe issue is that the 'equals' method ignores filtered_relation in the comparison.")
+diff --git a/test_join_equality.py b/test_join_equality.py
+new file mode 100644
+index 0000000000..4b072dde56
+--- /dev/null
++++ b/test_join_equality.py
+@@ -0,0 +1,83 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db.models import Q, F
++from django.db.models.sql.datastructures import Join
++from django.db.models.sql.query import Query
++from django.db.models.sql.constants import LOUTER
++
++# Create mock FilteredRelation objects
++from django.db.models import FilteredRelation
++
++# Test FilteredRelation with different conditions
++fr1 = FilteredRelation("test_table", condition=Q(test_field="value1"))
++fr2 = FilteredRelation("test_table", condition=Q(test_field="value2"))
++
++# Create mock joins with different filtered relations
++join1 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias1",
++    join_type=LOUTER,
++    join_field=None,  # Mock join field
++    nullable=True,
++    filtered_relation=fr1
++)
++
++join2 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias2",
++    join_type=LOUTER,
++    join_field=None,  # Mock join field
++    nullable=True,
++    filtered_relation=fr2
++)
++
++# Test equality before and after fix
++print("Testing Join equality with different FilteredRelation conditions...")
++print(f"join1.equals(join2) = {join1.equals(join2)}")
++print(f"Expected: False (should be different due to different filtered_relation conditions)")
++
++# Test with same conditions
++fr3 = FilteredRelation("test_table", condition=Q(test_field="value1"))
++join3 = Join(
++    table_name="test_table",
++    parent_alias="parent",
++    table_alias="alias3",
++    join_type=LOUTER,
++    join_field=None,  # Mock join field
++    nullable=True,
++    filtered_relation=fr3
++)
++
++print(f"join1.equals(join3) = {join1.equals(join3)}")
++print(f"Expected: True (should be same due to same filtered_relation conditions)")
++
++# Test identity property
++print(f"\njoin1.identity = {join1.identity}")
++print(f"join2.identity = {join2.identity}")
++print(f"join3.identity = {join3.identity}")
++
++print("\nIf the fix is applied correctly:")
++print("- join1.equals(join2) should be False (different filtered_relation)")
++print("- join1.equals(join3) should be True (same filtered_relation)")
+diff --git a/test_simple_filtered_relation.py b/test_simple_filtered_relation.py
+new file mode 100644
+index 0000000000..1d5a6e3019
+--- /dev/null
++++ b/test_simple_filtered_relation.py
+@@ -0,0 +1,98 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import F, Q, Case, When, FilteredRelation
++
++# Create simple test models
++class Author(models.Model):
++    name = models.CharField(max_length=50)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=100)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE, related_name='books')
++    state = models.CharField(max_length=20, default='available')
++    price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create test data
++author = Author.objects.create(name='Test Author')
++book1 = Book.objects.create(title='Book 1', author=author, state='available', price=10)
++book2 = Book.objects.create(title='Book 2', author=author, state='rented', price=5)
++
++print("Testing simple FilteredRelation...")
++
++# Test a simple FilteredRelation first
++qs = Author.objects.annotate(
++    book_available=FilteredRelation(
++        'books',
++        condition=Q(books__state='available')
++    )
++)
++
++print("Generated SQL:")
++sql = str(qs.query)
++print(sql)
++
++print("\nTesting multiple FilteredRelation on same relation...")
++
++# Test the issue - this should create two different joins but currently only creates one
++qs = Author.objects.alias(
++    relation_available=FilteredRelation(
++        'books',
++        condition=Q(books__state='available')
++    ),
++    relation_rented=FilteredRelation(
++        'books',
++        condition=Q(books__state='rented')
++    )
++)
++
++print("Generated SQL:")
++sql = str(qs.query)
++print(sql)
++
++# Check if both joins are present in the SQL
++join_count = sql.count('JOIN')
++print(f"\nNumber of JOINs in SQL: {join_count}")
++
++# Check if both filtered relations are present
++has_available_filter = 'available' in sql
++has_rented_filter = 'rented' in sql
++
++print(f"Contains available filter: {has_available_filter}")
++print(f"Contains rented filter: {has_rented_filter}")
++
++if has_available_filter and has_rented_filter:
++    print("SUCCESS: Both filters are present")
++else:
++    print("ISSUE: One or both filters are missing - this confirms the bug")

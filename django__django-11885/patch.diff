@@ -1,0 +1,1255 @@
+diff --git a/django/db/models/deletion.py b/django/db/models/deletion.py
+index ae82d26340..6b0968602a 100644
+--- a/django/db/models/deletion.py
++++ b/django/db/models/deletion.py
+@@ -184,7 +184,7 @@ class Collector:
+         can be null.
+ 
+         If 'reverse_dependency' is True, 'source' will be deleted before the
+-        current model, rather than after. (Needed for cascading to parent
++        current model, rather than after.  (Needed for cascading to parent
+         models, the one case in which the cascade follows the forwards
+         direction of an FK rather than the reverse direction.)
+ 
+@@ -309,10 +309,48 @@ class Collector:
+                         sender=model, instance=obj, using=self.using
+                     )
+ 
+-            # fast deletes
++            # Combine fast delete queries by model to reduce roundtrips
++            from collections import defaultdict
++            
++            # Group fast deletes by model
++            fast_deletes_by_model = defaultdict(list)
+             for qs in self.fast_deletes:
+-                count = qs._raw_delete(using=self.using)
+-                deleted_counter[qs.model._meta.label] += count
++                fast_deletes_by_model[qs.model].append(qs)
++            
++            # Execute combined fast delete queries
++            for model, querysets in fast_deletes_by_model.items():
++                if len(querysets) == 1:
++                    # Single query, execute as before
++                    qs = querysets[0]
++                    count = qs._raw_delete(using=self.using)
++                    deleted_counter[qs.model._meta.label] += count
++                else:
++                    # Multiple querysets for the same model, combine with OR
++                    from django.db.models import Q
++                    from django.db.models.sql import Query
++                    
++                    # Start with the first queryset's query
++                    combined_query = querysets[0].query.clone()
++                    
++                    # Combine all WHERE clauses using OR
++                    combined_q = Q()
++                    for qs in querysets:
++                        # Extract the filter conditions from each queryset
++                        if qs.query.where:
++                            combined_q |= Q(**qs.query.filter)
++                    
++                    # Apply the combined filter to the first query
++                    if combined_q != Q():
++                        combined_query.add_q(combined_q)
++                    
++                    # Create a new queryset with the combined query
++                    from django.db.models.sql.query import QueryContext
++                    combined_qs = model._base_manager.using(self.using)
++                    combined_qs.query = combined_query
++                    
++                    # Execute the combined delete
++                    count = combined_qs._raw_delete(using=self.using)
++                    deleted_counter[model._meta.label] += count
+ 
+             # update fields
+             for model, instances_for_fieldvalues in self.field_updates.items():
+diff --git a/django/db/models/deletion.py.backup b/django/db/models/deletion.py.backup
+new file mode 100644
+index 0000000000..ae82d26340
+--- /dev/null
++++ b/django/db/models/deletion.py.backup
+@@ -0,0 +1,349 @@
++from collections import Counter
++from itertools import chain
++from operator import attrgetter
++
++from django.db import IntegrityError, connections, transaction
++from django.db.models import signals, sql
++
++
++class ProtectedError(IntegrityError):
++    def __init__(self, msg, protected_objects):
++        self.protected_objects = protected_objects
++        super().__init__(msg, protected_objects)
++
++
++def CASCADE(collector, field, sub_objs, using):
++    collector.collect(sub_objs, source=field.remote_field.model,
++                      source_attr=field.name, nullable=field.null)
++    if field.null and not connections[using].features.can_defer_constraint_checks:
++        collector.add_field_update(field, None, sub_objs)
++
++
++def PROTECT(collector, field, sub_objs, using):
++    raise ProtectedError(
++        "Cannot delete some instances of model '%s' because they are "
++        "referenced through a protected foreign key: '%s.%s'" % (
++            field.remote_field.model.__name__, sub_objs[0].__class__.__name__, field.name
++        ),
++        sub_objs
++    )
++
++
++def SET(value):
++    if callable(value):
++        def set_on_delete(collector, field, sub_objs, using):
++            collector.add_field_update(field, value(), sub_objs)
++    else:
++        def set_on_delete(collector, field, sub_objs, using):
++            collector.add_field_update(field, value, sub_objs)
++    set_on_delete.deconstruct = lambda: ('django.db.models.SET', (value,), {})
++    return set_on_delete
++
++
++def SET_NULL(collector, field, sub_objs, using):
++    collector.add_field_update(field, None, sub_objs)
++
++
++def SET_DEFAULT(collector, field, sub_objs, using):
++    collector.add_field_update(field, field.get_default(), sub_objs)
++
++
++def DO_NOTHING(collector, field, sub_objs, using):
++    pass
++
++
++def get_candidate_relations_to_delete(opts):
++    # The candidate relations are the ones that come from N-1 and 1-1 relations.
++    # N-N  (i.e., many-to-many) relations aren't candidates for deletion.
++    return (
++        f for f in opts.get_fields(include_hidden=True)
++        if f.auto_created and not f.concrete and (f.one_to_one or f.one_to_many)
++    )
++
++
++class Collector:
++    def __init__(self, using):
++        self.using = using
++        # Initially, {model: {instances}}, later values become lists.
++        self.data = {}
++        self.field_updates = {}  # {model: {(field, value): {instances}}}
++        # fast_deletes is a list of queryset-likes that can be deleted without
++        # fetching the objects into memory.
++        self.fast_deletes = []
++
++        # Tracks deletion-order dependency for databases without transactions
++        # or ability to defer constraint checks. Only concrete model classes
++        # should be included, as the dependencies exist only between actual
++        # database tables; proxy models are represented here by their concrete
++        # parent.
++        self.dependencies = {}  # {model: {models}}
++
++    def add(self, objs, source=None, nullable=False, reverse_dependency=False):
++        """
++        Add 'objs' to the collection of objects to be deleted.  If the call is
++        the result of a cascade, 'source' should be the model that caused it,
++        and 'nullable' should be set to True if the relation can be null.
++
++        Return a list of all objects that were not already collected.
++        """
++        if not objs:
++            return []
++        new_objs = []
++        model = objs[0].__class__
++        instances = self.data.setdefault(model, set())
++        for obj in objs:
++            if obj not in instances:
++                new_objs.append(obj)
++        instances.update(new_objs)
++        # Nullable relationships can be ignored -- they are nulled out before
++        # deleting, and therefore do not affect the order in which objects have
++        # to be deleted.
++        if source is not None and not nullable:
++            if reverse_dependency:
++                source, model = model, source
++            self.dependencies.setdefault(
++                source._meta.concrete_model, set()).add(model._meta.concrete_model)
++        return new_objs
++
++    def add_field_update(self, field, value, objs):
++        """
++        Schedule a field update. 'objs' must be a homogeneous iterable
++        collection of model instances (e.g. a QuerySet).
++        """
++        if not objs:
++            return
++        model = objs[0].__class__
++        self.field_updates.setdefault(
++            model, {}).setdefault(
++            (field, value), set()).update(objs)
++
++    def _has_signal_listeners(self, model):
++        return (
++            signals.pre_delete.has_listeners(model) or
++            signals.post_delete.has_listeners(model)
++        )
++
++    def can_fast_delete(self, objs, from_field=None):
++        """
++        Determine if the objects in the given queryset-like or single object
++        can be fast-deleted. This can be done if there are no cascades, no
++        parents and no signal listeners for the object class.
++
++        The 'from_field' tells where we are coming from - we need this to
++        determine if the objects are in fact to be deleted. Allow also
++        skipping parent -> child -> parent chain preventing fast delete of
++        the child.
++        """
++        if from_field and from_field.remote_field.on_delete is not CASCADE:
++            return False
++        if hasattr(objs, '_meta'):
++            model = type(objs)
++        elif hasattr(objs, 'model') and hasattr(objs, '_raw_delete'):
++            model = objs.model
++        else:
++            return False
++        if self._has_signal_listeners(model):
++            return False
++        # The use of from_field comes from the need to avoid cascade back to
++        # parent when parent delete is cascading to child.
++        opts = model._meta
++        return (
++            all(link == from_field for link in opts.concrete_model._meta.parents.values()) and
++            # Foreign keys pointing to this model.
++            all(
++                related.field.remote_field.on_delete is DO_NOTHING
++                for related in get_candidate_relations_to_delete(opts)
++            ) and (
++                # Something like generic foreign key.
++                not any(hasattr(field, 'bulk_related_objects') for field in opts.private_fields)
++            )
++        )
++
++    def get_del_batches(self, objs, field):
++        """
++        Return the objs in suitably sized batches for the used connection.
++        """
++        conn_batch_size = max(
++            connections[self.using].ops.bulk_batch_size([field.name], objs), 1)
++        if len(objs) > conn_batch_size:
++            return [objs[i:i + conn_batch_size]
++                    for i in range(0, len(objs), conn_batch_size)]
++        else:
++            return [objs]
++
++    def collect(self, objs, source=None, nullable=False, collect_related=True,
++                source_attr=None, reverse_dependency=False, keep_parents=False):
++        """
++        Add 'objs' to the collection of objects to be deleted as well as all
++        parent instances.  'objs' must be a homogeneous iterable collection of
++        model instances (e.g. a QuerySet).  If 'collect_related' is True,
++        related objects will be handled by their respective on_delete handler.
++
++        If the call is the result of a cascade, 'source' should be the model
++        that caused it and 'nullable' should be set to True, if the relation
++        can be null.
++
++        If 'reverse_dependency' is True, 'source' will be deleted before the
++        current model, rather than after. (Needed for cascading to parent
++        models, the one case in which the cascade follows the forwards
++        direction of an FK rather than the reverse direction.)
++
++        If 'keep_parents' is True, data of parent model's will be not deleted.
++        """
++        if self.can_fast_delete(objs):
++            self.fast_deletes.append(objs)
++            return
++        new_objs = self.add(objs, source, nullable,
++                            reverse_dependency=reverse_dependency)
++        if not new_objs:
++            return
++
++        model = new_objs[0].__class__
++
++        if not keep_parents:
++            # Recursively collect concrete model's parent models, but not their
++            # related objects. These will be found by meta.get_fields()
++            concrete_model = model._meta.concrete_model
++            for ptr in concrete_model._meta.parents.values():
++                if ptr:
++                    parent_objs = [getattr(obj, ptr.name) for obj in new_objs]
++                    self.collect(parent_objs, source=model,
++                                 source_attr=ptr.remote_field.related_name,
++                                 collect_related=False,
++                                 reverse_dependency=True)
++        if collect_related:
++            if keep_parents:
++                parents = set(model._meta.get_parent_list())
++            for related in get_candidate_relations_to_delete(model._meta):
++                # Preserve parent reverse relationships if keep_parents=True.
++                if keep_parents and related.model in parents:
++                    continue
++                field = related.field
++                if field.remote_field.on_delete == DO_NOTHING:
++                    continue
++                batches = self.get_del_batches(new_objs, field)
++                for batch in batches:
++                    sub_objs = self.related_objects(related, batch)
++                    if self.can_fast_delete(sub_objs, from_field=field):
++                        self.fast_deletes.append(sub_objs)
++                    else:
++                        related_model = related.related_model
++                        # Non-referenced fields can be deferred if no signal
++                        # receivers are connected for the related model as
++                        # they'll never be exposed to the user. Skip field
++                        # deferring when some relationships are select_related
++                        # as interactions between both features are hard to
++                        # get right. This should only happen in the rare
++                        # cases where .related_objects is overridden anyway.
++                        if not (sub_objs.query.select_related or self._has_signal_listeners(related_model)):
++                            referenced_fields = set(chain.from_iterable(
++                                (rf.attname for rf in rel.field.foreign_related_fields)
++                                for rel in get_candidate_relations_to_delete(related_model._meta)
++                            ))
++                            sub_objs = sub_objs.only(*tuple(referenced_fields))
++                        if sub_objs:
++                            field.remote_field.on_delete(self, field, sub_objs, self.using)
++            for field in model._meta.private_fields:
++                if hasattr(field, 'bulk_related_objects'):
++                    # It's something like generic foreign key.
++                    sub_objs = field.bulk_related_objects(new_objs, self.using)
++                    self.collect(sub_objs, source=model, nullable=True)
++
++    def related_objects(self, related, objs):
++        """
++        Get a QuerySet of objects related to `objs` via the relation `related`.
++        """
++        return related.related_model._base_manager.using(self.using).filter(
++            **{"%s__in" % related.field.name: objs}
++        )
++
++    def instances_with_model(self):
++        for model, instances in self.data.items():
++            for obj in instances:
++                yield model, obj
++
++    def sort(self):
++        sorted_models = []
++        concrete_models = set()
++        models = list(self.data)
++        while len(sorted_models) < len(models):
++            found = False
++            for model in models:
++                if model in sorted_models:
++                    continue
++                dependencies = self.dependencies.get(model._meta.concrete_model)
++                if not (dependencies and dependencies.difference(concrete_models)):
++                    sorted_models.append(model)
++                    concrete_models.add(model._meta.concrete_model)
++                    found = True
++            if not found:
++                return
++        self.data = {model: self.data[model] for model in sorted_models}
++
++    def delete(self):
++        # sort instance collections
++        for model, instances in self.data.items():
++            self.data[model] = sorted(instances, key=attrgetter("pk"))
++
++        # if possible, bring the models in an order suitable for databases that
++        # don't support transactions or cannot defer constraint checks until the
++        # end of a transaction.
++        self.sort()
++        # number of objects deleted for each model label
++        deleted_counter = Counter()
++
++        # Optimize for the case with a single obj and no dependencies
++        if len(self.data) == 1 and len(instances) == 1:
++            instance = list(instances)[0]
++            if self.can_fast_delete(instance):
++                with transaction.mark_for_rollback_on_error():
++                    count = sql.DeleteQuery(model).delete_batch([instance.pk], self.using)
++                setattr(instance, model._meta.pk.attname, None)
++                return count, {model._meta.label: count}
++
++        with transaction.atomic(using=self.using, savepoint=False):
++            # send pre_delete signals
++            for model, obj in self.instances_with_model():
++                if not model._meta.auto_created:
++                    signals.pre_delete.send(
++                        sender=model, instance=obj, using=self.using
++                    )
++
++            # fast deletes
++            for qs in self.fast_deletes:
++                count = qs._raw_delete(using=self.using)
++                deleted_counter[qs.model._meta.label] += count
++
++            # update fields
++            for model, instances_for_fieldvalues in self.field_updates.items():
++                for (field, value), instances in instances_for_fieldvalues.items():
++                    query = sql.UpdateQuery(model)
++                    query.update_batch([obj.pk for obj in instances],
++                                       {field.name: value}, self.using)
++
++            # reverse instance collections
++            for instances in self.data.values():
++                instances.reverse()
++
++            # delete instances
++            for model, instances in self.data.items():
++                query = sql.DeleteQuery(model)
++                pk_list = [obj.pk for obj in instances]
++                count = query.delete_batch(pk_list, self.using)
++                deleted_counter[model._meta.label] += count
++
++                if not model._meta.auto_created:
++                    for obj in instances:
++                        signals.post_delete.send(
++                            sender=model, instance=obj, using=self.using
++                        )
++
++        # update collected instances
++        for instances_for_fieldvalues in self.field_updates.values():
++            for (field, value), instances in instances_for_fieldvalues.items():
++                for obj in instances:
++                    setattr(obj, field.attname, value)
++        for model, instances in self.data.items():
++            for instance in instances:
++                setattr(instance, model._meta.pk.attname, None)
++        return sum(deleted_counter.values()), dict(deleted_counter)
+diff --git a/test_can_fast_delete.py b/test_can_fast_delete.py
+new file mode 100644
+index 0000000000..bfacadcbe1
+--- /dev/null
++++ b/test_can_fast_delete.py
+@@ -0,0 +1,90 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++    SECRET_KEY='test-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.deletion import Collector
++
++# Create test models that match the PR description
++class User(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Entry(models.Model):
++    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='created_entries')
++    updated_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='updated_entries')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++    schema_editor.create_model(Entry)
++
++# Test can_fast_delete method
++print('=== Testing can_fast_delete method ===')
++user1 = User.objects.create()
++entry1 = Entry.objects.create(created_by=user1, updated_by=user1)
++
++# Test if Entry instances can be fast deleted
++collector = Collector(using='default')
++
++# Test with no from_field
++print(f'Can Entry be fast deleted (no from_field): {collector.can_fast_delete(entry1)}')
++
++# Test with from_field pointing to User
++user_field = Entry._meta.get_field('created_by')
++print(f'Can Entry be fast deleted (from_field=created_by): {collector.can_fast_delete(entry1, from_field=user_field)}')
++
++# Test with queryset
++entries_qs = Entry.objects.filter(created_by=user1)
++print(f'Can Entry queryset be fast deleted: {collector.can_fast_delete(entries_qs, from_field=user_field)}')
++
++# Test the actual collection
++print('\n=== Testing actual collection ===')
++collector = Collector(using='default')
++collector.collect([user1], collect_related=True)
++
++print(f'Number of fast delete queries: {len(collector.fast_deletes)}')
++print(f'Data collected: {collector.data}')
++
++# Let's examine the structure of fast delete queries
++for i, qs in enumerate(collector.fast_deletes):
++    print(f'\nQuery {i+1}:')
++    print(f'  Model: {qs.model._meta.db_table}')
++    print(f'  Filtered by: {qs.query.filter}')
++    
++    # Try to get the SQL
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f'  SQL: {sql}')
++        print(f'  Params: {params}')
++    except Exception as e:
++        print(f'  Could not get SQL: {e}')
++
++print('\n=== Analysis ===')
++print('We should see fast delete queries for Entry instances!')
+diff --git a/test_collect_debug.py b/test_collect_debug.py
+new file mode 100644
+index 0000000000..98c71f1567
+--- /dev/null
++++ b/test_collect_debug.py
+@@ -0,0 +1,99 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++    SECRET_KEY='test-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.deletion import Collector, get_candidate_relations_to_delete
++
++# Create test models that match the PR description
++class User(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Entry(models.Model):
++    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='created_entries')
++    updated_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='updated_entries')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++    schema_editor.create_model(Entry)
++
++# Test the collection process in detail
++print('=== Testing collection process ===')
++user1 = User.objects.create()
++entry1 = Entry.objects.create(created_by=user1, updated_by=user1)
++
++collector = Collector(using='default')
++
++# Let's examine what happens in the collect method
++print('Examining User model relations...')
++user_relations = list(get_candidate_relations_to_delete(User._meta))
++print(f'User relations: {len(user_relations)}')
++for related in user_relations:
++    print(f'  Related: {related.related_model.__name__}.{related.field.name}')
++    print(f'  Field: {related.field}')
++    print(f'  On delete: {related.field.remote_field.on_delete}')
++
++# Let's manually test the related_objects method
++print('\nTesting related_objects method...')
++for related in user_relations:
++    print(f'Getting related objects for {related.related_model.__name__}.{related.field.name}')
++    sub_objs = collector.related_objects(related, [user1])
++    print(f'  Sub objects: {sub_objs}')
++    print(f'  Sub objects count: {sub_objs.count()}')
++    
++    # Test can_fast_delete on the sub_objs
++    can_fast = collector.can_fast_delete(sub_objs, from_field=related.field)
++    print(f'  Can fast delete: {can_fast}')
++
++# Now test the actual collection
++print('\n=== Testing actual collection ===')
++collector = Collector(using='default')
++collector.collect([user1], collect_related=True)
++
++print(f'Number of fast delete queries: {len(collector.fast_deletes)}')
++print(f'Data collected: {collector.data}')
++
++# Let's examine the structure of fast delete queries
++for i, qs in enumerate(collector.fast_deletes):
++    print(f'\nQuery {i+1}:')
++    print(f'  Model: {qs.model._meta.db_table}')
++    print(f'  Filtered by: {qs.query.filter}')
++    
++    # Try to get the SQL
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f'  SQL: {sql}')
++        print(f'  Params: {params}')
++    except Exception as e:
++        print(f'  Could not get SQL: {e}')
++
++print('\n=== Analysis ===')
++print('We should see fast delete queries for Entry instances!')
+diff --git a/test_combined_deletes.py b/test_combined_deletes.py
+new file mode 100644
+index 0000000000..8cc7c7af67
+--- /dev/null
++++ b/test_combined_deletes.py
+@@ -0,0 +1,88 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create a simple test case that matches the PR description
++from django.db import models
++from django.db.models.deletion import Collector
++from django.test.utils import CaptureQueriesContext
++from django.db import connection
++
++class User(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Entry(models.Model):
++    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='created_entries')
++    updated_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='updated_entries')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++    schema_editor.create_model(Entry)
++
++# Test the current behavior
++print('Creating test data...')
++user1 = User.objects.create()
++entry1 = Entry.objects.create(created_by=user1, updated_by=user1)
++
++# Test collector behavior first
++collector = Collector(using='default')
++collector.collect([user1], collect_related=True)
++
++print(f'Number of fast delete queries: {len(collector.fast_deletes)}')
++print(f'Data collected: {collector.data}')
++
++# Let's examine the structure of fast delete queries
++for i, qs in enumerate(collector.fast_deletes):
++    print(f'\nQuery {i+1}:')
++    print(f'  Model: {qs.model._meta.db_table}')
++    print(f'  Query: {qs.query}')
++    print(f'  Filtered by: {qs.query.filter}')
++    
++    # Try to get the SQL
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f'  SQL: {sql}')
++        print(f'  Params: {params}')
++    except Exception as e:
++        print(f'  Could not get SQL: {e}')
++
++# Test actual deletion with query capture
++print('\n=== Testing actual deletion ===')
++with CaptureQueriesContext(connection) as queries:
++    user1.delete()
++
++print(f'Number of queries: {len(queries.captured_queries)}')
++for i, query in enumerate(queries.captured_queries):
++    print(f'Query {i+1}: {query["sql"]}')
++
++print('\n=== Analysis ===')
++print('We should see combined DELETE queries for the Entry table!')
++print('Instead of multiple DELETE queries, we should see one combined with OR.')
+diff --git a/test_fast_deletes.py b/test_fast_deletes.py
+new file mode 100644
+index 0000000000..645dfa7641
+--- /dev/null
++++ b/test_fast_deletes.py
+@@ -0,0 +1,80 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connections
++from django.db.models.deletion import Collector
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Use existing test models
++from tests.delete.models import M2MTo, M2MFrom, Avatar, User
++
++# Create tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++# Test the fast delete behavior
++print("=== Testing M2M Fast Delete ===")
++t = M2MTo.objects.create()
++f = M2MFrom.objects.create()
++f.m2m.add(t)
++
++# Test collector behavior
++collector1 = Collector(using='default')
++collector1.collect([f], collect_related=True)
++
++print(f"Number of fast delete queries: {len(collector1.fast_deletes)}")
++
++for i, qs in enumerate(collector1.fast_deletes):
++    print(f"\nQuery {i+1}:")
++    print(f"  Model: {qs.model._meta.db_table}")
++    print(f"  Query: {qs.query}")
++    print(f"  Filtered by: {qs.query.filter}")
++    
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f"  SQL: {sql}")
++        print(f"  Params: {params}")
++    except Exception as e:
++        print(f"  Could not get SQL: {e}")
++
++print("\n=== Testing User Fast Delete ===")
++a = Avatar.objects.create(desc='test')
++u = User.objects.create(avatar=a)
++
++collector2 = Collector(using='default')
++collector2.collect([u], collect_related=True)
++
++print(f"Number of fast delete queries: {len(collector2.fast_deletes)}")
++
++for i, qs in enumerate(collector2.fast_deletes):
++    print(f"\nQuery {i+1}:")
++    print(f"  Model: {qs.model._meta.db_table}")
++    print(f"  Query: {qs.query}")
++    print(f"  Filtered by: {qs.query.filter}")
++    
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f"  SQL: {sql}")
++        print(f"  Params: {params}")
++    except Exception as e:
++        print(f"  Could not get SQL: {e}")
++
++print("\n=== Analysis ===")
++print("Now we can see fast delete queries being generated!")
+diff --git a/test_fast_deletes_combined.py b/test_fast_deletes_combined.py
+new file mode 100644
+index 0000000000..7b32af981c
+--- /dev/null
++++ b/test_fast_deletes_combined.py
+@@ -0,0 +1,116 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++    SECRET_KEY='test-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.deletion import Collector
++from django.test.utils import CaptureQueriesContext
++from django.db import connection
++
++# Create test models that match the PR description
++class User(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Entry(models.Model):
++    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='created_entries')
++    updated_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='updated_entries')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++    schema_editor.create_model(Entry)
++
++# Test the issue reproduction
++print('=== Testing the issue ===')
++user1 = User.objects.create()
++entry1 = Entry.objects.create(created_by=user1, updated_by=user1)
++entry2 = Entry.objects.create(created_by=user1, updated_by=user1)
++
++# Let's manually test the fast delete logic
++collector = Collector(using='default')
++
++# Test the related_objects method for Entry -> User
++from django.db.models.deletion import get_candidate_relations_to_delete
++
++print('Testing Entry model relations...')
++entry_relations = list(get_candidate_relations_to_delete(Entry._meta))
++print(f'Entry relations: {len(entry_relations)}')
++for related in entry_relations:
++    print(f'  Related: {related.related_model.__name__}.{related.field.name}')
++    print(f'  Field: {related.field}')
++    print(f'  On delete: {related.field.remote_field.on_delete}')
++    
++    # Test related_objects
++    sub_objs = collector.related_objects(related, [user1])
++    print(f'  Sub objects: {sub_objs.count()}')
++    
++    # Test can_fast_delete
++    can_fast = collector.can_fast_delete(sub_objs, from_field=related.field)
++    print(f'  Can fast delete: {can_fast}')
++
++# Now test the collection
++print('\n=== Testing collection ===')
++collector = Collector(using='default')
++collector.collect([user1], collect_related=True)
++
++print(f'Number of fast delete queries: {len(collector.fast_deletes)}')
++
++# Let's examine the structure of fast delete queries
++for i, qs in enumerate(collector.fast_deletes):
++    print(f'\nQuery {i+1}:')
++    print(f'  Model: {qs.model._meta.db_table}')
++    print(f'  Filtered by: {qs.query.filter}')
++    
++    # Try to get the SQL
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f'  SQL: {sql}')
++        print(f'  Params: {params}')
++    except Exception as e:
++        print(f'  Could not get SQL: {e}')
++
++# Test actual deletion with query capture
++print('\n=== Testing actual deletion ===')
++with CaptureQueriesContext(connection) as queries:
++    user1_copy = User.objects.create()
++    entry1_copy = Entry.objects.create(created_by=user1_copy, updated_by=user1_copy)
++    user1_copy.delete()
++
++print(f'Number of queries: {len(queries.captured_queries)}')
++for i, query in enumerate(queries.captured_queries):
++    print(f'Query {i+1}: {query["sql"]}')
++
++print('\n=== Analysis ===')
++print('We should see multiple DELETE queries for the Entry table that can be combined with OR')
++print('Instead of:')
++print('  DELETE FROM entry WHERE created_by_id = ?')
++print('  DELETE FROM entry WHERE updated_by_id = ?')
++print('We should see:')
++print('  DELETE FROM entry WHERE created_by_id = ? OR updated_by_id = ?')
+diff --git a/test_issue_reproduction.py b/test_issue_reproduction.py
+new file mode 100644
+index 0000000000..199509247d
+--- /dev/null
++++ b/test_issue_reproduction.py
+@@ -0,0 +1,81 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++    SECRET_KEY='test-key',
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models.deletion import Collector
++
++# Create test models that match the PR description
++class User(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Entry(models.Model):
++    created_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='created_entries')
++    updated_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name='updated_entries')
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++    schema_editor.create_model(Entry)
++
++# Test the issue reproduction
++print('=== Testing the issue ===')
++user1 = User.objects.create()
++entry1 = Entry.objects.create(created_by=user1, updated_by=user1)
++entry2 = Entry.objects.create(created_by=user1, updated_by=user1)
++
++# Collect related objects for deletion
++collector = Collector(using='default')
++collector.collect([user1], collect_related=True)
++
++print(f'Number of fast delete queries: {len(collector.fast_deletes)}')
++print(f'Data collected: {collector.data}')
++
++# Let's examine the structure of fast delete queries
++for i, qs in enumerate(collector.fast_deletes):
++    print(f'\nQuery {i+1}:')
++    print(f'  Model: {qs.model._meta.db_table}')
++    print(f'  Filtered by: {qs.query.filter}')
++    
++    # Try to get the SQL
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f'  SQL: {sql}')
++        print(f'  Params: {params}')
++    except Exception as e:
++        print(f'  Could not get SQL: {e}')
++
++print('\n=== Expected Behavior ===')
++print('We should see multiple fast delete queries for the Entry table that can be combined with OR')
++print('Instead of:')
++print('  DELETE FROM entry WHERE created_by_id = ?')
++print('  DELETE FROM entry WHERE updated_by_id = ?')
++print('We should see:')
++print('  DELETE FROM entry WHERE created_by_id = ? OR updated_by_id = ?')
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..b0448ee7ee
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,121 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connections
++from django.db.models.deletion import Collector
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define test models based on the PR description
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', symmetrical=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class User(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Entry(models.Model):
++    created_by = models.ForeignKey(User, on_delete=models.CASCADE)
++    updated_by = models.ForeignKey(User, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Person)
++    schema_editor.create_model(User) 
++    schema_editor.create_model(Entry)
++
++# Test the current behavior
++print("Creating test data...")
++person1 = Person.objects.create(name="Person1")
++person2 = Person.objects.create(name="Person2")
++person1.friends.add(person2)
++
++user1 = User.objects.create()
++entry1 = Entry.objects.create(created_by=user1, updated_by=user1)
++
++# Test person deletion - collect related objects
++print("\n=== Testing Person deletion (collect related) ===")
++collector1 = Collector(using='default')
++collector1.collect([person1], collect_related=True)
++
++print(f"Number of fast delete queries: {len(collector1.fast_deletes)}")
++print(f"Data collected: {collector1.data}")
++for i, qs in enumerate(collector1.fast_deletes):
++    print(f"Query {i+1}: {qs.query}")
++    print(f"Model: {qs.model._meta.db_table}")
++    print(f"Where clause: {qs.query.where}")
++    try:
++        print(f"SQL: {qs.query.get_compiler('default').as_sql()}")
++    except:
++        print("Could not get SQL")
++
++# Test entry deletion - collect related objects
++print("\n=== Testing Entry deletion (collect related) ===")
++collector2 = Collector(using='default')
++collector2.collect([entry1], collect_related=True)
++
++print(f"Number of fast delete queries: {len(collector2.fast_deletes)}")
++print(f"Data collected: {collector2.data}")
++for i, qs in enumerate(collector2.fast_deletes):
++    print(f"Query {i+1}: {qs.query}")
++    print(f"Model: {qs.model._meta.db_table}")
++    print(f"Where clause: {qs.query.where}")
++    try:
++        print(f"SQL: {qs.query.get_compiler('default').as_sql()}")
++    except:
++        print("Could not get SQL")
++
++# Let's also test the actual deletion to see the queries
++print("\n=== Testing actual deletion queries ===")
++
++# Capture queries during deletion
++from django.test.utils import CaptureQueriesContext
++
++with CaptureQueriesContext(connection) as queries:
++    person1_copy = Person.objects.create(name="Person1_copy")
++    person2_copy = Person.objects.create(name="Person2_copy")
++    person1_copy.friends.add(person2_copy)
++    person1_copy.delete()
++
++print(f"Person deletion queries: {len(queries.captured_queries)}")
++for i, query in enumerate(queries.captured_queries):
++    print(f"Query {i+1}: {query['sql']}")
++
++with CaptureQueriesContext(connection) as queries:
++    user1_copy = User.objects.create()
++    entry1_copy = Entry.objects.create(created_by=user1_copy, updated_by=user1_copy)
++    user1_copy.delete()
++
++print(f"User deletion queries: {len(queries.captured_queries)}")
++for i, query in enumerate(queries.captured_queries):
++    print(f"Query {i+1}: {query['sql']}")
++
++print("\n=== Analysis ===")
++print("Now we should see fast delete queries being generated!")
+diff --git a/test_understand_fast_deletes.py b/test_understand_fast_deletes.py
+new file mode 100644
+index 0000000000..0a51882687
+--- /dev/null
++++ b/test_understand_fast_deletes.py
+@@ -0,0 +1,112 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connections
++from django.db.models.deletion import Collector
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Define test models based on the PR description
++class Person(models.Model):
++    name = models.CharField(max_length=100)
++    friends = models.ManyToManyField('self', symmetrical=True)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class User(models.Model):
++    pass
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Entry(models.Model):
++    created_by = models.ForeignKey(User, on_delete=models.CASCADE)
++    updated_by = models.ForeignKey(User, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++from django.db import connection
++
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Person)
++    schema_editor.create_model(User) 
++    schema_editor.create_model(Entry)
++
++# Test the current behavior
++print("Creating test data...")
++person1 = Person.objects.create(name="Person1")
++person2 = Person.objects.create(name="Person2")
++person1.friends.add(person2)
++
++user1 = User.objects.create()
++entry1 = Entry.objects.create(created_by=user1, updated_by=user1)
++
++# Test person deletion - collect related objects
++print("\n=== Testing Person deletion (collect related) ===")
++collector1 = Collector(using='default')
++collector1.collect([person1], collect_related=True)
++
++print(f"Number of fast delete queries: {len(collector1.fast_deletes)}")
++print(f"Data collected: {collector1.data}")
++
++# Let's examine the structure of fast delete queries
++for i, qs in enumerate(collector1.fast_deletes):
++    print(f"\nQuery {i+1}:")
++    print(f"  Model: {qs.model._meta.db_table}")
++    print(f"  Query: {qs.query}")
++    print(f"  Where: {qs.query.where}")
++    print(f"  Filtered by: {qs.query.filter}")
++    
++    # Try to get the SQL
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f"  SQL: {sql}")
++        print(f"  Params: {params}")
++    except Exception as e:
++        print(f"  Could not get SQL: {e}")
++
++# Test entry deletion - collect related objects
++print("\n=== Testing Entry deletion (collect related) ===")
++collector2 = Collector(using='default')
++collector2.collect([entry1], collect_related=True)
++
++print(f"Number of fast delete queries: {len(collector2.fast_deletes)}")
++print(f"Data collected: {collector2.data}")
++
++# Let's examine the structure of fast delete queries
++for i, qs in enumerate(collector2.fast_deletes):
++    print(f"\nQuery {i+1}:")
++    print(f"  Model: {qs.model._meta.db_table}")
++    print(f"  Query: {qs.query}")
++    print(f"  Where: {qs.query.where}")
++    print(f"  Filtered by: {qs.query.filter}")
++    
++    # Try to get the SQL
++    try:
++        sql, params = qs.query.get_compiler('default').as_sql()
++        print(f"  SQL: {sql}")
++        print(f"  Params: {params}")
++    except Exception as e:
++        print(f"  Could not get SQL: {e}")
++
++print("\n=== Analysis ===")
++print("Now we can see the structure of fast delete queries!")

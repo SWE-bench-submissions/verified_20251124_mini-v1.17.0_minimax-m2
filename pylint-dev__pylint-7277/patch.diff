@@ -1,0 +1,280 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..8d69ebf69
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,48 @@
++import sys
++import os
++
++# Test the fixed modify_sys_path function
++from pylint import modify_sys_path
++
++def test_case(description, initial_path, expected_first_after):
++    print(f"\n=== {description} ===")
++    print(f"Initial sys.path[0]: {repr(initial_path)}")
++    
++    # Save current state
++    original_path = sys.path[:]
++    
++    # Set up test state
++    sys.path.clear()
++    sys.path.extend(original_path)  # Keep other entries
++    sys.path.insert(0, initial_path)
++    
++    print(f"Before modify_sys_path: sys.path[0] = {repr(sys.path[0])}")
++    
++    # Apply the function
++    modify_sys_path()
++    
++    print(f"After modify_sys_path: sys.path[0] = {repr(sys.path[0])}")
++    print(f"Expected: {repr(expected_first_after)}")
++    print(f"Test passed: {sys.path[0] == expected_first_after}")
++    
++    # Restore
++    sys.path[:] = original_path
++
++# Test cases
++test_case("Empty string should be removed", "", "/testbed")
++test_case("Current directory should be removed", ".", "/testbed")
++test_case("CWD should be removed", os.getcwd(), "/testbed")
++test_case("Custom path should be preserved", "something", "something")
++test_case("Another custom path should be preserved", "/some/other/path", "/some/other/path")
++
++# Test with empty sys.path
++print("\n=== Empty sys.path test ===")
++original_path = sys.path[:]
++sys.path.clear()
++try:
++    modify_sys_path()
++    print("No error with empty sys.path")
++except Exception as e:
++    print(f"Error with empty sys.path: {e}")
++finally:
++    sys.path[:] = original_path
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..a5e572dd1
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,29 @@
++import sys
++import runpy
++
++print("=== Testing the original issue ===")
++print("Before running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++print(f"sys.path length = {len(sys.path)}")
++
++# Add a custom path to the beginning of sys.path (as described in the PR)
++sys.path.insert(0, "something")
++print(f"\nAfter adding 'something':")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++print(f"sys.path length = {len(sys.path)}")
++
++# Run pylint using runpy (as described in the PR)
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++
++print(f"\nAfter running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++print(f"sys.path length = {len(sys.path)}")
++
++# Check if the fix worked
++if sys.path[0] == "something":
++    print("\n✅ SUCCESS: The custom path 'something' was preserved!")
++else:
++    print(f"\n❌ FAILURE: Expected 'something' but got {repr(sys.path[0])}")
+diff --git a/fix_init.py b/fix_init.py
+new file mode 100644
+index 000000000..de074ca48
+--- /dev/null
++++ b/fix_init.py
+@@ -0,0 +1,17 @@
++import sys
++
++# Read the file
++with open('/testbed/pylint/__init__.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the line with sys.path.pop(0) and replace it
++for i, line in enumerate(lines):
++    if 'sys.path.pop(0)' in line and 'env_pythonpath' not in line:
++        # Replace the line with our conditional check
++        lines[i] = '    if sys.path and sys.path[0] in ("", ".", os.getcwd()):\n'
++        lines.insert(i+1, '        sys.path.pop(0)\n')
++        break
++
++# Write back the file
++with open('/testbed/pylint/__init__.py', 'w') as f:
++    f.writelines(lines)
+diff --git a/fix_init2.py b/fix_init2.py
+new file mode 100644
+index 000000000..9ebf98931
+--- /dev/null
++++ b/fix_init2.py
+@@ -0,0 +1,70 @@
++import sys
++
++# Read the file
++with open('/testbed/pylint/__init__.py', 'r') as f:
++    content = f.read()
++
++# Find the modify_sys_path function and replace it
++old_function = '''def modify_sys_path() -> None:
++    """Modify sys path for execution as Python module.
++
++    Strip out the current working directory from sys.path.
++    Having the working directory in `sys.path` means that `pylint` might
++    inadvertently import user code from modules having the same name as
++    stdlib or pylint's own modules.
++    CPython issue: https://bugs.python.org/issue33053
++
++    - Remove the first entry. This will always be either "" or the working directory
++    - Remove the working directory from the second and third entries
++      if PYTHONPATH includes a ":" at the beginning or the end.
++      https://github.com/PyCQA/pylint/issues/3636
++      Don't remove it if PYTHONPATH contains the cwd or '.' as the entry will
++      only be added once.
++    - Don't remove the working directory from the rest. It will be included
++      if pylint is installed in an editable configuration (as the last item).
++      https://github.com/PyCQA/pylint/issues/4161
++    """
++    sys.path.pop(0)
++    env_pythonpath = os.environ.get("PYTHONPATH", "")
++    cwd = os.getcwd()
++    if env_pythonpath.startswith(":") and env_pythonpath not in (f":{cwd}", ":."):
++        sys.path.pop(0)
++    elif env_pythonpath.endswith(":") and env_pythonpath not in (f"{cwd}:", ".:"):
++        sys.path.pop(1)'''
++
++new_function = '''def modify_sys_path() -> None:
++    """Modify sys path for execution as Python module.
++
++    Strip out the current working directory from sys.path.
++    Having the working directory in `sys.path` means that `pylint` might
++    inadvertently import user code from modules having the same name as
++    stdlib or pylint's own modules.
++    CPython issue: https://bugs.python.org/issue33053
++
++    - Remove the first entry. This will always be either "" or the working directory
++    - Remove the working directory from the second and third entries
++      if PYTHONPATH includes a ":" at the beginning or the end.
++      https://github.com/PyCQA/pylint/issues/3636
++      Don't remove it if PYTHONPATH contains the cwd or '.' as the entry will
++      only be added once.
++    - Don't remove the working directory from the rest. It will be included
++      if pylint is installed in an editable configuration (as the last item).
++      https://github.com/PyCQA/pylint/issues/4161
++    """
++    if sys.path and sys.path[0] in ("", ".", os.getcwd()):
++        sys.path.pop(0)
++    env_pythonpath = os.environ.get("PYTHONPATH", "")
++    cwd = os.getcwd()
++    if env_pythonpath.startswith(":") and env_pythonpath not in (f":{cwd}", ":."):
++        sys.path.pop(0)
++    elif env_pythonpath.endswith(":") and env_pythonpath not in (f"{cwd}:", ".:"):
++        sys.path.pop(1)'''
++
++# Replace the function
++content = content.replace(old_function, new_function)
++
++# Write back the file
++with open('/testbed/pylint/__init__.py', 'w') as f:
++    f.write(content)
++
++print("Function replaced successfully")
+diff --git a/pylint/__init__.py b/pylint/__init__.py
+index 9f3dd74e6..dcef42a75 100644
+--- a/pylint/__init__.py
++++ b/pylint/__init__.py
+@@ -96,7 +96,8 @@ def modify_sys_path() -> None:
+       if pylint is installed in an editable configuration (as the last item).
+       https://github.com/PyCQA/pylint/issues/4161
+     """
+-    sys.path.pop(0)
++    if sys.path and sys.path[0] in ("", ".", os.getcwd()):
++        sys.path.pop(0)
+     env_pythonpath = os.environ.get("PYTHONPATH", "")
+     cwd = os.getcwd()
+     if env_pythonpath.startswith(":") and env_pythonpath not in (f":{cwd}", ":."):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..21c698c54
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,22 @@
++import sys
++import runpy
++
++print("Before running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++print(f"sys.path length = {len(sys.path)}")
++
++# Add a custom path to the beginning of sys.path
++sys.path.insert(0, "something")
++print(f"\nAfter adding 'something':")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++print(f"sys.path length = {len(sys.path)}")
++
++# Run pylint using runpy
++try:
++    runpy.run_module('pylint', run_name="__main__", alter_sys=True)
++except SystemExit:
++    pass
++
++print(f"\nAfter running pylint:")
++print(f"sys.path[0] = {repr(sys.path[0])}")
++print(f"sys.path length = {len(sys.path)}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..67932cabf
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,44 @@
++import sys
++import os
++
++def modify_sys_path_fixed() -> None:
++    """Modified version that checks before removing."""
++    cwd = os.getcwd()
++    if sys.path and sys.path[0] in ("", ".", cwd):
++        sys.path.pop(0)
++    
++    env_pythonpath = os.environ.get("PYTHONPATH", "")
++    if env_pythonpath.startswith(":") and env_pythonpath not in (f":{cwd}", ":."):
++        sys.path.pop(0)
++    elif env_pythonpath.endswith(":") and env_pythonpath not in (f"{cwd}:", ".:"):
++        sys.path.pop(1)
++
++# Test the fix
++print("Testing the fix:")
++print(f"Initial sys.path[0]: {repr(sys.path[0])}")
++
++# Add a custom path
++sys.path.insert(0, "something")
++print(f"After adding 'something': {repr(sys.path[0])}")
++
++# Apply the fix
++modify_sys_path_fixed()
++print(f"After modify_sys_path_fixed: {repr(sys.path[0])}")
++
++# Test with current directory
++sys.path.insert(0, ".")
++print(f"After adding '.': {repr(sys.path[0])}")
++modify_sys_path_fixed()
++print(f"After modify_sys_path_fixed: {repr(sys.path[0])}")
++
++# Test with empty string
++sys.path.insert(0, "")
++print(f"After adding '': {repr(sys.path[0])}")
++modify_sys_path_fixed()
++print(f"After modify_sys_path_fixed: {repr(sys.path[0])}")
++
++# Test with cwd
++sys.path.insert(0, os.getcwd())
++print(f"After adding cwd: {repr(sys.path[0])}")
++modify_sys_path_fixed()
++print(f"After modify_sys_path_fixed: {repr(sys.path[0])}")

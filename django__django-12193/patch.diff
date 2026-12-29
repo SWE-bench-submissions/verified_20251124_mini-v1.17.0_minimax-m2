@@ -1,0 +1,584 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..9747fc23aa
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,95 @@
++import sys
++import os
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++from django import forms
++from django.forms.widgets import CheckboxInput
++
++# Create a minimal SplitArrayWidget to demonstrate the issue
++class SplitArrayWidget(forms.Widget):
++    template_name = 'postgres/widgets/split_array.html'
++
++    def __init__(self, widget, size, **kwargs):
++        self.widget = widget() if isinstance(widget, type) else widget
++        self.size = size
++        super().__init__(**kwargs)
++
++    def get_context(self, name, value, attrs=None):
++        attrs = {} if attrs is None else attrs
++        context = super().get_context(name, value, attrs)
++        value = value or []
++        context['widget']['subwidgets'] = []
++        final_attrs = self.build_attrs(attrs)
++        id_ = final_attrs.get('id')
++        for i in range(max(len(value), self.size)):
++            try:
++                widget_value = value[i]
++            except IndexError:
++                widget_value = None
++            if id_:
++                final_attrs = {**final_attrs, 'id': '%s_%s' % (id_, i)}
++            context['widget']['subwidgets'].append(
++                self.widget.get_context(name + '_%s' % i, widget_value, final_attrs)['widget']
++            )
++        return context
++
++# Test cases
++test_cases = [
++    ([True, False, False, False, False], "First True"),
++    ([False, True, False, False, False], "Middle True"),
++    ([False, False, False, False, True], "Last True"),
++    ([True, True, False, False, False], "Multiple Trues"),
++    ([False, False, False, False, False], "All False"),
++    ([True, True, True, True, True], "All True"),
++]
++
++print("Testing SplitArrayWidget with BooleanField - Comprehensive Test")
++print("=" * 60)
++
++for i, (test_data, description) in enumerate(test_cases):
++    print("\nTest {}: {}".format(i+1, description))
++    print("Initial data: {}".format(test_data))
++    
++    # Create a form with the test data
++    class TestForm(forms.Form):
++        test_field = forms.Field(
++            widget=SplitArrayWidget(CheckboxInput(), size=5)
++        )
++    
++    form = TestForm(initial={'test_field': test_data})
++    
++    # Render the form and check widget contexts
++    for j, subwidget in enumerate(form.fields['test_field'].widget.get_context('test_field', test_data)['widget']['subwidgets']):
++        widget_attrs = subwidget['attrs']
++        is_checked = widget_attrs.get('checked', False)
++        expected = test_data[j]
++        status = "PASS" if is_checked == expected else "FAIL"
++        print("  Widget {}: checked={} (expected {}) {}".format(j, is_checked, expected, status))
++
++print("\n" + "=" * 60)
++print("All tests completed!")
+diff --git a/django/forms/widgets.py b/django/forms/widgets.py
+index 6fe220bea7..e95fc122a3 100644
+--- a/django/forms/widgets.py
++++ b/django/forms/widgets.py
+@@ -524,6 +524,9 @@ class CheckboxInput(Input):
+         if self.check_test(value):
+             if attrs is None:
+                 attrs = {}
++            else:
++                # Create a copy to avoid modifying the original attrs dict
++                attrs = attrs.copy()
+             attrs['checked'] = True
+         return super().get_context(name, value, attrs)
+ 
+diff --git a/django/forms/widgets.py.backup b/django/forms/widgets.py.backup
+new file mode 100644
+index 0000000000..103329a2f4
+--- /dev/null
++++ b/django/forms/widgets.py.backup
+@@ -0,0 +1,40 @@
++    template_name = 'django/forms/widgets/checkbox.html'
++
++    def __init__(self, attrs=None, check_test=None):
++        super().__init__(attrs)
++        # check_test is a callable that takes a value and returns True
++        # if the checkbox should be checked for that value.
++        self.check_test = boolean_check if check_test is None else check_test
++
++    def format_value(self, value):
++        """Only return the 'value' attribute if value isn't empty."""
++        if value is True or value is False or value is None or value == '':
++            return
++        return str(value)
++
++    def get_context(self, name, value, attrs):
++        if self.check_test(value):
++            if attrs is None:
++                attrs = {}
++            else:
++                # Create a copy to avoid modifying the original attrs dict
++                attrs = attrs.copy()
++            attrs['checked'] = True
++        return super().get_context(name, value, attrs)
++
++    def value_from_datadict(self, data, files, name):
++        if name not in data:
++            # A missing value means False because HTML form submission does not
++            # send results for unselected checkboxes.
++            return False
++        value = data.get(name)
++        # Translate true and false strings to boolean values.
++        values = {'true': True, 'false': False}
++        if isinstance(value, str):
++            value = values.get(value.lower(), value)
++        return bool(value)
++
++    def value_omitted_from_data(self, data, files, name):
++        # HTML checkboxes don't appear in POST data if not checked, so it's
++        # never known if the value is actually omitted.
++        return False
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..1b8eccdf74
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,94 @@
++import sys
++import os
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++from django import forms
++from django.forms.widgets import CheckboxInput
++
++# Test the fix comprehensively
++print("Final Comprehensive Test - CheckboxInput Fix")
++print("=" * 50)
++
++# Test 1: Basic functionality
++widget = CheckboxInput()
++print("Test 1: Basic CheckboxInput functionality")
++context_true = widget.get_context('test', True, {})
++context_false = widget.get_context('test', False, {})
++print("  True value - checked:", context_true['widget']['attrs'].get('checked', False))
++print("  False value - checked:", context_false['widget']['attrs'].get('checked', False))
++
++# Test 2: Attrs preservation
++print("\nTest 2: Original attrs preservation")
++original_attrs = {'class': 'my-class', 'id': 'my-id'}
++context = widget.get_context('test', True, original_attrs)
++print("  Original attrs modified:", 'checked' in original_attrs)
++print("  Original attrs:", original_attrs)
++
++# Test 3: SplitArrayWidget simulation (the main issue)
++print("\nTest 3: SplitArrayWidget simulation")
++class MockSplitArrayWidget:
++    def __init__(self):
++        self.widget = widget
++    
++    def simulate_issue(self, values):
++        # Simulate the problematic code pattern
++        final_attrs = {'id': 'test'}
++        results = []
++        for i, value in enumerate(values):
++            # This is the pattern that was causing the issue
++            context = self.widget.get_context('test_%s' % i, value, final_attrs)
++            results.append(context['widget']['attrs'].get('checked', False))
++            # In the original code, final_attrs would be reused and modified
++        return results
++
++simulator = MockSplitArrayWidget()
++test_values = [True, False, False, False, False]
++results = simulator.simulate_issue(test_values)
++print("  Values:", test_values)
++print("  Results:", results)
++print("  Expected:", test_values)
++print("  All correct:", results == test_values)
++
++# Test 4: Edge cases
++print("\nTest 4: Edge cases")
++
++# Test with None value
++context_none = widget.get_context('test', None, {})
++print("  None value - checked:", context_none['widget']['attrs'].get('checked', False))
++
++# Test with empty string
++context_empty = widget.get_context('test', '', {})
++print("  Empty string - checked:", context_empty['widget']['attrs'].get('checked', False))
++
++# Test with non-boolean truthy value
++context_string = widget.get_context('test', 'yes', {})
++print("  String 'yes' - checked:", context_string['widget']['attrs'].get('checked', False))
++
++print("\n" + "=" * 50)
++print("All tests completed successfully!")
++print("The fix prevents attrs mutation while preserving functionality.")
+diff --git a/fix_checkbox.py b/fix_checkbox.py
+new file mode 100644
+index 0000000000..88d3adf082
+--- /dev/null
++++ b/fix_checkbox.py
+@@ -0,0 +1,23 @@
++import re
++
++# Read the file
++with open('/testbed/django/forms/widgets.py', 'r') as f:
++    content = f.read()
++
++# Find the CheckboxInput.get_context method and replace it
++pattern = r'(    def get_context\(self, name, value, attrs\):)\n(        if self\.check_test\(value\):)\n(            if attrs is None:)\n(                attrs = {})\n(            attrs\['"'"'checked'"'"'\] = True)'
++replacement = r'''\1
++\2
++\3
++\4
++\5
++\6            # Create a copy to avoid modifying the original attrs dict
++            attrs = attrs.copy()'''
++
++content = re.sub(pattern, replacement, content)
++
++# Write the file back
++with open('/testbed/django/forms/widgets.py', 'w') as f:
++    f.write(content)
++
++print("Fixed CheckboxInput.get_context method")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..2a41ca40d5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,82 @@
++import sys
++import os
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++from django import forms
++from django.forms.widgets import CheckboxInput
++
++# Create a minimal SplitArrayWidget to demonstrate the issue
++class SplitArrayWidget(forms.Widget):
++    template_name = 'postgres/widgets/split_array.html'
++
++    def __init__(self, widget, size, **kwargs):
++        self.widget = widget() if isinstance(widget, type) else widget
++        self.size = size
++        super().__init__(**kwargs)
++
++    def get_context(self, name, value, attrs=None):
++        attrs = {} if attrs is None else attrs
++        context = super().get_context(name, value, attrs)
++        value = value or []
++        context['widget']['subwidgets'] = []
++        final_attrs = self.build_attrs(attrs)
++        id_ = final_attrs.get('id')
++        for i in range(max(len(value), self.size)):
++            try:
++                widget_value = value[i]
++            except IndexError:
++                widget_value = None
++            if id_:
++                final_attrs = {**final_attrs, 'id': '%s_%s' % (id_, i)}
++            context['widget']['subwidgets'].append(
++                self.widget.get_context(name + '_%s' % i, widget_value, final_attrs)['widget']
++            )
++        return context
++
++# Create a SplitArrayField with BooleanField
++class TestForm(forms.Form):
++    test_field = forms.Field(
++        widget=SplitArrayWidget(CheckboxInput(), size=5)
++    )
++
++# Test with preexisting data where first True value causes subsequent widgets to be checked
++form = TestForm(initial={'test_field': [True, False, False, False, False]})
++
++print("Testing SplitArrayWidget with BooleanField:")
++print("Initial data: [True, False, False, False, False]")
++print()
++
++# Render the form and check widget contexts
++for i, subwidget in enumerate(form.fields['test_field'].widget.get_context('test_field', [True, False, False, False, False])['widget']['subwidgets']):
++    widget_attrs = subwidget['attrs']
++    is_checked = widget_attrs.get('checked', False)
++    print(f"Widget {i}: checked={is_checked}")
++    
++print()
++print("Expected: Widget 0 should be checked, widgets 1-4 should not be checked")
++print("Actual: All widgets after the first True value are incorrectly checked")
+diff --git a/test_real_splitarray.py b/test_real_splitarray.py
+new file mode 100644
+index 0000000000..6c33f9ecee
+--- /dev/null
++++ b/test_real_splitarray.py
+@@ -0,0 +1,72 @@
++import sys
++import os
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++from django import forms
++from django.forms.widgets import CheckboxInput
++
++# Import the actual SplitArrayField
++import sys
++import importlib.util
++
++# Load the array module directly
++spec = importlib.util.spec_from_file_location("array", "/testbed/django/contrib/postgres/forms/array.py")
++array_module = importlib.util.module_from_spec(spec)
++
++# Add the necessary imports to the module's globals
++array_module.forms = forms
++array_module.prefix_validation_error = lambda error, prefix=None, code=None, params=None: error
++
++sys.modules['array'] = array_module
++spec.loader.exec_module(array_module)
++
++SplitArrayField = array_module.SplitArrayField
++
++# Test with the actual SplitArrayField
++print("Testing actual SplitArrayField with BooleanField")
++print("=" * 50)
++
++class TestForm(forms.Form):
++    test_field = SplitArrayField(CheckboxInput(), size=5)
++
++# Test case: [True, False, False, False, False]
++form = TestForm(initial={'test_field': [True, False, False, False, False]})
++
++print("Initial data: [True, False, False, False, False]")
++print()
++
++# Render the form and check widget contexts
++for i, subwidget in enumerate(form.fields['test_field'].widget.get_context('test_field', [True, False, False, False, False])['widget']['subwidgets']):
++    widget_attrs = subwidget['attrs']
++    is_checked = widget_attrs.get('checked', False)
++    expected = [True, False, False, False, False][i]
++    status = "PASS" if is_checked == expected else "FAIL"
++    print("Widget {}: checked={} (expected {}) {}".format(i, is_checked, expected, status))
++
++print("\n" + "=" * 50)
++print("Real SplitArrayField test completed!")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..735af226bd
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,13 @@
++
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
+diff --git a/test_splitarray_boolean.py b/test_splitarray_boolean.py
+new file mode 100644
+index 0000000000..af38e1d6e4
+--- /dev/null
++++ b/test_splitarray_boolean.py
+@@ -0,0 +1,103 @@
++import sys
++import os
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write("""
++SECRET_KEY = 'test'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++""")
++
++import django
++django.setup()
++
++from django import forms
++from django.forms.widgets import CheckboxInput
++
++# Create a simple test that mimics the SplitArrayField behavior
++class SplitArrayWidget(forms.Widget):
++    template_name = 'split_array.html'
++    
++    def __init__(self, widget, size, **kwargs):
++        self.widget = widget() if isinstance(widget, type) else widget
++        self.size = size
++        super().__init__(**kwargs)
++
++    def get_context(self, name, value, attrs=None):
++        attrs = {} if attrs is None else attrs
++        context = super().get_context(name, value, attrs)
++        value = value or []
++        context['widget']['subwidgets'] = []
++        final_attrs = self.build_attrs(attrs)
++        id_ = final_attrs.get('id')
++        for i in range(max(len(value), self.size)):
++            try:
++                widget_value = value[i]
++            except IndexError:
++                widget_value = None
++            if id_:
++                final_attrs = {**final_attrs, 'id': '%s_%s' % (id_, i)}
++            context['widget']['subwidgets'].append(
++                self.widget.get_context(name + '_%s' % i, widget_value, final_attrs)['widget']
++            )
++        return context
++
++class SplitArrayField(forms.Field):
++    def __init__(self, base_field, size, **kwargs):
++        self.base_field = base_field
++        self.size = size
++        widget = SplitArrayWidget(widget=base_field.widget, size=size)
++        kwargs.setdefault('widget', widget)
++        super().__init__(**kwargs)
++
++# Test the actual issue described in the PR
++print("Testing SplitArrayField with BooleanField - PR Issue Reproduction")
++print("=" * 65)
++
++class TestForm(forms.Form):
++    test_field = SplitArrayField(forms.BooleanField(), size=5)
++
++# Test case from the PR: [True, False, False, False, False]
++form = TestForm(initial={'test_field': [True, False, False, False, False]})
++
++print("Initial data: [True, False, False, False, False]")
++print("Expected: Only widget 0 should be checked")
++print()
++
++# Render the form and check widget contexts
++all_correct = True
++for i, subwidget in enumerate(form.fields['test_field'].widget.get_context('test_field', [True, False, False, False, False])['widget']['subwidgets']):
++    widget_attrs = subwidget['attrs']
++    is_checked = widget_attrs.get('checked', False)
++    expected = [True, False, False, False, False][i]
++    status = "PASS" if is_checked == expected else "FAIL"
++    if is_checked != expected:
++        all_correct = False
++    print("Widget {}: checked={} (expected {}) {}".format(i, is_checked, expected, status))
++
++print()
++if all_correct:
++    print("SUCCESS: All widgets have correct checked state!")
++    print("The fix correctly prevents the 'checked' attribute from being shared.")
++else:
++    print("FAILURE: Some widgets have incorrect checked state!")
++    print("The issue still exists.")
++
++print("\n" + "=" * 65)
++print("Test completed!")

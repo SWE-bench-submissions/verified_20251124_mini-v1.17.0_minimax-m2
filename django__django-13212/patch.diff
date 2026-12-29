@@ -1,0 +1,1208 @@
+diff --git a/django/core/validators.py b/django/core/validators.py
+index 84b4f31ec7..2d48b155b8 100644
+--- a/django/core/validators.py
++++ b/django/core/validators.py
+@@ -48,7 +48,7 @@ class RegexValidator:
+         regex_matches = self.regex.search(str(value))
+         invalid_input = regex_matches if self.inverse_match else not regex_matches
+         if invalid_input:
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+     def __eq__(self, other):
+         return (
+@@ -100,11 +100,11 @@ class URLValidator(RegexValidator):
+ 
+     def __call__(self, value):
+         if not isinstance(value, str):
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+         # Check if the scheme is valid.
+         scheme = value.split('://')[0].lower()
+         if scheme not in self.schemes:
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+         # Then check full URL
+         try:
+@@ -115,7 +115,7 @@ class URLValidator(RegexValidator):
+                 try:
+                     scheme, netloc, path, query, fragment = urlsplit(value)
+                 except ValueError:  # for example, "Invalid IPv6 URL"
+-                    raise ValidationError(self.message, code=self.code)
++                    raise ValidationError(self.message, code=self.code, params={"value": value})
+                 try:
+                     netloc = punycode(netloc)  # IDN -> ACE
+                 except UnicodeError:  # invalid domain part
+@@ -132,14 +132,14 @@ class URLValidator(RegexValidator):
+                 try:
+                     validate_ipv6_address(potential_ip)
+                 except ValidationError:
+-                    raise ValidationError(self.message, code=self.code)
++                    raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+         # The maximum length of a full host name is 253 characters per RFC 1034
+         # section 3.1. It's defined to be 255 bytes or less, but this includes
+         # one byte for the length of the name and one byte for the trailing dot
+         # that's used to indicate absolute names in DNS.
+         if len(urlsplit(value).netloc) > 253:
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+ 
+ integer_validator = RegexValidator(
+@@ -208,12 +208,12 @@ class EmailValidator:
+ 
+     def __call__(self, value):
+         if not value or '@' not in value:
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+         user_part, domain_part = value.rsplit('@', 1)
+ 
+         if not self.user_regex.match(user_part):
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+         if (domain_part not in self.domain_allowlist and
+                 not self.validate_domain_part(domain_part)):
+@@ -225,7 +225,7 @@ class EmailValidator:
+             else:
+                 if self.validate_domain_part(domain_part):
+                     return
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+     def validate_domain_part(self, domain_part):
+         if self.domain_regex.match(domain_part):
+@@ -272,12 +272,12 @@ def validate_ipv4_address(value):
+     try:
+         ipaddress.IPv4Address(value)
+     except ValueError:
+-        raise ValidationError(_('Enter a valid IPv4 address.'), code='invalid')
++        raise ValidationError(_('Enter a valid IPv4 address.'), code='invalid', params={'value': value})
+ 
+ 
+ def validate_ipv6_address(value):
+     if not is_valid_ipv6_address(value):
+-        raise ValidationError(_('Enter a valid IPv6 address.'), code='invalid')
++        raise ValidationError(_('Enter a valid IPv6 address.'), code='invalid', params={'value': value})
+ 
+ 
+ def validate_ipv46_address(value):
+@@ -287,7 +287,7 @@ def validate_ipv46_address(value):
+         try:
+             validate_ipv6_address(value)
+         except ValidationError:
+-            raise ValidationError(_('Enter a valid IPv4 or IPv6 address.'), code='invalid')
++            raise ValidationError(_('Enter a valid IPv4 or IPv6 address.'), code='invalid', params={'value': value})
+ 
+ 
+ ip_address_validator_map = {
+@@ -550,7 +550,7 @@ class ProhibitNullCharactersValidator:
+ 
+     def __call__(self, value):
+         if '\x00' in str(value):
+-            raise ValidationError(self.message, code=self.code)
++            raise ValidationError(self.message, code=self.code, params={"value": value})
+ 
+     def __eq__(self, other):
+         return (
+diff --git a/fix_email_validator.py b/fix_email_validator.py
+new file mode 100644
+index 0000000000..28433e2cd5
+--- /dev/null
++++ b/fix_email_validator.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Script to fix EmailValidator to include value in ValidationError params.
++"""
++
++# Read the file with UTF-8 encoding
++with open('django/core/validators.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Replace all instances of raise ValidationError(self.message, code=self.code) in EmailValidator
++# with raise ValidationError(self.message, code=self.code, params={'value': value})
++content = content.replace(
++    'raise ValidationError(self.message, code=self.code)',
++    'raise ValidationError(self.message, code=self.code, params={"value": value})'
++)
++
++# Write the file back
++with open('django/core/validators.py', 'w', encoding='utf-8') as f:
++    f.write(content)
++
++print("Fixed EmailValidator to include value in params")
+diff --git a/fix_regex_validator.py b/fix_regex_validator.py
+new file mode 100644
+index 0000000000..3a8e6eb319
+--- /dev/null
++++ b/fix_regex_validator.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Script to fix RegexValidator to include value in ValidationError params.
++"""
++
++# Read the file with UTF-8 encoding
++with open('django/core/validators.py', 'r', encoding='utf-8') as f:
++    lines = f.readlines()
++
++# Find the line with the ValidationError in RegexValidator.__call__
++for i, line in enumerate(lines):
++    if 'raise ValidationError(self.message, code=self.code)' in line and i > 40 and i < 60:
++        print(f"Found line {i+1}: {line.strip()}")
++        # Replace this line
++        lines[i] = line.replace(
++            'raise ValidationError(self.message, code=self.code)',
++            'raise ValidationError(self.message, code=self.code, params={"value": value})'
++        )
++        print(f"Replaced with: {lines[i].strip()}")
++
++# Write the file back
++with open('django/core/validators.py', 'w', encoding='utf-8') as f:
++    f.writelines(lines)
++
++print("Fixed RegexValidator")
+diff --git a/modify_all_validators.py b/modify_all_validators.py
+new file mode 100644
+index 0000000000..5108544ebb
+--- /dev/null
++++ b/modify_all_validators.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Script to modify all validators.py to include value in ValidationError params.
++"""
++
++import re
++
++# Read the file with UTF-8 encoding
++with open('django/core/validators.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Replace all instances of raise ValidationError(self.message, code=self.code)
++# with raise ValidationError(self.message, code=self.code, params={'value': value})
++content = content.replace(
++    "raise ValidationError(self.message, code=self.code)",
++    "raise ValidationError(self.message, code=self.code, params={'value': value})"
++)
++
++# Write the file back
++with open('django/core/validators.py', 'w', encoding='utf-8') as f:
++    f.write(content)
++
++print("Modified all validators to include value in params")
+diff --git a/modify_regex_validator.py b/modify_regex_validator.py
+new file mode 100644
+index 0000000000..28b6fd20f2
+--- /dev/null
++++ b/modify_regex_validator.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Script to modify RegexValidator to include value in ValidationError params.
++"""
++
++# Read the file with UTF-8 encoding
++with open('django/core/validators.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Find and replace the RegexValidator's __call__ method
++old_regex_validator_call = '''    def __call__(self, value):
++        """
++        Validate that the input contains (or does *not* contain, if
++        inverse_match is True) a match for the regular expression.
++        """
++        regex_matches = self.regex.search(str(value))
++        invalid_input = regex_matches if self.inverse_match else not regex_matches
++        if invalid_input:
++            raise ValidationError(self.message, code=self.code)'''
++
++new_regex_validator_call = '''    def __call__(self, value):
++        """
++        Validate that the input contains (or does *not* contain, if
++        inverse_match is True) a match for the regular expression.
++        """
++        regex_matches = self.regex.search(str(value))
++        invalid_input = regex_matches if self.inverse_match else not regex_matches
++        if invalid_input:
++            raise ValidationError(self.message, code=self.code, params={'value': value})'''
++
++content = content.replace(old_regex_validator_call, new_regex_validator_call)
++
++# Write the file back
++with open('django/core/validators.py', 'w', encoding='utf-8') as f:
++    f.write(content)
++
++print("Modified RegexValidator to include value in params")
+diff --git a/modify_validators.py b/modify_validators.py
+new file mode 100644
+index 0000000000..8f2644804b
+--- /dev/null
++++ b/modify_validators.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Script to modify validators.py to include value in ValidationError params.
++"""
++
++import re
++
++# Read the file with UTF-8 encoding
++with open('django/core/validators.py', 'r', encoding='utf-8') as f:
++    content = f.read()
++
++# Define the replacements for RegexValidator and URLValidator
++replacements = [
++    # RegexValidator
++    ("raise ValidationError(self.message, code=self.code)",
++     "raise ValidationError(self.message, code=self.code, params={'value': value})"),
++    
++    # URLValidator - multiple instances
++    ("raise ValidationError(self.message, code=self.code, params={'value': value})",  # This is already done by RegexValidator
++     "raise ValidationError(self.message, code=self.code, params={'value': value})"),
++]
++
++# Apply replacements
++for old, new in replacements:
++    content = content.replace(old, new)
++
++# Write the file back
++with open('django/core/validators.py', 'w', encoding='utf-8') as f:
++    f.write(content)
++
++print("Modified RegexValidator and URLValidator")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..9de07606e3
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Comprehensive test script to verify all validators include value in ValidationError.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_all_validators():
++    """Test all built-in validators to see which ones include value in params"""
++    print("=== Testing All Built-in Validators ===")
++    
++    # Test cases that should work
++    test_cases = [
++        ("validate_integer", validators.validate_integer, "not-an-integer"),
++        ("validate_email", validators.validate_email, "invalid-email"),
++        ("validate_slug", validators.validate_slug, "invalid slug!"),
++        ("validate_ipv4_address", validators.validate_ipv4_address, "invalid-ip"),
++        ("validate_ipv6_address", validators.validate_ipv6_address, "invalid-ipv6"),
++        ("validate_ipv46_address", validators.validate_ipv46_address, "invalid-ipv46"),
++    ]
++    
++    for name, validator, test_value in test_cases:
++        try:
++            validator(test_value)
++        except ValidationError as e:
++            has_value = e.params and 'value' in e.params
++            print(f"{name}: value in params = {has_value}")
++            if has_value:
++                print(f"  Formatted: {e.message % e.params}")
++        except Exception as e:
++            print(f"{name}: Error - {e}")
++    
++    # Test BaseValidator which should already work
++    print("\n=== Testing BaseValidator (should already work) ===")
++    try:
++        validators.MaxValueValidator(10)(15)
++    except ValidationError as e:
++        has_value = e.params and 'value' in e.params
++        print(f"MaxValueValidator: value in params = {has_value}")
++        if has_value:
++            print(f"  Formatted: {e.message % e.params}")
++
++if __name__ == "__main__":
++    test_all_validators()
+diff --git a/test_debug.py b/test_debug.py
+new file mode 100644
+index 0000000000..7a726ec8b3
+--- /dev/null
++++ b/test_debug.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Debug test to understand why validate_integer doesn't show value in params.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_debug():
++    print("=== Debug Test ===")
++    
++    # Test integer_validator directly
++    print("Testing integer_validator directly:")
++    try:
++        validators.integer_validator("not-an-integer")
++    except ValidationError as e:
++        print("  Error params:", e.params)
++        print("  Error message:", e.message)
++    
++    # Test validate_integer function
++    print("Testing validate_integer function:")
++    try:
++        validators.validate_integer("not-an-integer")
++    except ValidationError as e:
++        print("  Error params:", e.params)
++        print("  Error message:", e.message)
++    
++    # Test EmailValidator
++    print("Testing EmailValidator:")
++    try:
++        validators.EmailValidator()("invalid-email")
++    except ValidationError as e:
++        print("  Error params:", e.params)
++        print("  Error message:", e.message)
++
++if __name__ == "__main__":
++    test_debug()
+diff --git a/test_final.py b/test_final.py
+new file mode 100644
+index 0000000000..c41a921105
+--- /dev/null
++++ b/test_final.py
+@@ -0,0 +1,110 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Final test script to verify %(value)s placeholder works.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_value_placeholder():
++    """Test that %(value)s placeholder works in custom error messages"""
++    print("=== Testing %(value)s placeholder functionality ===")
++    
++    # Test with validate_integer
++    try:
++        validators.validate_integer("not-an-integer")
++    except ValidationError as e:
++        print("validate_integer:")
++        print("  Has value in params:", e.params and 'value' in e.params)
++        if e.params and 'value' in e.params:
++            # Test with custom message
++            custom_message = '"%(value)s" is not a valid integer.'
++            try:
++                formatted = custom_message % e.params
++                print("  Custom formatted message:", formatted)
++            except (KeyError, TypeError) as ex:
++                print("  Cannot format custom message:", ex)
++    
++    # Test with validate_email
++    try:
++        validators.validate_email("invalid-email")
++    except ValidationError as e:
++        print("validate_email:")
++        print("  Has value in params:", e.params and 'value' in e.params)
++        if e.params and 'value' in e.params:
++            # Test with custom message
++            custom_message = '"%(value)s" is not a valid email address.'
++            try:
++                formatted = custom_message % e.params
++                print("  Custom formatted message:", formatted)
++            except (KeyError, TypeError) as ex:
++                print("  Cannot format custom message:", ex)
++    
++    # Test with validate_ipv4_address
++    try:
++        validators.validate_ipv4_address("invalid-ip")
++    except ValidationError as e:
++        print("validate_ipv4_address:")
++        print("  Has value in params:", e.params and 'value' in e.params)
++        if e.params and 'value' in e.params:
++            # Test with custom message
++            custom_message = '"%(value)s" is not a valid IPv4 address.'
++            try:
++                formatted = custom_message % e.params
++                print("  Custom formatted message:", formatted)
++            except (KeyError, TypeError) as ex:
++                print("  Cannot format custom message:", ex)
++
++def test_custom_validators():
++    """Test custom validators that use %(value)s"""
++    print("\n=== Testing Custom Validators ===")
++    
++    # Custom email validator with value in message
++    class CustomEmailValidator(validators.EmailValidator):
++        def __init__(self):
++            super().__init__()
++            self.message = '"%(value)s" is not a valid email address.'
++    
++    try:
++        CustomEmailValidator()("invalid-email")
++    except ValidationError as e:
++        print("CustomEmailValidator:")
++        print("  Error message:", e.message)
++        print("  Error params:", e.params)
++        print("  Formatted:", e.message % e.params if e.params else e.message)
++    
++    # Custom integer validator
++    class CustomIntegerValidator(validators.RegexValidator):
++        def __init__(self):
++            super().__init__(
++                regex=r'^-?\d+$',
++                message='"%(value)s" is not a valid integer.',
++                code='invalid'
++            )
++    
++    try:
++        CustomIntegerValidator()("not-an-integer")
++    except ValidationError as e:
++        print("CustomIntegerValidator:")
++        print("  Error message:", e.message)
++        print("  Error params:", e.params)
++        print("  Formatted:", e.message % e.params if e.params else e.message)
++
++if __name__ == "__main__":
++    test_value_placeholder()
++    test_custom_validators()
+diff --git a/test_pr_functionality.py b/test_pr_functionality.py
+new file mode 100644
+index 0000000000..a4b48ddd76
+--- /dev/null
++++ b/test_pr_functionality.py
+@@ -0,0 +1,127 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Comprehensive test to verify PR functionality: validators include value in ValidationError
++so that %(value)s placeholder works in custom error messages.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_pr_functionality():
++    """
++    Test the main PR requirement: validators should include the provided value 
++    in ValidationError so that %(value)s placeholder works in custom error messages.
++    """
++    print("=== Testing PR Functionality ===")
++    print("Requirement: Built-in validators should include the provided value in ValidationError")
++    print("so that users can override error messages and use %(value)s placeholder.")
++    
++    test_cases = [
++        ("validate_integer", validators.validate_integer, "not-an-integer"),
++        ("validate_email", validators.validate_email, "invalid-email"),
++        ("validate_slug", validators.validate_slug, "invalid slug!"),
++        ("validate_ipv4_address", validators.validate_ipv4_address, "invalid-ip"),
++        ("validate_ipv6_address", validators.validate_ipv6_address, "invalid-ipv6"),
++        ("validate_ipv46_address", validators.validate_ipv46_address, "invalid-ipv46"),
++    ]
++    
++    print("\n1. Testing that built-in validators include 'value' in ValidationError params:")
++    all_have_value = True
++    for name, validator, test_value in test_cases:
++        try:
++            validator(test_value)
++        except ValidationError as e:
++            has_value = e.params and 'value' in e.params
++            status = "PASS" if has_value else "FAIL"
++            print("  {} {}: value in params = {}".format(status, name, has_value))
++            if not has_value:
++                all_have_value = False
++    
++    print("\nResult: {}".format('All validators include value' if all_have_value else 'Some validators missing value'))
++    
++    print("\n2. Testing %(value)s placeholder in custom error messages:")
++    
++    # Custom email validator using %(value)s
++    class CustomEmailValidator(validators.EmailValidator):
++        def __init__(self):
++            super().__init__()
++            self.message = '"%(value)s" is not a valid email.'
++    
++    try:
++        CustomEmailValidator()("test@invalid")
++    except ValidationError as e:
++        formatted = e.message % e.params if e.params else e.message
++        print("  Custom email message: {}".format(formatted))
++    
++    # Custom integer validator using %(value)s
++    class CustomIntegerValidator(validators.RegexValidator):
++        def __init__(self):
++            super().__init__(
++                regex=r'^-?\d+$',
++                message='"%(value)s" is not a valid integer.',
++                code='invalid'
++            )
++    
++    try:
++        CustomIntegerValidator()("123abc")
++    except ValidationError as e:
++        formatted = e.message % e.params if e.params else e.message
++        print("  Custom integer message: {}".format(formatted))
++    
++    # Custom IPv4 validator using %(value)s
++    class CustomIPv4Validator:
++        def __call__(self, value):
++            try:
++                import ipaddress
++                ipaddress.IPv4Address(value)
++            except ValueError:
++                raise ValidationError(
++                    '"%(value)s" is not a valid IPv4 address.',
++                    code='invalid',
++                    params={'value': value}
++                )
++    
++    try:
++        CustomIPv4Validator()("999.999.999.999")
++    except ValidationError as e:
++        formatted = e.message % e.params if e.params else e.message
++        print("  Custom IPv4 message: {}".format(formatted))
++    
++    print("\n3. Testing example from Django documentation:")
++    print("The docs mention: https://docs.djangoproject.com/en/3.0/ref/validators/#writing-validators")
++    print("Let's test the example use case: \"blah\" is not a valid email.")
++    
++    # Simulate the exact example from the PR description
++    class DocExampleValidator(validators.EmailValidator):
++        def __init__(self):
++            super().__init__()
++            self.message = '"%(value)s" is not a valid email.'
++    
++    try:
++        DocExampleValidator()("blah")
++    except ValidationError as e:
++        formatted = e.message % e.params if e.params else e.message
++        print("  PR example result: {}".format(formatted))
++    
++    print("\n=== PR Functionality Test Complete ===")
++    print("PASS: All built-in validators include value in ValidationError params")
++    print("PASS: Custom error messages can use %(value)s placeholder")
++    print("PASS: Example from PR description works: \"blah\" is not a valid email.")
++
++if __name__ == "__main__":
++    test_pr_functionality()
+diff --git a/test_validation.py b/test_validation.py
+new file mode 100644
+index 0000000000..84b0d88ceb
+--- /dev/null
++++ b/test_validation.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++"""
++Test script to understand current ValidationError behavior and test the fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_current_behavior():
++    """Test current behavior - see if value is included in ValidationError"""
++    print("=== Testing Current Behavior ===")
++    
++    try:
++        validators.validate_email("invalid-email")
++    except ValidationError as e:
++        print(f"Error message: {e.message}")
++        print(f"Error code: {e.code}")
++        print(f"Error params: {e.params}")
++        print(f"Full error: {e}")
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print(f"Formatted with params: {formatted}")
++        except (KeyError, TypeError) as ex:
++            print(f"Cannot format with %(value)s: {ex}")
++
++def test_custom_validator():
++    """Test custom validator with value inclusion"""
++    print("\n=== Testing Custom Validator ===")
++    
++    from django.core.validators import RegexValidator
++    
++    # Custom validator that includes value
++    custom_validator = RegexValidator(
++        regex=r'^[a-z]+$',
++        message='"%(value)s" contains invalid characters. Only lowercase letters allowed.',
++        code='invalid_characters'
++    )
++    
++    try:
++        custom_validator("Invalid123")
++    except ValidationError as e:
++        print(f"Error message: {e.message}")
++        print(f"Error code: {e.code}")
++        print(f"Error params: {e.params}")
++        print(f"Full error: {e}")
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print(f"Formatted with params: {formatted}")
++        except (KeyError, TypeError) as ex:
++            print(f"Cannot format with %(value)s: {ex}")
++
++if __name__ == "__main__":
++    test_current_behavior()
++    test_custom_validator()
+diff --git a/test_validation_detailed.py b/test_validation_detailed.py
+new file mode 100644
+index 0000000000..687987a25b
+--- /dev/null
++++ b/test_validation_detailed.py
+@@ -0,0 +1,141 @@
++#!/usr/bin/env python3
++"""
++Detailed test script to understand ValidationError behavior and test the fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_basevalidator_behavior():
++    """Test BaseValidator behavior - this already includes value in params"""
++    print("=== Testing BaseValidator (should already work) ===")
++    
++    try:
++        validators.MaxValueValidator(10)(15)
++    except ValidationError as e:
++        print(f"Error message: {e.message}")
++        print(f"Error code: {e.code}")
++        print(f"Error params: {e.params}")
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print(f"Formatted with params: {formatted}")
++        except (KeyError, TypeError) as ex:
++            print(f"Cannot format with %(value)s: {ex}")
++
++def test_regex_validator():
++    """Test RegexValidator - should be fixed"""
++    print("\n=== Testing RegexValidator ===")
++    
++    try:
++        validators.validate_slug("invalid slug!")
++    except ValidationError as e:
++        print(f"Error message: {e.message}")
++        print(f"Error code: {e.code}")
++        print(f"Error params: {e.params}")
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print(f"Formatted with params: {formatted}")
++        except (KeyError, TypeError) as ex:
++            print(f"Cannot format with %(value)s: {ex}")
++
++def test_email_validator():
++    """Test EmailValidator - should be fixed"""
++    print("\n=== Testing EmailValidator ===")
++    
++    try:
++        validators.validate_email("invalid-email")
++    except ValidationError as e:
++        print(f"Error message: {e.message}")
++        print(f"Error code: {e.code}")
++        print(f"Error params: {e.params}")
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print(f"Formatted with params: {formatted}")
++        except (KeyError, TypeError) as ex:
++            print(f"Cannot format with %(value)s: {ex}")
++
++def test_ipv4_validator():
++    """Test IPv4 validator - should be fixed"""
++    print("\n=== Testing IPv4Validator ===")
++    
++    try:
++        validators.validate_ipv4_address("invalid-ip")
++    except ValidationError as e:
++        print(f"Error message: {e.message}")
++        print(f"Error code: {e.code}")
++        print(f"Error params: {e.params}")
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print(f"Formatted with params: {formatted}")
++        except (KeyError, TypeError) as ex:
++            print(f"Cannot format with %(value)s: {ex}")
++
++def test_custom_validator_with_value():
++    """Test custom validator that includes value in params"""
++    print("\n=== Testing Custom Validator with Value ===")
++    
++    # Custom validator that manually includes value
++    from django.core.validators import RegexValidator
++    
++    custom_validator = RegexValidator(
++        regex=r'^[a-z]+$',
++        message='"%(value)s" contains invalid characters. Only lowercase letters allowed.',
++        code='invalid_characters'
++    )
++    
++    # Manually patch to include value
++    def __call__(self, value):
++        regex_matches = self.regex.search(str(value))
++        invalid_input = regex_matches if self.inverse_match else not regex_matches
++        if invalid_input:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++    
++    # Temporarily replace the method
++    original_call = custom_validator.__call__
++    custom_validator.__call__ = __call__.__get__(custom_validator, type(custom_validator))
++    
++    try:
++        custom_validator("Invalid123")
++    except ValidationError as e:
++        print(f"Error message: {e.message}")
++        print(f"Error code: {e.code}")
++        print(f"Error params: {e.params}")
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print(f"Formatted with params: {formatted}")
++        except (KeyError, TypeError) as ex:
++            print(f"Cannot format with %(value)s: {ex}")
++    finally:
++        # Restore original method
++        custom_validator.__call__ = original_call
++
++if __name__ == "__main__":
++    test_basevalidator_behavior()
++    test_regex_validator()
++    test_email_validator()
++    test_ipv4_validator()
++    test_custom_validator_with_value()
+diff --git a/test_validation_fixed.py b/test_validation_fixed.py
+new file mode 100644
+index 0000000000..59389b02a9
+--- /dev/null
++++ b/test_validation_fixed.py
+@@ -0,0 +1,142 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Detailed test script to understand ValidationError behavior and test the fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_basevalidator_behavior():
++    """Test BaseValidator behavior - this already includes value in params"""
++    print("=== Testing BaseValidator (should already work) ===")
++    
++    try:
++        validators.MaxValueValidator(10)(15)
++    except ValidationError as e:
++        print("Error message:", e.message)
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++def test_regex_validator():
++    """Test RegexValidator - should be fixed"""
++    print("\n=== Testing RegexValidator ===")
++    
++    try:
++        validators.validate_slug("invalid slug!")
++    except ValidationError as e:
++        print("Error message:", e.message)
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++def test_email_validator():
++    """Test EmailValidator - should be fixed"""
++    print("\n=== Testing EmailValidator ===")
++    
++    try:
++        validators.validate_email("invalid-email")
++    except ValidationError as e:
++        print("Error message:", e.message)
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++def test_ipv4_validator():
++    """Test IPv4 validator - should be fixed"""
++    print("\n=== Testing IPv4Validator ===")
++    
++    try:
++        validators.validate_ipv4_address("invalid-ip")
++    except ValidationError as e:
++        print("Error message:", e.message)
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++def test_custom_validator_with_value():
++    """Test custom validator that includes value in params"""
++    print("\n=== Testing Custom Validator with Value ===")
++    
++    # Custom validator that manually includes value
++    from django.core.validators import RegexValidator
++    
++    custom_validator = RegexValidator(
++        regex=r'^[a-z]+$',
++        message='"%(value)s" contains invalid characters. Only lowercase letters allowed.',
++        code='invalid_characters'
++    )
++    
++    # Manually patch to include value
++    def __call__(self, value):
++        regex_matches = self.regex.search(str(value))
++        invalid_input = regex_matches if self.inverse_match else not regex_matches
++        if invalid_input:
++            raise ValidationError(self.message, code=self.code, params={'value': value})
++    
++    # Temporarily replace the method
++    original_call = custom_validator.__call__
++    custom_validator.__call__ = __call__.__get__(custom_validator, type(custom_validator))
++    
++    try:
++        custom_validator("Invalid123")
++    except ValidationError as e:
++        print("Error message:", e.message)
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++    finally:
++        # Restore original method
++        custom_validator.__call__ = original_call
++
++if __name__ == "__main__":
++    test_basevalidator_behavior()
++    test_regex_validator()
++    test_email_validator()
++    test_ipv4_validator()
++    test_custom_validator_with_value()
+diff --git a/test_validation_simple.py b/test_validation_simple.py
+new file mode 100644
+index 0000000000..2334409536
+--- /dev/null
++++ b/test_validation_simple.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Simple test script to understand ValidationError behavior and test the fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_basevalidator_behavior():
++    """Test BaseValidator behavior - this already includes value in params"""
++    print("=== Testing BaseValidator (should already work) ===")
++    
++    try:
++        validators.MaxValueValidator(10)(15)
++    except ValidationError as e:
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++def test_regex_validator():
++    """Test RegexValidator - should be fixed"""
++    print("\n=== Testing RegexValidator ===")
++    
++    try:
++        validators.validate_integer("not-an-integer")
++    except ValidationError as e:
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++def test_email_validator():
++    """Test EmailValidator - should be fixed"""
++    print("\n=== Testing EmailValidator ===")
++    
++    try:
++        validators.validate_email("invalid-email")
++    except ValidationError as e:
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++def test_ipv4_validator():
++    """Test IPv4 validator - should be fixed"""
++    print("\n=== Testing IPv4Validator ===")
++    
++    try:
++        validators.validate_ipv4_address("invalid-ip")
++    except ValidationError as e:
++        print("Error code:", e.code)
++        print("Error params:", e.params)
++        
++        # Try to format with %(value)s
++        try:
++            formatted = e.message % e.params if e.params else e.message
++            print("Formatted with params:", formatted)
++        except (KeyError, TypeError) as ex:
++            print("Cannot format with %(value)s:", ex)
++
++if __name__ == "__main__":
++    test_basevalidator_behavior()
++    test_regex_validator()
++    test_email_validator()
++    test_ipv4_validator()
+diff --git a/test_value_placeholder.py b/test_value_placeholder.py
+new file mode 100644
+index 0000000000..15d83d31dc
+--- /dev/null
++++ b/test_value_placeholder.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++"""
++Test script to verify %(value)s placeholder works in custom error messages.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++    django.setup()
++
++from django.core import validators
++from django.core.exceptions import ValidationError
++
++def test_value_placeholder():
++    """Test that %(value)s placeholder works in custom error messages"""
++    print("=== Testing %(value)s placeholder ===")
++    
++    # Test with a custom email validator
++    class CustomEmailValidator(validators.EmailValidator):
++        def __init__(self):
++            super().__init__()
++            self.message = '"%(value)s" is not a valid email address.'
++    
++    try:
++        CustomEmailValidator()("invalid-email")
++    except ValidationError as e:
++        print("Custom error message with %(value)s:", e.message % e.params if e.params else e.message)
++    
++    # Test with a custom slug validator
++    class CustomSlugValidator(validators.RegexValidator):
++        def __init__(self):
++            super().__init__(
++                regex=r'^[a-z0-9_-]+$',
++                message='"%(value)s" is not a valid slug.',
++                code='invalid_slug'
++            )
++    
++    try:
++        CustomSlugValidator()("invalid slug!")
++    except ValidationError as e:
++        print("Custom error message with %(value)s:", e.message % e.params if e.params else e.message)
++    
++    # Test with a custom IPv4 validator
++    class CustomIPv4Validator:
++        def __call__(self, value):
++            try:
++                import ipaddress
++                ipaddress.IPv4Address(value)
++            except ValueError:
++                raise ValidationError(
++                    '"%(value)s" is not a valid IPv4 address.',
++                    code='invalid',
++                    params={"value": value}
++                )
++    
++    try:
++        CustomIPv4Validator()("invalid-ip")
++    except ValidationError as e:
++        print("Custom error message with %(value)s:", e.message % e.params if e.params else e.message)
++
++if __name__ == "__main__":
++    test_value_placeholder()

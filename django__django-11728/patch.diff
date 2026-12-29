@@ -1,0 +1,541 @@
+diff --git a/check_function.py b/check_function.py
+new file mode 100644
+index 0000000000..5513aac924
+--- /dev/null
++++ b/check_function.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python3
++
++# Read the file and check the exact content
++with open('/testbed/django/contrib/admindocs/utils.py', 'r') as f:
++    content = f.read()
++
++# Find the function definition
++import re
++function_start = content.find('def replace_named_groups(pattern):')
++if function_start != -1:
++    # Find the end of the function (next function definition or end of file)
++    next_function = content.find('\ndef ', function_start + 1)
++    if next_function == -1:
++        function_end = len(content)
++    else:
++        function_end = next_function
++    
++    function_content = content[function_start:function_end]
++    print("Current function content:")
++    print(repr(function_content))
++else:
++    print("Function not found")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..167123bf39
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.contrib.admindocs.utils import replace_named_groups
++
++def test_case(pattern, description):
++    print(f"Test: {description}")
++    print(f"Input:  {repr(pattern)}")
++    result = replace_named_groups(pattern)
++    print(f"Output: {repr(result)}")
++    print(f"Expected: Named groups should be replaced appropriately")
++    print()
++
++# Test cases from the PR description
++test_case(r'entries/(?P<pk>[^/.]+)/relationships/(?P<related_field>\w+)', 
++          "Original problematic case (without trailing slash)")
++test_case(r'entries/(?P<pk>[^/.]+)/relationships/(?P<related_field>\w+)/', 
++          "Workaround case (with trailing slash)")
++
++# Additional edge cases
++test_case(r'(?P<name>\w+)$', "Simple pattern ending with named group")
++test_case(r'(?P<name>\w+)', "Simple pattern not ending with anything (should be replaced)")
++test_case(r'^(?P<start>\w+)/middle/(?P<end>\w+)$', "Pattern with groups in middle and end")
++test_case(r'(?P<group1>\w+)/(?P<group2>\w+)$', "Two groups at end")
++test_case(r'(?P<nested>(?:(?P<inner>\w+)))', "Nested named groups")
++test_case(r'(?P<escaped>\(paren\))', "Named group with escaped content")
++test_case(r'(?P<complex>(?:foo|bar))/$', "Named group with non-capturing group")
++test_case(r'(?P<a>\w+)ext(?P<b>\w+)', "Multiple groups with text after first")
++test_case(r'(?P<first>\w+)$(?P<second>\w+)', "Multiple groups at end")
++test_case(r'', "Empty pattern")
++test_case(r'no/groups/here', "Pattern with no groups")
++
++# Test with special regex characters
++test_case(r'(?P<special>[\w\-]+)/end', "Named group with character class")
++test_case(r'(?P<quantifier>\d{1,3})', "Named group with quantifier")
++test_case(r'(?P<lookbehind>(?<=prefix))', "Named group with lookbehind")
++
++# Test cases that should NOT change the behavior
++test_case(r'(?P<unchanged>(?P<nested>\w+))', "Nested groups (should still work)")
++test_case(r'(?P<mixed>\w+)(?P<unnamed>\w+)/', "Mixed named and unnamed")
++
+diff --git a/debug_logic.py b/debug_logic.py
+new file mode 100644
+index 0000000000..9c9a192e0e
+--- /dev/null
++++ b/debug_logic.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '/testbed')
++
++import re
++from django.contrib.admindocs.utils import replace_named_groups
++
++# Let's trace through the logic manually
++pattern = r'entries/(?P<pk>[^/.]+)/relationships/(?P<related_field>\w+)'
++print(f"Pattern: {pattern}")
++
++# Match the beginning of a named group
++named_group_matcher = re.compile(r'\(\?P(<\w+>)')
++
++named_group_indices = [
++    (m.start(0), m.end(0), m.group(1))
++    for m in named_group_matcher.finditer(pattern)
++]
++
++print(f"Named group indices: {named_group_indices}")
++
++# Simulate the logic for each group
++group_pattern_and_name = []
++for start, end, group_name in named_group_indices:
++    print(f"\nProcessing group: start={start}, end={end}, group_name={group_name}")
++    print(f"Pattern segment from start: {pattern[start:]}")
++    print(f"Pattern segment from end: {pattern[end:]}")
++    
++    unmatched_open_brackets, prev_char = 1, None
++    group_found = False
++    
++    for idx, val in enumerate(pattern[end:]):
++        if unmatched_open_brackets == 0:
++            print(f"Found group end at index {idx}, value: {pattern[start:end + idx]}")
++            group_pattern_and_name.append((pattern[start:end + idx], group_name))
++            group_found = True
++            break
++
++        # Check for unescaped `(` and `)`. They mark the start and end of a
++        # nested group.
++        if val == '(' and prev_char != '\\':
++            unmatched_open_brackets += 1
++        elif val == ')' and prev_char != '\\':
++            unmatched_open_brackets -= 1
++        prev_char = val
++    
++    if not group_found:
++        print(f"No group end found, adding entire remaining pattern: {pattern[start:]}")
++        # This is what's missing in the original code!
++
++print(f"\nFinal group_pattern_and_name: {group_pattern_and_name}")
+diff --git a/django/contrib/admindocs/utils.py b/django/contrib/admindocs/utils.py
+index 1ce4594501..38e09713c7 100644
+--- a/django/contrib/admindocs/utils.py
++++ b/django/contrib/admindocs/utils.py
+@@ -180,6 +180,11 @@ def replace_named_groups(pattern):
+             elif val == ')' and prev_char != '\\':
+                 unmatched_open_brackets -= 1
+             prev_char = val
++        else:
++            # If we didn't break from the loop, it means the group extends to
++            # the end of the pattern (no trailing characters after the closing
++            # parenthesis).
++            group_pattern_and_name.append((pattern[start:], group_name))
+ 
+     # Replace the string for named capture groups with their group names.
+     for group_pattern, group_name in group_pattern_and_name:
+diff --git a/django/contrib/admindocs/utils.py.backup b/django/contrib/admindocs/utils.py.backup
+new file mode 100644
+index 0000000000..1ce4594501
+--- /dev/null
++++ b/django/contrib/admindocs/utils.py.backup
+@@ -0,0 +1,237 @@
++"Misc. utility functions/classes for admin documentation generator."
++
++import re
++from email.errors import HeaderParseError
++from email.parser import HeaderParser
++
++from django.urls import reverse
++from django.utils.safestring import mark_safe
++
++try:
++    import docutils.core
++    import docutils.nodes
++    import docutils.parsers.rst.roles
++except ImportError:
++    docutils_is_available = False
++else:
++    docutils_is_available = True
++
++
++def get_view_name(view_func):
++    mod_name = view_func.__module__
++    view_name = getattr(view_func, '__qualname__', view_func.__class__.__name__)
++    return mod_name + '.' + view_name
++
++
++def trim_docstring(docstring):
++    """
++    Uniformly trim leading/trailing whitespace from docstrings.
++
++    Based on https://www.python.org/dev/peps/pep-0257/#handling-docstring-indentation
++    """
++    if not docstring or not docstring.strip():
++        return ''
++    # Convert tabs to spaces and split into lines
++    lines = docstring.expandtabs().splitlines()
++    indent = min(len(line) - len(line.lstrip()) for line in lines if line.lstrip())
++    trimmed = [lines[0].lstrip()] + [line[indent:].rstrip() for line in lines[1:]]
++    return "\n".join(trimmed).strip()
++
++
++def parse_docstring(docstring):
++    """
++    Parse out the parts of a docstring.  Return (title, body, metadata).
++    """
++    docstring = trim_docstring(docstring)
++    parts = re.split(r'\n{2,}', docstring)
++    title = parts[0]
++    if len(parts) == 1:
++        body = ''
++        metadata = {}
++    else:
++        parser = HeaderParser()
++        try:
++            metadata = parser.parsestr(parts[-1])
++        except HeaderParseError:
++            metadata = {}
++            body = "\n\n".join(parts[1:])
++        else:
++            metadata = dict(metadata.items())
++            if metadata:
++                body = "\n\n".join(parts[1:-1])
++            else:
++                body = "\n\n".join(parts[1:])
++    return title, body, metadata
++
++
++def parse_rst(text, default_reference_context, thing_being_parsed=None):
++    """
++    Convert the string from reST to an XHTML fragment.
++    """
++    overrides = {
++        'doctitle_xform': True,
++        'initial_header_level': 3,
++        "default_reference_context": default_reference_context,
++        "link_base": reverse('django-admindocs-docroot').rstrip('/'),
++        'raw_enabled': False,
++        'file_insertion_enabled': False,
++    }
++    thing_being_parsed = thing_being_parsed and '<%s>' % thing_being_parsed
++    # Wrap ``text`` in some reST that sets the default role to ``cmsreference``,
++    # then restores it.
++    source = """
++.. default-role:: cmsreference
++
++%s
++
++.. default-role::
++"""
++    parts = docutils.core.publish_parts(
++        source % text,
++        source_path=thing_being_parsed, destination_path=None,
++        writer_name='html', settings_overrides=overrides,
++    )
++    return mark_safe(parts['fragment'])
++
++
++#
++# reST roles
++#
++ROLES = {
++    'model': '%s/models/%s/',
++    'view': '%s/views/%s/',
++    'template': '%s/templates/%s/',
++    'filter': '%s/filters/#%s',
++    'tag': '%s/tags/#%s',
++}
++
++
++def create_reference_role(rolename, urlbase):
++    def _role(name, rawtext, text, lineno, inliner, options=None, content=None):
++        if options is None:
++            options = {}
++        node = docutils.nodes.reference(
++            rawtext,
++            text,
++            refuri=(urlbase % (
++                inliner.document.settings.link_base,
++                text.lower(),
++            )),
++            **options
++        )
++        return [node], []
++    docutils.parsers.rst.roles.register_canonical_role(rolename, _role)
++
++
++def default_reference_role(name, rawtext, text, lineno, inliner, options=None, content=None):
++    if options is None:
++        options = {}
++    context = inliner.document.settings.default_reference_context
++    node = docutils.nodes.reference(
++        rawtext,
++        text,
++        refuri=(ROLES[context] % (
++            inliner.document.settings.link_base,
++            text.lower(),
++        )),
++        **options
++    )
++    return [node], []
++
++
++if docutils_is_available:
++    docutils.parsers.rst.roles.register_canonical_role('cmsreference', default_reference_role)
++
++    for name, urlbase in ROLES.items():
++        create_reference_role(name, urlbase)
++
++# Match the beginning of a named or unnamed group.
++named_group_matcher = re.compile(r'\(\?P(<\w+>)')
++unnamed_group_matcher = re.compile(r'\(')
++
++
++def replace_named_groups(pattern):
++    r"""
++    Find named groups in `pattern` and replace them with the group name. E.g.,
++    1. ^(?P<a>\w+)/b/(\w+)$ ==> ^<a>/b/(\w+)$
++    2. ^(?P<a>\w+)/b/(?P<c>\w+)/$ ==> ^<a>/b/<c>/$
++    """
++    named_group_indices = [
++        (m.start(0), m.end(0), m.group(1))
++        for m in named_group_matcher.finditer(pattern)
++    ]
++    # Tuples of (named capture group pattern, group name).
++    group_pattern_and_name = []
++    # Loop over the groups and their start and end indices.
++    for start, end, group_name in named_group_indices:
++        # Handle nested parentheses, e.g. '^(?P<a>(x|y))/b'.
++        unmatched_open_brackets, prev_char = 1, None
++        for idx, val in enumerate(pattern[end:]):
++            # If brackets are balanced, the end of the string for the current
++            # named capture group pattern has been reached.
++            if unmatched_open_brackets == 0:
++                group_pattern_and_name.append((pattern[start:end + idx], group_name))
++                break
++
++            # Check for unescaped `(` and `)`. They mark the start and end of a
++            # nested group.
++            if val == '(' and prev_char != '\\':
++                unmatched_open_brackets += 1
++            elif val == ')' and prev_char != '\\':
++                unmatched_open_brackets -= 1
++            prev_char = val
++
++    # Replace the string for named capture groups with their group names.
++    for group_pattern, group_name in group_pattern_and_name:
++        pattern = pattern.replace(group_pattern, group_name)
++    return pattern
++
++
++def replace_unnamed_groups(pattern):
++    r"""
++    Find unnamed groups in `pattern` and replace them with '<var>'. E.g.,
++    1. ^(?P<a>\w+)/b/(\w+)$ ==> ^(?P<a>\w+)/b/<var>$
++    2. ^(?P<a>\w+)/b/((x|y)\w+)$ ==> ^(?P<a>\w+)/b/<var>$
++    """
++    unnamed_group_indices = [m.start(0) for m in unnamed_group_matcher.finditer(pattern)]
++    # Indices of the start of unnamed capture groups.
++    group_indices = []
++    # Loop over the start indices of the groups.
++    for start in unnamed_group_indices:
++        # Handle nested parentheses, e.g. '^b/((x|y)\w+)$'.
++        unmatched_open_brackets, prev_char = 1, None
++        for idx, val in enumerate(pattern[start + 1:]):
++            if unmatched_open_brackets == 0:
++                group_indices.append((start, start + 1 + idx))
++                break
++
++            # Check for unescaped `(` and `)`. They mark the start and end of
++            # a nested group.
++            if val == '(' and prev_char != '\\':
++                unmatched_open_brackets += 1
++            elif val == ')' and prev_char != '\\':
++                unmatched_open_brackets -= 1
++            prev_char = val
++
++    # Remove unnamed group matches inside other unnamed capture groups.
++    group_start_end_indices = []
++    prev_end = None
++    for start, end in group_indices:
++        if prev_end and start > prev_end or not prev_end:
++            group_start_end_indices.append((start, end))
++        prev_end = end
++
++    if group_start_end_indices:
++        # Replace unnamed groups with <var>. Handle the fact that replacing the
++        # string between indices will change string length and thus indices
++        # will point to the wrong substring if not corrected.
++        final_pattern, prev_end = [], None
++        for start, end in group_start_end_indices:
++            if prev_end:
++                final_pattern.append(pattern[prev_end:start])
++            final_pattern.append(pattern[:start] + '<var>')
++            prev_end = end
++        final_pattern.append(pattern[prev_end:])
++        return ''.join(final_pattern)
++    else:
++        return pattern
+diff --git a/fix_replace_named_groups.py b/fix_replace_named_groups.py
+new file mode 100644
+index 0000000000..6f4cf8a83c
+--- /dev/null
++++ b/fix_replace_named_groups.py
+@@ -0,0 +1,95 @@
++#!/usr/bin/env python3
++
++import sys
++import re
++
++# Read the original file
++with open('/testbed/django/contrib/admindocs/utils.py', 'r') as f:
++    content = f.read()
++
++# Find the replace_named_groups function and fix it
++old_function = '''def replace_named_groups(pattern):
++    r"""
++    Find named groups in `pattern` and replace them with the group name. E.g.,
++    1. ^(?P<a>\w+)/b/(\w+)$ ==> ^<a>/b/(\w+)$
++    2. ^(?P<a>\w+)/b/(?P<c>\w+)/$ ==> ^<a>/b/<c>/$
++    """
++    named_group_indices = [
++        (m.start(0), m.end(0), m.group(1))
++        for m in named_group_matcher.finditer(pattern)
++    ]
++    # Tuples of (named capture group pattern, group name).
++    group_pattern_and_name = []
++    # Loop over the groups and their start and end indices.
++    for start, end, group_name in named_group_indices:
++        # Handle nested parentheses, e.g. '^(?P<a>(x|y))/b'.
++        unmatched_open_brackets, prev_char = 1, None
++        for idx, val in enumerate(pattern[end:]):
++            # If brackets are balanced, the end of the string for the current
++            # named capture group pattern has been reached.
++            if unmatched_open_brackets == 0:
++                group_pattern_and_name.append((pattern[start:end + idx], group_name))
++                break
++
++            # Check for unescaped `(` and `)`. They mark the start and end of a
++            # nested group.
++            if val == '(' and prev_char != '\\':
++                unmatched_open_brackets += 1
++            elif val == ')' and prev_char != '\\':
++                unmatched_open_brackets -= 1
++            prev_char = val
++
++    # Replace the string for named capture groups with their group names.
++    for group_pattern, group_name in group_pattern_and_name:
++        pattern = pattern.replace(group_pattern, group_name)
++    return pattern'''
++
++new_function = '''def replace_named_groups(pattern):
++    r"""
++    Find named groups in `pattern` and replace them with the group name. E.g.,
++    1. ^(?P<a>\w+)/b/(\w+)$ ==> ^<a>/b/(\w+)$
++    2. ^(?P<a>\w+)/b/(?P<c>\w+)/$ ==> ^<a>/b/<c>/$
++    """
++    named_group_indices = [
++        (m.start(0), m.end(0), m.group(1))
++        for m in named_group_matcher.finditer(pattern)
++    ]
++    # Tuples of (named capture group pattern, group name).
++    group_pattern_and_name = []
++    # Loop over the groups and their start and end indices.
++    for start, end, group_name in named_group_indices:
++        # Handle nested parentheses, e.g. '^(?P<a>(x|y))/b'.
++        unmatched_open_brackets, prev_char = 1, None
++        for idx, val in enumerate(pattern[end:]):
++            # If brackets are balanced, the end of the string for the current
++            # named capture group pattern has been reached.
++            if unmatched_open_brackets == 0:
++                group_pattern_and_name.append((pattern[start:end + idx], group_name))
++                break
++
++            # Check for unescaped `(` and `)`. They mark the start and end of a
++            # nested group.
++            if val == '(' and prev_char != '\\':
++                unmatched_open_brackets += 1
++            elif val == ')' and prev_char != '\\':
++                unmatched_open_brackets -= 1
++            prev_char = val
++        else:
++            # If we didn't break from the loop, it means the group extends to
++            # the end of the pattern (no trailing characters after the closing
++            # parenthesis).
++            group_pattern_and_name.append((pattern[start:], group_name))
++
++    # Replace the string for named capture groups with their group names.
++    for group_pattern, group_name in group_pattern_and_name:
++        pattern = pattern.replace(group_pattern, group_name)
++    return pattern'''
++
++# Replace the function
++new_content = content.replace(old_function, new_function)
++
++# Write the fixed content back
++with open('/testbed/django/contrib/admindocs/utils.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed the replace_named_groups function")
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..9a335c8a4a
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.contrib.admindocs.utils import replace_named_groups
++
++# Test case from the PR description
++pattern1 = r'entries/(?P<pk>[^/.]+)/relationships/(?P<related_field>\w+)'
++print("Original pattern (without trailing slash):")
++print(repr(pattern1))
++print("Result:")
++result1 = replace_named_groups(pattern1)
++print(repr(result1))
++print()
++
++# Test case with trailing slash (workaround)
++pattern2 = r'entries/(?P<pk>[^/.]+)/relationships/(?P<related_field>\w+)/'
++print("Original pattern (with trailing slash):")
++print(repr(pattern2))
++print("Result:")
++result2 = replace_named_groups(pattern2)
++print(repr(result2))
++print()
++
++# Additional test cases
++pattern3 = r'(?P<name>\w+)$'
++print("Simple pattern ending with named group:")
++print(repr(pattern3))
++print("Result:")
++result3 = replace_named_groups(pattern3)
++print(repr(result3))
++print()
++
++pattern4 = r'(?P<name>\w+)'
++print("Simple pattern not ending with named group:")
++print(repr(pattern4))
++print("Result:")
++result4 = replace_named_groups(pattern4)
++print(repr(result4))

@@ -1,0 +1,753 @@
+diff --git a/debug_inline.py b/debug_inline.py
+new file mode 100644
+index 0000000000..2ad546d397
+--- /dev/null
++++ b/debug_inline.py
+@@ -0,0 +1,96 @@
++#!/usr/bin/env python
++"""
++Debug script for inline formset issues.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Setup Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import inlineformset_factory
++
++# Create models for testing
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(models.Model):
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Create some initial data
++parent = ParentModel.objects.create(name="Parent 1")
++ChildModel.objects.create(parent=parent, name="Child 1", description="First child")
++ChildModel.objects.create(parent=parent, name="Child 2", description="Second child")
++
++print("=== Debugging inline formset ===")
++
++# Create an inline formset with edit_only=True
++ChildFormSet = inlineformset_factory(ParentModel, ChildModel, 
++                                   fields=['name', 'description'], 
++                                   extra=0, edit_only=True)
++
++# Test with empty data first
++print("\n--- Test with empty data ---")
++formset = ChildFormSet(instance=parent)
++print(f"Empty formset is valid: {formset.is_valid()}")
++print(f"Empty formset errors: {formset.errors}")
++print(f"Number of forms: {len(formset.forms)}")
++
++# Test with actual data
++print("\n--- Test with actual data ---")
++data = {
++    'child-TOTAL_FORMS': '2',
++    'child-INITIAL_FORMS': '2',
++    'child-MIN_NUM_FORMS': '0',
++    'child-MAX_NUM_FORMS': '1000',
++    'child-0-id': '1',
++    'child-0-name': 'Child 1 Updated',
++    'child-0-description': 'First child updated',
++    'child-1-id': '2', 
++    'child-1-name': 'Child 2 Updated',
++    'child-1-description': 'Second child updated',
++}
++
++formset = ChildFormSet(data, instance=parent)
++print(f"Formset is valid: {formset.is_valid()}")
++print(f"Formset errors: {formset.errors}")
++print(f"Non-form errors: {formset.non_form_errors()}")
++
++for i, form in enumerate(formset.forms):
++    print(f"Form {i} errors: {form.errors}")
++    print(f"Form {i} cleaned data: {form.cleaned_data}")
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 7effb202e3..f001989248 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -287,7 +287,7 @@ class BaseModelForm(BaseForm):
+     def __init__(self, data=None, files=None, auto_id='id_%s', prefix=None,
+                  initial=None, error_class=ErrorList, label_suffix=None,
+                  empty_permitted=False, instance=None, use_required_attribute=None,
+-                 renderer=None):
++                 renderer=None, edit_only=False):
+         opts = self._meta
+         if opts.model is None:
+             raise ValueError('ModelForm has no model class specified.')
+@@ -575,6 +575,7 @@ class BaseModelFormSet(BaseFormSet):
+     def __init__(self, data=None, files=None, auto_id='id_%s', prefix=None,
+                  queryset=None, *, initial=None, **kwargs):
+         self.queryset = queryset
++        self.edit_only = getattr(self, "edit_only", False)
+         self.initial_extra = initial
+         super().__init__(**{'data': data, 'files': files, 'auto_id': auto_id, 'prefix': prefix, **kwargs})
+ 
+@@ -812,6 +813,9 @@ class BaseModelFormSet(BaseFormSet):
+         return saved_instances
+ 
+     def save_new_objects(self, commit=True):
++        # If edit_only is True, do not save new objects
++        if self.edit_only:
++            return []
+         self.new_objects = []
+         for form in self.extra_forms:
+             if not form.has_changed():
+@@ -875,7 +879,7 @@ def modelformset_factory(model, form=ModelForm, formfield_callback=None,
+                          widgets=None, validate_max=False, localized_fields=None,
+                          labels=None, help_texts=None, error_messages=None,
+                          min_num=None, validate_min=False, field_classes=None,
+-                         absolute_max=None, can_delete_extra=True, renderer=None):
++                         absolute_max=None, can_delete_extra=True, renderer=None, edit_only=False):
+     """Return a FormSet class for the given Django model class."""
+     meta = getattr(form, 'Meta', None)
+     if (getattr(meta, 'fields', fields) is None and
+@@ -896,6 +900,7 @@ def modelformset_factory(model, form=ModelForm, formfield_callback=None,
+                               absolute_max=absolute_max, can_delete_extra=can_delete_extra,
+                               renderer=renderer)
+     FormSet.model = model
++    FormSet.edit_only = edit_only
+     return FormSet
+ 
+ 
+@@ -1076,7 +1081,7 @@ def inlineformset_factory(parent_model, model, form=ModelForm,
+                           widgets=None, validate_max=False, localized_fields=None,
+                           labels=None, help_texts=None, error_messages=None,
+                           min_num=None, validate_min=False, field_classes=None,
+-                          absolute_max=None, can_delete_extra=True, renderer=None):
++                          absolute_max=None, can_delete_extra=True, renderer=None, edit_only=False):
+     """
+     Return an ``InlineFormSet`` for the given kwargs.
+ 
+@@ -1110,7 +1115,7 @@ def inlineformset_factory(parent_model, model, form=ModelForm,
+         'can_delete_extra': can_delete_extra,
+         'renderer': renderer,
+     }
+-    FormSet = modelformset_factory(model, **kwargs)
++    FormSet = modelformset_factory(model, edit_only=edit_only, **kwargs)
+     FormSet.fk = fk
+     return FormSet
+ 
+@@ -1234,6 +1239,7 @@ class ModelChoiceField(ChoiceField):
+         else:
+             self.empty_label = empty_label
+         self.queryset = queryset
++        self.edit_only = getattr(self, "edit_only", False)
+         self.limit_choices_to = limit_choices_to   # limit the queryset later.
+         self.to_field_name = to_field_name
+ 
+diff --git a/test_edit_only.py b/test_edit_only.py
+new file mode 100644
+index 0000000000..5b889316d7
+--- /dev/null
++++ b/test_edit_only.py
+@@ -0,0 +1,136 @@
++#!/usr/bin/env python
++"""
++Test script to verify the edit_only parameter works correctly.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Setup Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import modelformset_factory
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some initial data
++TestModel.objects.create(name="Object 1", description="First object")
++TestModel.objects.create(name="Object 2", description="Second object")
++
++print("=== Testing edit_only=True behavior ===")
++
++# Create a formset with edit_only=True
++TestModelFormSet = modelformset_factory(TestModel, fields=['name', 'description'], extra=0, edit_only=True)
++
++# Get existing instances
++queryset = TestModel.objects.all()
++print(f"Existing objects: {queryset.count()}")
++
++# Test 1: Normal case - should work fine
++print("\n--- Test 1: Normal case with edit_only=True ---")
++data = {
++    'form-TOTAL_FORMS': '2',
++    'form-INITIAL_FORMS': '2',
++    'form-MIN_NUM_FORMS': '0',
++    'form-MAX_NUM_FORMS': '1000',
++    'form-0-id': '1',
++    'form-0-name': 'Object 1 Updated',
++    'form-0-description': 'First object updated',
++    'form-1-id': '2', 
++    'form-1-name': 'Object 2 Updated',
++    'form-1-description': 'Second object updated',
++}
++
++formset = TestModelFormSet(data, queryset=queryset)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Objects after save: {TestModel.objects.count()}")
++else:
++    print("Formset errors:", formset.errors)
++
++# Test 2: Try to add a new object by manipulating POST data - should be prevented
++print("\n--- Test 2: Attempting to add new object via manipulated POST (should be prevented) ---")
++data_with_extra = {
++    'form-TOTAL_FORMS': '3',  # Increased from 2
++    'form-INITIAL_FORMS': '2',
++    'form-MIN_NUM_FORMS': '0',
++    'form-MAX_NUM_FORMS': '1000',
++    'form-0-id': '1',
++    'form-0-name': 'Object 1 Updated',
++    'form-0-description': 'First object updated',
++    'form-1-id': '2',
++    'form-1-name': 'Object 2 Updated', 
++    'form-1-description': 'Second object updated',
++    'form-2-name': 'New Object',  # New object data
++    'form-2-description': 'This should not be saved',
++}
++
++formset = TestModelFormSet(data_with_extra, queryset=queryset)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Objects after save: {TestModel.objects.count()}")
++    if len(saved) == 0:
++        print("SUCCESS: No new objects were created!")
++    else:
++        print("FAILURE: New objects were still created!")
++else:
++    print("Formset errors:", formset.errors)
++
++print("\n=== Testing edit_only=False (default) behavior ===")
++
++# Test 3: Default behavior should still allow new objects
++TestModelFormSetNormal = modelformset_factory(TestModel, fields=['name', 'description'], extra=0, edit_only=False)
++
++print("\n--- Test 3: Normal behavior with edit_only=False ---")
++formset = TestModelFormSetNormal(data_with_extra, queryset=queryset)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Objects after save: {TestModel.objects.count()}")
++    if len(saved) > 0:
++        print("SUCCESS: New objects can still be created when edit_only=False")
++    else:
++        print("FAILURE: New objects should be creatable when edit_only=False")
++else:
++    print("Formset errors:", formset.errors)
++
++print("\n=== Current objects in database ===")
++for obj in TestModel.objects.all():
++    print(f"- {obj.name}: {obj.description}")
+diff --git a/test_inline_edit_only.py b/test_inline_edit_only.py
+new file mode 100644
+index 0000000000..708d870548
+--- /dev/null
++++ b/test_inline_edit_only.py
+@@ -0,0 +1,145 @@
++#!/usr/bin/env python
++"""
++Test script to verify the edit_only parameter works correctly with inline formsets.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Setup Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import inlineformset_factory
++
++# Create models for testing
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(models.Model):
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Create some initial data
++parent = ParentModel.objects.create(name="Parent 1")
++ChildModel.objects.create(parent=parent, name="Child 1", description="First child")
++ChildModel.objects.create(parent=parent, name="Child 2", description="Second child")
++
++print("=== Testing inline formset edit_only=True behavior ===")
++
++# Create an inline formset with edit_only=True
++ChildFormSet = inlineformset_factory(ParentModel, ChildModel, 
++                                   fields=['name', 'description'], 
++                                   extra=0, edit_only=True)
++
++# Test 1: Normal case - should work fine
++print("\n--- Test 1: Normal case with edit_only=True ---")
++data = {
++    'child-TOTAL_FORMS': '2',
++    'child-INITIAL_FORMS': '2',
++    'child-MIN_NUM_FORMS': '0',
++    'child-MAX_NUM_FORMS': '1000',
++    'child-0-id': '1',
++    'child-0-name': 'Child 1 Updated',
++    'child-0-description': 'First child updated',
++    'child-1-id': '2', 
++    'child-1-name': 'Child 2 Updated',
++    'child-1-description': 'Second child updated',
++}
++
++formset = ChildFormSet(data, instance=parent)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Child objects after save: {ChildModel.objects.count()}")
++else:
++    print("Formset errors:", formset.errors)
++
++# Test 2: Try to add a new object by manipulating POST data - should be prevented
++print("\n--- Test 2: Attempting to add new child object via manipulated POST (should be prevented) ---")
++data_with_extra = {
++    'child-TOTAL_FORMS': '3',  # Increased from 2
++    'child-INITIAL_FORMS': '2',
++    'child-MIN_NUM_FORMS': '0',
++    'child-MAX_NUM_FORMS': '1000',
++    'child-0-id': '1',
++    'child-0-name': 'Child 1 Updated',
++    'child-0-description': 'First child updated',
++    'child-1-id': '2',
++    'child-1-name': 'Child 2 Updated', 
++    'child-1-description': 'Second child updated',
++    'child-2-name': 'New Child',  # New object data
++    'child-2-description': 'This should not be saved',
++}
++
++formset = ChildFormSet(data_with_extra, instance=parent)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Child objects after save: {ChildModel.objects.count()}")
++    if len(saved) == 0:
++        print("SUCCESS: No new child objects were created!")
++    else:
++        print("FAILURE: New child objects were still created!")
++else:
++    print("Formset errors:", formset.errors)
++
++print("\n=== Testing inline formset edit_only=False (default) behavior ===")
++
++# Test 3: Default behavior should still allow new objects
++ChildFormSetNormal = inlineformset_factory(ParentModel, ChildModel, 
++                                         fields=['name', 'description'], 
++                                         extra=0, edit_only=False)
++
++print("\n--- Test 3: Normal behavior with edit_only=False ---")
++formset = ChildFormSetNormal(data_with_extra, instance=parent)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Child objects after save: {ChildModel.objects.count()}")
++    if len(saved) > 0:
++        print("SUCCESS: New child objects can still be created when edit_only=False")
++    else:
++        print("FAILURE: New child objects should be creatable when edit_only=False")
++else:
++    print("Formset errors:", formset.errors)
++
++print("\n=== Current child objects in database ===")
++for obj in ChildModel.objects.all():
++    print(f"- {obj.name}: {obj.description} (Parent: {obj.parent.name})")
+diff --git a/test_inline_edit_only_fixed.py b/test_inline_edit_only_fixed.py
+new file mode 100644
+index 0000000000..32bcc1bf59
+--- /dev/null
++++ b/test_inline_edit_only_fixed.py
+@@ -0,0 +1,153 @@
++#!/usr/bin/env python
++"""
++Test script to verify the edit_only parameter works correctly with inline formsets.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Setup Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import inlineformset_factory
++
++# Create models for testing
++class ParentModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = '__main__'
++
++class ChildModel(models.Model):
++    parent = models.ForeignKey(ParentModel, on_delete=models.CASCADE)
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ParentModel)
++    schema_editor.create_model(ChildModel)
++
++# Create some initial data
++parent = ParentModel.objects.create(name="Parent 1")
++ChildModel.objects.create(parent=parent, name="Child 1", description="First child")
++ChildModel.objects.create(parent=parent, name="Child 2", description="Second child")
++
++print("=== Testing inline formset edit_only=True behavior ===")
++
++# Create an inline formset with edit_only=True
++ChildFormSet = inlineformset_factory(ParentModel, ChildModel, 
++                                   fields=['name', 'description'], 
++                                   extra=0, edit_only=True)
++
++# Test 1: Normal case - should work fine
++print("\n--- Test 1: Normal case with edit_only=True ---")
++# Get the correct prefix from the formset
++formset = ChildFormSet(instance=parent)
++prefix = formset.prefix
++print(f"Formset prefix: {prefix}")
++
++data = {
++    f'{prefix}-TOTAL_FORMS': '2',
++    f'{prefix}-INITIAL_FORMS': '2',
++    f'{prefix}-MIN_NUM_FORMS': '0',
++    f'{prefix}-MAX_NUM_FORMS': '1000',
++    f'{prefix}-0-id': '1',
++    f'{prefix}-0-name': 'Child 1 Updated',
++    f'{prefix}-0-description': 'First child updated',
++    f'{prefix}-1-id': '2', 
++    f'{prefix}-1-name': 'Child 2 Updated',
++    f'{prefix}-1-description': 'Second child updated',
++}
++
++formset = ChildFormSet(data, instance=parent)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Child objects after save: {ChildModel.objects.count()}")
++else:
++    print("Formset errors:", formset.errors)
++    print("Non-form errors:", formset.non_form_errors())
++
++# Test 2: Try to add a new object by manipulating POST data - should be prevented
++print("\n--- Test 2: Attempting to add new child object via manipulated POST (should be prevented) ---")
++data_with_extra = {
++    f'{prefix}-TOTAL_FORMS': '3',  # Increased from 2
++    f'{prefix}-INITIAL_FORMS': '2',
++    f'{prefix}-MIN_NUM_FORMS': '0',
++    f'{prefix}-MAX_NUM_FORMS': '1000',
++    f'{prefix}-0-id': '1',
++    f'{prefix}-0-name': 'Child 1 Updated',
++    f'{prefix}-0-description': 'First child updated',
++    f'{prefix}-1-id': '2',
++    f'{prefix}-1-name': 'Child 2 Updated', 
++    f'{prefix}-1-description': 'Second child updated',
++    f'{prefix}-2-name': 'New Child',  # New object data
++    f'{prefix}-2-description': 'This should not be saved',
++}
++
++formset = ChildFormSet(data_with_extra, instance=parent)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Child objects after save: {ChildModel.objects.count()}")
++    if len(saved) == 0:
++        print("SUCCESS: No new child objects were created!")
++    else:
++        print("FAILURE: New child objects were still created!")
++else:
++    print("Formset errors:", formset.errors)
++    print("Non-form errors:", formset.non_form_errors())
++
++print("\n=== Testing inline formset edit_only=False (default) behavior ===")
++
++# Test 3: Default behavior should still allow new objects
++ChildFormSetNormal = inlineformset_factory(ParentModel, ChildModel, 
++                                         fields=['name', 'description'], 
++                                         extra=0, edit_only=False)
++
++print("\n--- Test 3: Normal behavior with edit_only=False ---")
++formset = ChildFormSetNormal(data_with_extra, instance=parent)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Child objects after save: {ChildModel.objects.count()}")
++    if len(saved) > 0:
++        print("SUCCESS: New child objects can still be created when edit_only=False")
++    else:
++        print("FAILURE: New child objects should be creatable when edit_only=False")
++else:
++    print("Formset errors:", formset.errors)
++    print("Non-form errors:", formset.non_form_errors())
++
++print("\n=== Current child objects in database ===")
++for obj in ChildModel.objects.all():
++    print(f"- {obj.name}: {obj.description} (Parent: {obj.parent.name})")
+diff --git a/test_issue_reproduction.py b/test_issue_reproduction.py
+new file mode 100644
+index 0000000000..68146a0c90
+--- /dev/null
++++ b/test_issue_reproduction.py
+@@ -0,0 +1,119 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the issue with model formsets allowing new object creation
++even when extra=0 is set.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Setup Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            '__main__',  # This module
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms import modelformset_factory
++
++# Create a simple model for testing
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    description = models.TextField()
++    
++    class Meta:
++        app_label = '__main__'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some initial data
++TestModel.objects.create(name="Object 1", description="First object")
++TestModel.objects.create(name="Object 2", description="Second object")
++
++print("=== Testing current behavior ===")
++
++# Create a formset with extra=0 (this should theoretically prevent new objects)
++TestModelFormSet = modelformset_factory(TestModel, fields=['name', 'description'], extra=0)
++
++# Get existing instances
++queryset = TestModel.objects.all()
++print(f"Existing objects: {queryset.count()}")
++
++# Create formset with existing data
++formset = TestModelFormSet(queryset=queryset)
++print(f"Initial form count: {len(formset.forms)}")
++
++# Test 1: Normal case - should work fine
++print("\n--- Test 1: Normal case ---")
++data = {
++    'form-TOTAL_FORMS': '2',
++    'form-INITIAL_FORMS': '2',
++    'form-MIN_NUM_FORMS': '0',
++    'form-MAX_NUM_FORMS': '1000',
++    'form-0-id': '1',
++    'form-0-name': 'Object 1 Updated',
++    'form-0-description': 'First object updated',
++    'form-1-id': '2', 
++    'form-1-name': 'Object 2 Updated',
++    'form-1-description': 'Second object updated',
++}
++
++formset = TestModelFormSet(data, queryset=queryset)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Objects after save: {TestModel.objects.count()}")
++else:
++    print("Formset errors:", formset.errors)
++
++# Test 2: Try to add a new object by manipulating POST data
++print("\n--- Test 2: Attempting to add new object via manipulated POST ---")
++data_with_extra = {
++    'form-TOTAL_FORMS': '3',  # Increased from 2
++    'form-INITIAL_FORMS': '2',
++    'form-MIN_NUM_FORMS': '0',
++    'form-MAX_NUM_FORMS': '1000',
++    'form-0-id': '1',
++    'form-0-name': 'Object 1 Updated',
++    'form-0-description': 'First object updated',
++    'form-1-id': '2',
++    'form-1-name': 'Object 2 Updated', 
++    'form-1-description': 'Second object updated',
++    'form-2-name': 'New Object',  # New object data
++    'form-2-description': 'This should not be saved if we had edit-only',
++}
++
++formset = TestModelFormSet(data_with_extra, queryset=queryset)
++print(f"Formset is valid: {formset.is_valid()}")
++if formset.is_valid():
++    saved = formset.save()
++    print(f"Saved {len(saved)} objects")
++    print(f"Objects after save: {TestModel.objects.count()}")
++    print("New object was created - this is the problem!")
++else:
++    print("Formset errors:", formset.errors)
++
++print("\n=== Current objects in database ===")
++for obj in TestModel.objects.all():
++    print(f"- {obj.name}: {obj.description}")

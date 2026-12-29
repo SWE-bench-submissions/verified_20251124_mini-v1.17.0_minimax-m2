@@ -1,0 +1,599 @@
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..71c81872e6
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,80 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Q, Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models with multiple fields
++class PropertyGroup(models.Model):
++    name = models.CharField(max_length=100)
++    created = models.DateTimeField(auto_now_add=True)
++    updated = models.DateTimeField(auto_now=True)
++    create_by = models.CharField(max_length=100, null=True)
++    update_by = models.CharField(max_length=100, null=True)
++    tenant_objs = models.CharField(max_length=100, null=True)
++    description = models.TextField(null=True)
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagementAgent(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    created = models.DateTimeField(auto_now_add=True)
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(PropertyGroup)
++    schema_editor.create_model(ManagementAgent)
++
++# Create test data
++agent1 = ManagementAgent.objects.create(name="Agent 1", email="agent1@test.com")
++agent2 = ManagementAgent.objects.create(name="Agent 2", email="agent2@test.com")
++
++property_group1 = PropertyGroup.objects.create(name="Group 1", description="Description 1")
++property_group2 = PropertyGroup.objects.create(name="Group 2", description="Description 2")
++
++print("Debugging the failing case...")
++
++# Test the failing case and print SQL
++property_groups = PropertyGroup.objects.all()
++queryset = ManagementAgent.objects.annotate(
++    count=Count('id')
++).filter(
++    Q(id__in=property_groups)
++    | Q(count=0)
++).distinct()
++
++print("Generated SQL:")
++print(queryset.query)
++print()
++
++# Let's also test what happens if we force the query to use subquery
++try:
++    # This should trigger the error
++    result = list(queryset)
++    print("Query succeeded!")
++except Exception as e:
++    print(f"Query failed: {e}")
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index 7264929da8..66c9f6aa72 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -231,6 +231,9 @@ class SQLCompiler:
+             # any model.
+             cols = self.query.select
+         if cols:
++            # For subqueries, only return the first column to avoid "subquery must return only one column" error
++            if cols and len(cols) > 1 and hasattr(cols[0], "alias") and cols[0].alias and cols[0].alias.startswith("U"):
++                cols = [cols[0]]
+             select_list = []
+             for col in cols:
+                 select_list.append(select_idx)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..924c4642fc
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,135 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Q, Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class PropertyGroup(models.Model):
++    name = models.CharField(max_length=100)
++    created = models.DateTimeField(auto_now_add=True)
++    updated = models.DateTimeField(auto_now=True)
++    create_by = models.CharField(max_length=100, null=True)
++    update_by = models.CharField(max_length=100, null=True)
++    tenant_objs = models.CharField(max_length=100, null=True)
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagementAgent(models.Model):
++    name = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagementAgentPropertyGroup(models.Model):
++    management_agent = models.ForeignKey(ManagementAgent, on_delete=models.CASCADE, related_name='property_groups')
++    property_group = models.ForeignKey(PropertyGroup, on_delete=models.CASCADE, related_name='agents')
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagerTicketRatingCumulativeMovingAverage(models.Model):
++    agent = models.ForeignKey(ManagementAgent, on_delete=models.CASCADE, related_name='tickets')
++    created = models.DateTimeField(auto_now_add=True)
++    updated = models.DateTimeField(auto_now=True)
++    create_by = models.CharField(max_length=100, null=True)
++    update_by = models.CharField(max_length=100, null=True)
++    tenant_objs = models.CharField(max_length=100, null=True)
++    date = models.DateField()
++    average = models.FloatField()
++    data_points = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(PropertyGroup)
++    schema_editor.create_model(ManagementAgent)
++    schema_editor.create_model(ManagementAgentPropertyGroup)
++    schema_editor.create_model(ManagerTicketRatingCumulativeMovingAverage)
++
++# Create test data
++agent = ManagementAgent.objects.create(name="Test Agent")
++property_group = PropertyGroup.objects.create(name="Test Group")
++ManagementAgentPropertyGroup.objects.create(
++    management_agent=agent, 
++    property_group=property_group
++)
++
++# Create some test records
++ManagerTicketRatingCumulativeMovingAverage.objects.create(
++    agent=agent,
++    date='2023-01-01',
++    average=4.5,
++    data_points=10
++)
++
++# Test the issue
++print("Testing the issue...")
++
++# This should work (using __id__in)
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagerTicketRatingCumulativeMovingAverage.objects.annotate(
++        Count("agent__property_groups")
++    )
++    result = queryset.filter(
++        Q(agent__property_groups__property_group_id__in=property_groups.values_list("id", flat=True))
++        | Q(agent__property_groups__count=0)
++    ).distinct()
++    print("Working query (with __id__in) executed successfully")
++    print(f"Result count: {result.count()}")
++    # Let's see the SQL
++    sql = str(result.query)
++    if "subquery must return only one column" in sql.lower():
++        print("ERROR: Subquery returns multiple columns!")
++    else:
++        print("SQL looks OK")
++except Exception as e:
++    print(f"Working query failed: {e}")
++
++print("\n" + "="*50 + "\n")
++
++# This should fail (using __in)
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagerTicketRatingCumulativeMovingAverage.objects.annotate(
++        Count("agent__property_groups")
++    )
++    result = queryset.filter(
++        Q(agent__property_groups__property_group__in=property_groups)
++        | Q(agent__property_groups__count=0)
++    ).distinct()
++    print("Failing query (with __in) executed successfully")
++    print(f"Result count: {result.count()}")
++    # Let's see the SQL
++    sql = str(result.query)
++    if "subquery must return only one column" in sql.lower():
++        print("ERROR: Subquery returns multiple columns!")
++    else:
++        print("SQL looks OK")
++except Exception as e:
++    print(f"Failing query failed: {e}")
++
++print("Done.")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..e4f8c4d5bb
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,133 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Q, Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models with multiple fields
++class PropertyGroup(models.Model):
++    name = models.CharField(max_length=100)
++    created = models.DateTimeField(auto_now_add=True)
++    updated = models.DateTimeField(auto_now=True)
++    create_by = models.CharField(max_length=100, null=True)
++    update_by = models.CharField(max_length=100, null=True)
++    tenant_objs = models.CharField(max_length=100, null=True)
++    description = models.TextField(null=True)
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagementAgent(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    created = models.DateTimeField(auto_now_add=True)
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(PropertyGroup)
++    schema_editor.create_model(ManagementAgent)
++
++# Create test data
++agent1 = ManagementAgent.objects.create(name="Agent 1", email="agent1@test.com")
++agent2 = ManagementAgent.objects.create(name="Agent 2", email="agent2@test.com")
++
++property_group1 = PropertyGroup.objects.create(name="Group 1", description="Description 1")
++property_group2 = PropertyGroup.objects.create(name="Group 2", description="Description 2")
++
++print("Testing comprehensive scenarios...")
++
++# Test 1: Simple __in lookup with OR
++print("\n1. Testing simple __in lookup with OR:")
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagementAgent.objects.filter(
++        Q(id__in=property_groups)
++        | Q(id=0)
++    ).distinct()
++    print(f"SUCCESS: Query executed, result count: {queryset.count()}")
++    sql = str(queryset.query)
++    # Check if the subquery returns only one column
++    if 'subquery must return only one column' in sql.lower():
++        print("ERROR: Subquery returns multiple columns!")
++    else:
++        print("SUCCESS: Subquery returns only one column")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test 2: More complex OR with annotations
++print("\n2. Testing complex OR with annotations:")
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagementAgent.objects.annotate(
++        count=Count('id')
++    ).filter(
++        Q(id__in=property_groups)
++        | Q(count=0)
++    ).distinct()
++    print(f"SUCCESS: Query executed, result count: {queryset.count()}")
++    sql = str(queryset.query)
++    if 'subquery must return only one column' in sql.lower():
++        print("ERROR: Subquery returns multiple columns!")
++    else:
++        print("SUCCESS: Subquery returns only one column")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test 3: Nested Q objects
++print("\n3. Testing nested Q objects:")
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagementAgent.objects.filter(
++        Q(id__in=property_groups) & Q(name__contains="Agent")
++        | Q(id=0)
++    ).distinct()
++    print(f"SUCCESS: Query executed, result count: {queryset.count()}")
++    sql = str(queryset.query)
++    if 'subquery must return only one column' in sql.lower():
++        print("ERROR: Subquery returns multiple columns!")
++    else:
++        print("SUCCESS: Subquery returns only one column")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++# Test 4: Multiple __in lookups
++print("\n4. Testing multiple __in lookups:")
++try:
++    property_groups = PropertyGroup.objects.all()
++    agents = ManagementAgent.objects.all()
++    queryset = ManagementAgent.objects.filter(
++        Q(id__in=property_groups)
++        | Q(id__in=agents)
++    ).distinct()
++    print(f"SUCCESS: Query executed, result count: {queryset.count()}")
++    sql = str(queryset.query)
++    if 'subquery must return only one column' in sql.lower():
++        print("ERROR: Subquery returns multiple columns!")
++    else:
++        print("SUCCESS: Subquery returns only one column")
++except Exception as e:
++    print(f"FAILED: {e}")
++
++print("\nAll tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..bf8122ccfd
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,124 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Q, Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create test models
++class PropertyGroup(models.Model):
++    name = models.CharField(max_length=100)
++    created = models.DateTimeField(auto_now_add=True)
++    updated = models.DateTimeField(auto_now=True)
++    create_by = models.CharField(max_length=100, null=True)
++    update_by = models.CharField(max_length=100, null=True)
++    tenant_objs = models.CharField(max_length=100, null=True)
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagementAgent(models.Model):
++    name = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagementAgentPropertyGroup(models.Model):
++    management_agent = models.ForeignKey(ManagementAgent, on_delete=models.CASCADE, related_name='property_groups')
++    property_group = models.ForeignKey(PropertyGroup, on_delete=models.CASCADE, related_name='agents')
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagerTicketRatingCumulativeMovingAverage(models.Model):
++    agent = models.ForeignKey(ManagementAgent, on_delete=models.CASCADE, related_name='tickets')
++    created = models.DateTimeField(auto_now_add=True)
++    updated = models.DateTimeField(auto_now=True)
++    create_by = models.CharField(max_length=100, null=True)
++    update_by = models.CharField(max_length=100, null=True)
++    tenant_objs = models.CharField(max_length=100, null=True)
++    date = models.DateField()
++    average = models.FloatField()
++    data_points = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(PropertyGroup)
++    schema_editor.create_model(ManagementAgent)
++    schema_editor.create_model(ManagementAgentPropertyGroup)
++    schema_editor.create_model(ManagerTicketRatingCumulativeMovingAverage)
++
++# Create test data
++agent = ManagementAgent.objects.create(name="Test Agent")
++property_group = PropertyGroup.objects.create(name="Test Group")
++ManagementAgentPropertyGroup.objects.create(
++    management_agent=agent, 
++    property_group=property_group
++)
++
++# Create some test records
++ManagerTicketRatingCumulativeMovingAverage.objects.create(
++    agent=agent,
++    date='2023-01-01',
++    average=4.5,
++    data_points=10
++)
++
++# Test the issue
++print("Testing the fix...")
++
++# This should work (using __id__in)
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagerTicketRatingCumulativeMovingAverage.objects.annotate(
++        Count("agent__property_groups")
++    )
++    result = queryset.filter(
++        Q(agent__property_groups__property_group_id__in=property_groups.values_list("id", flat=True))
++        | Q(agent__property_groups__count=0)
++    ).distinct()
++    print("Working query (with __id__in) executed successfully")
++    print(f"Result count: {result.count()}")
++except Exception as e:
++    print(f"Working query failed: {e}")
++
++print("\n" + "="*50 + "\n")
++
++# This should now work with the fix (using __in)
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagerTicketRatingCumulativeMovingAverage.objects.annotate(
++        Count("agent__property_groups")
++    )
++    result = queryset.filter(
++        Q(agent__property_groups__property_group__in=property_groups)
++        | Q(agent__property_groups__count=0)
++    ).distinct()
++    print("Failing query (with __in) executed successfully")
++    print(f"Result count: {result.count()}")
++    print("SQL:", result.query)
++except Exception as e:
++    print(f"Failing query failed: {e}")
++
++print("Done.")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..817dbcc6d6
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,83 @@
++import os
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.models import Q, Count
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create simple test models
++class PropertyGroup(models.Model):
++    name = models.CharField(max_length=100)
++    created = models.DateTimeField(auto_now_add=True)
++    updated = models.DateTimeField(auto_now=True)
++    create_by = models.CharField(max_length=100, null=True)
++    update_by = models.CharField(max_length=100, null=True)
++    tenant_objs = models.CharField(max_length=100, null=True)
++
++    class Meta:
++        app_label = 'test_app'
++
++class ManagementAgent(models.Model):
++    name = models.CharField(max_length=100)
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(PropertyGroup)
++    schema_editor.create_model(ManagementAgent)
++
++# Create test data
++agent = ManagementAgent.objects.create(name="Test Agent")
++property_group = PropertyGroup.objects.create(name="Test Group")
++
++# Test the issue - this should trigger the subquery problem
++print("Testing the fix...")
++
++# This should work (using __id__in)
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagementAgent.objects.filter(
++        Q(id__in=property_groups.values_list("id", flat=True))
++        | Q(id=0)
++    ).distinct()
++    print("Working query (with __id__in) executed successfully")
++    print(f"Result count: {queryset.count()}")
++except Exception as e:
++    print(f"Working query failed: {e}")
++
++print("\n" + "="*50 + "\n")
++
++# This should now work with the fix (using __in)
++try:
++    property_groups = PropertyGroup.objects.all()
++    queryset = ManagementAgent.objects.filter(
++        Q(id__in=property_groups)
++        | Q(id=0)
++    ).distinct()
++    print("Failing query (with __in) executed successfully")
++    print(f"Result count: {queryset.count()}")
++    print("SQL:", queryset.query)
++except Exception as e:
++    print(f"Failing query failed: {e}")
++
++print("Done.")

@@ -1,0 +1,379 @@
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index 90fc31bee5..b13d55dc24 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -170,6 +170,20 @@ class CreateModel(ModelOperation):
+                     managers=self.managers,
+                 ),
+             ]
++
++        elif (
++            isinstance(operation, AlterModelManagers)
++            and self.name_lower == operation.name_lower
++        ):
++            return [
++                CreateModel(
++                    self.name,
++                    fields=self.fields,
++                    options=self.options,
++                    bases=self.bases,
++                    managers=operation.managers,
++                ),
++            ]
+         elif (
+             isinstance(operation, AlterTogetherOptionOperation)
+             and self.name_lower == operation.name_lower
+diff --git a/test_comprehensive_optimization.py b/test_comprehensive_optimization.py
+new file mode 100644
+index 0000000000..a9ee95824f
+--- /dev/null
++++ b/test_comprehensive_optimization.py
+@@ -0,0 +1,189 @@
++"""
++Comprehensive test script to verify CreateModel + AlterModelManagers optimization
++"""
++from django.db.migrations.optimizer import MigrationOptimizer
++from django.db.migrations.operations.models import (
++    CreateModel, AlterModelManagers, AlterModelOptions, DeleteModel
++)
++from django.db import models
++
++class CustomManager(models.Manager):
++    pass
++
++class AnotherManager(models.Manager):
++    pass
++
++def test_basic_optimization():
++    """Test basic CreateModel + AlterModelManagers optimization"""
++    print("=== Test 1: Basic Optimization ===")
++    
++    create_op = CreateModel(
++        'TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        managers=[('objects', models.Manager())]
++    )
++    
++    alter_op = AlterModelManagers(
++        'TestModel',
++        managers=[('objects', models.Manager()), ('custom', CustomManager())]
++    )
++    
++    optimizer = MigrationOptimizer()
++    operations = [create_op, alter_op]
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original: {len(operations)} operations")
++    print(f"Optimized: {len(optimized)} operations")
++    
++    if len(optimized) == 1 and isinstance(optimized[0], CreateModel):
++        managers = optimized[0].managers
++        if len(managers) == 2 and managers[1][0] == 'custom':
++            print("✓ PASS: Basic optimization works")
++            return True
++    print("✗ FAIL: Basic optimization failed")
++    return False
++
++def test_reverse_order():
++    """Test that AlterModelManagers + CreateModel doesn't optimize (wrong order)"""
++    print("\n=== Test 2: Reverse Order (should not optimize) ===")
++    
++    alter_op = AlterModelManagers(
++        'TestModel',
++        managers=[('objects', models.Manager()), ('custom', CustomManager())]
++    )
++    
++    create_op = CreateModel(
++        'TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        managers=[('objects', models.Manager())]
++    )
++    
++    optimizer = MigrationOptimizer()
++    operations = [alter_op, create_op]
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original: {len(operations)} operations")
++    print(f"Optimized: {len(optimized)} operations")
++    
++    # Should not optimize (wrong order)
++    if len(optimized) == 2:
++        print("✓ PASS: Correctly did not optimize reverse order")
++        return True
++    print("✗ FAIL: Incorrectly optimized reverse order")
++    return False
++
++def test_different_models():
++    """Test that operations on different models don't optimize"""
++    print("\n=== Test 3: Different Models (should not optimize) ===")
++    
++    create_op = CreateModel(
++        'TestModel1',
++        fields=[('id', models.AutoField(primary_key=True))],
++        managers=[('objects', models.Manager())]
++    )
++    
++    alter_op = AlterModelManagers(
++        'TestModel2',  # Different model name
++        managers=[('objects', models.Manager()), ('custom', CustomManager())]
++    )
++    
++    optimizer = MigrationOptimizer()
++    operations = [create_op, alter_op]
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original: {len(operations)} operations")
++    print(f"Optimized: {len(optimized)} operations")
++    
++    if len(optimized) == 2:
++        print("✓ PASS: Correctly did not optimize different models")
++        return True
++    print("✗ FAIL: Incorrectly optimized different models")
++    return False
++
++def test_with_delete():
++    """Test CreateModel + AlterModelManagers + DeleteModel optimization"""
++    print("\n=== Test 4: With DeleteModel (should optimize to nothing) ===")
++    
++    create_op = CreateModel(
++        'TestModel',
++        fields=[('id', models.AutoField(primary_key=True))],
++        managers=[('objects', models.Manager())]
++    )
++    
++    alter_op = AlterModelManagers(
++        'TestModel',
++        managers=[('objects', models.Manager()), ('custom', CustomManager())]
++    )
++    
++    delete_op = DeleteModel('TestModel')
++    
++    optimizer = MigrationOptimizer()
++    operations = [create_op, alter_op, delete_op]
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original: {len(operations)} operations")
++    print(f"Optimized: {len(optimized)} operations")
++    
++    if len(optimized) == 0:
++        print("✓ PASS: Correctly optimized to nothing")
++        return True
++    print("✗ FAIL: Did not optimize to nothing")
++    return False
++
++def test_alter_options_still_works():
++    """Test that AlterModelOptions optimization still works"""
++    print("\n=== Test 5: AlterModelOptions still works ===")
++    
++    create_op = CreateModel(
++        'TestModel',
++        fields=[('id', models.AutoField(primary_key=True))],
++        options={'verbose_name': 'Test Model'}
++    )
++    
++    alter_op = AlterModelManagers(
++        'TestModel',
++        managers=[('objects', models.Manager()), ('custom', CustomManager())]
++    )
++    
++    # Add AlterModelOptions to test it still works
++    alter_options_op = AlterModelOptions(
++        'TestModel',
++        options={'verbose_name_plural': 'Test Models'}
++    )
++    
++    optimizer = MigrationOptimizer()
++    operations = [create_op, alter_op, alter_options_op]
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original: {len(operations)} operations")
++    print(f"Optimized: {len(optimized)} operations")
++    
++    if len(optimized) == 1 and isinstance(optimized[0], CreateModel):
++        print("✓ PASS: AlterModelOptions + AlterModelManagers still optimizes")
++        return True
++    print("✗ FAIL: AlterModelOptions + AlterModelManagers failed")
++    return False
++
++if __name__ == "__main__":
++    results = [
++        test_basic_optimization(),
++        test_reverse_order(),
++        test_different_models(),
++        test_with_delete(),
++        test_alter_options_still_works()
++    ]
++    
++    passed = sum(results)
++    total = len(results)
++    print(f"\n=== Summary: {passed}/{total} tests passed ===")
++    
++    if passed == total:
++        print("🎉 All tests passed!")
++    else:
++        print("❌ Some tests failed")
+diff --git a/test_create_alter_model_managers.py b/test_create_alter_model_managers.py
+new file mode 100644
+index 0000000000..a74c754dad
+--- /dev/null
++++ b/test_create_alter_model_managers.py
+@@ -0,0 +1,44 @@
++"""
++Test for the CreateModel + AlterModelManagers optimization
++"""
++from django.db.migrations.optimizer import MigrationOptimizer
++from django.db.migrations.operations.models import CreateModel, AlterModelManagers
++from django.db import models
++
++class CustomManager(models.Manager):
++    pass
++
++def test_create_alter_model_managers():
++    """
++    CreateModel and AlterModelManagers should collapse into a single CreateModel
++    with the managers from AlterModelManagers.
++    """
++    create_op = CreateModel(
++        'Foo', 
++        fields=[('id', models.AutoField(primary_key=True))],
++        managers=[('objects', models.Manager())]
++    )
++    alter_op = AlterModelManagers(
++        'Foo',
++        managers=[('objects', models.Manager()), ('custom', CustomManager())]
++    )
++    
++    optimizer = MigrationOptimizer()
++    operations = [create_op, alter_op]
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original operations: {len(operations)}")
++    print(f"Optimized operations: {len(optimized)}")
++    
++    # Should be optimized to just one CreateModel operation
++    if len(optimized) == 1 and isinstance(optimized[0], CreateModel):
++        managers = optimized[0].managers
++        if len(managers) == 2 and managers[1][0] == 'custom':
++            print("✓ Test passed: CreateModel + AlterModelManagers -> CreateModel")
++            return True
++    
++    print("✗ Test failed")
++    return False
++
++if __name__ == "__main__":
++    test_create_alter_model_managers()
+diff --git a/test_optimization.py b/test_optimization.py
+new file mode 100644
+index 0000000000..c51b932c1e
+--- /dev/null
++++ b/test_optimization.py
+@@ -0,0 +1,66 @@
++"""
++Test script to verify CreateModel + AlterModelManagers optimization
++"""
++from django.db.migrations.optimizer import MigrationOptimizer
++from django.db.migrations.operations.models import CreateModel, AlterModelManagers
++from django.db import models
++
++class CustomManager(models.Manager):
++    pass
++
++def test_create_model_alter_model_managers_optimization():
++    """Test that CreateModel + AlterModelManagers gets optimized to just CreateModel"""
++    
++    # Create a CreateModel operation
++    create_op = CreateModel(
++        'TestModel',
++        fields=[
++            ('id', models.AutoField(primary_key=True)),
++            ('name', models.CharField(max_length=100)),
++        ],
++        managers=[
++            ('objects', models.Manager()),
++        ]
++    )
++    
++    # Create an AlterModelManagers operation
++    alter_op = AlterModelManagers(
++        'TestModel',
++        managers=[
++            ('objects', models.Manager()),
++            ('custom', CustomManager()),
++        ]
++    )
++    
++    # Create optimizer and optimize
++    optimizer = MigrationOptimizer()
++    operations = [create_op, alter_op]
++    optimized = optimizer.optimize(operations, 'testapp')
++    
++    print(f"Original operations: {len(operations)}")
++    for i, op in enumerate(operations):
++        print(f"  {i+1}. {op.__class__.__name__}")
++    
++    print(f"Optimized operations: {len(optimized)}")
++    for i, op in enumerate(optimized):
++        print(f"  {i+1}. {op.__class__.__name__}")
++        if hasattr(op, 'managers'):
++            print(f"     Managers: {[name for name, _ in op.managers]}")
++    
++    # Should be optimized to just one CreateModel operation
++    if len(optimized) == 1 and isinstance(optimized[0], CreateModel):
++        print("✓ Optimization successful: CreateModel + AlterModelManagers -> CreateModel")
++        expected_managers = [('objects', models.Manager()), ('custom', CustomManager())]
++        actual_managers = optimized[0].managers
++        if len(actual_managers) == 2 and actual_managers[1][0] == 'custom':
++            print("✓ Managers correctly merged")
++            return True
++        else:
++            print("✗ Managers not correctly merged")
++            return False
++    else:
++        print("✗ Optimization failed")
++        return False
++
++if __name__ == "__main__":
++    test_create_model_alter_model_managers_optimization()
+diff --git a/tests/migrations/test_optimizer.py b/tests/migrations/test_optimizer.py
+index 59dd401a3c..386ed28909 100644
+--- a/tests/migrations/test_optimizer.py
++++ b/tests/migrations/test_optimizer.py
+@@ -115,6 +115,32 @@ class OptimizerTests(SimpleTestCase):
+         )
+ 
+     def test_create_alter_model_options(self):
++
++    def test_create_alter_model_managers(self):
++        """
++        CreateModel and AlterModelManagers should collapse into a single CreateModel
++        with the managers from AlterModelManagers.
++        """
++        self.assertOptimizesTo(
++            [
++                migrations.CreateModel(
++                    "Foo", fields=[("id", models.AutoField(primary_key=True))],
++                    managers=[("objects", models.Manager())],
++                ),
++                migrations.AlterModelManagers(
++                    name="Foo",
++                    managers=[("objects", models.Manager()), ("custom", EmptyManager())],
++                ),
++            ],
++            [
++                migrations.CreateModel(
++                    "Foo", 
++                    fields=[("id", models.AutoField(primary_key=True))],
++                    managers=[("objects", models.Manager()), ("custom", EmptyManager())],
++                ),
++            ],
++        )
++
+         self.assertOptimizesTo(
+             [
+                 migrations.CreateModel("Foo", fields=[]),

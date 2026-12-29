@@ -1,0 +1,448 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..de28b814b4
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,109 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.core.management import execute_from_command_line
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal Django settings file
++settings_content = """
++SECRET_KEY = 'test-secret-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++"""
++
++with open('test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++django.setup()
++
++# Now test the issue
++from django.db import models
++from django.forms import ModelForm, ValidationError
++import django.forms as forms
++
++# Create a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test data
++TestModel.objects.create(id=1, name="Test 1")
++TestModel.objects.create(id=2, name="Test 2")
++
++print("=== Comprehensive Test of ModelChoiceField Fix ===\n")
++
++# Test 1: Basic invalid value
++print("Test 1: Basic invalid string value")
++class TestForm1(forms.Form):
++    test_field = forms.ModelChoiceField(queryset=TestModel.objects.all())
++
++form1 = TestForm1()
++try:
++    form1.fields['test_field'].clean('invalid_value')
++except ValidationError as e:
++    print(f"✓ Error message: {e.message}")
++    print(f"✓ Error params: {e.params}")
++    assert e.params == {'value': 'invalid_value'}, f"Expected {{'value': 'invalid_value'}}, got {e.params}"
++
++# Test 2: Invalid integer value
++print("\nTest 2: Invalid integer value")
++try:
++    form1.fields['test_field'].clean(999)
++except ValidationError as e:
++    print(f"✓ Error message: {e.message}")
++    print(f"✓ Error params: {e.params}")
++    assert e.params == {'value': 999}, f"Expected {{'value': 999}}, got {e.params}"
++
++# Test 3: Invalid None value (should not trigger invalid_choice)
++print("\nTest 3: None value (should not trigger invalid_choice)")
++try:
++    result = form1.fields['test_field'].clean(None)
++    print(f"✓ None value handled correctly: {result}")
++except ValidationError as e:
++    print(f"✗ Unexpected error for None: {e}")
++
++# Test 4: Valid value
++print("\nTest 4: Valid value")
++try:
++    result = form1.fields['test_field'].clean('1')
++    print(f"✓ Valid value handled correctly: {result}")
++except ValidationError as e:
++    print(f"✗ Unexpected error for valid value: {e}")
++
++# Test 5: Test with to_field_name
++print("\nTest 5: Custom to_field_name")
++class TestForm2(forms.Form):
++    test_field = forms.ModelChoiceField(queryset=TestModel.objects.all(), to_field_name='name')
++
++form2 = TestForm2()
++try:
++    form2.fields['test_field'].clean('nonexistent_name')
++except ValidationError as e:
++    print(f"✓ Error message: {e.message}")
++    print(f"✓ Error params: {e.params}")
++    assert e.params == {'value': 'nonexistent_name'}, f"Expected {{'value': 'nonexistent_name'}}, got {e.params}"
++
++print("\n=== All tests passed! The fix is working correctly. ===")
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..6591773444
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal Django settings file
++settings_content = """
++SECRET_KEY = 'test-secret-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++"""
++
++with open('test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++django.setup()
++
++# Now test the issue
++from django.db import models
++from django.forms import ModelForm, ValidationError
++import django.forms as forms
++
++# Create a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create some test data
++TestModel.objects.create(id=1, name="Test 1")
++
++print("=== Debug Test ===\n")
++
++class TestForm1(forms.Form):
++    test_field = forms.ModelChoiceField(queryset=TestModel.objects.all())
++
++form1 = TestForm1()
++try:
++    form1.fields['test_field'].clean('invalid_value')
++except ValidationError as e:
++    print(f"Error message: {repr(e.message)}")
++    print(f"Error params: {e.params}")
++    print(f"Error as list: {e.messages}")
++    print(f"String representation: {str(e)}")
++    print(f"List representation: {list(e)}")
+diff --git a/debug_test2.py b/debug_test2.py
+new file mode 100644
+index 0000000000..b065d16896
+--- /dev/null
++++ b/debug_test2.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal Django settings file
++settings_content = """
++SECRET_KEY = 'test-secret-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++"""
++
++with open('test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++django.setup()
++
++# Now test the issue
++from django.db import models
++from django.forms import ModelForm, ValidationError
++import django.forms as forms
++
++# Create simple models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++class Book(models.Model):
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the database table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(Book)
++
++# Create some test data
++author = Author.objects.create(id=1, name="Test Author")
++book = Book.objects.create(author=author)
++
++print("=== Debug Test 2 ===\n")
++
++class TestForm(forms.ModelForm):
++    author = forms.ModelChoiceField(Author.objects.all(), disabled=True)
++
++    class Meta:
++        model = Book
++        fields = ['author']
++
++form = TestForm({}, instance=book)
++print(f"Form errors: {form.errors}")
++print(f"Author field value: {book.author}")
++print(f"Author field value type: {type(book.author)}")
++print(f"Author field value repr: {repr(book.author)}")
++
++# Let's see what happens when we try to clean the field
++try:
++    result = form.fields['author'].clean(book.author)
++    print(f"Clean result: {result}")
++except ValidationError as e:
++    print(f"ValidationError: {e}")
++    print(f"Error message: {e.message}")
++    print(f"Error params: {e.params}")
+diff --git a/django/forms/models.py b/django/forms/models.py
+index 422bc5d178..eb58d93957 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -1131,7 +1131,7 @@ class InlineForeignKeyField(Field):
+         else:
+             orig = self.parent_instance.pk
+         if str(value) != str(orig):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice', params={'value': value})
+         return self.parent_instance
+ 
+     def has_changed(self, initial, data):
+@@ -1188,7 +1188,7 @@ class ModelChoiceField(ChoiceField):
+     # This class is a subclass of ChoiceField for purity, but it doesn't
+     # actually use any of ChoiceField's implementation.
+     default_error_messages = {
+-        'invalid_choice': _('Select a valid choice. That choice is not one of'
++        'invalid_choice': _('Select a valid choice. %(value)s is not one of'
+                             ' the available choices.'),
+     }
+     iterator = ModelChoiceIterator
+@@ -1284,7 +1284,7 @@ class ModelChoiceField(ChoiceField):
+                 value = getattr(value, key)
+             value = self.queryset.get(**{key: value})
+         except (ValueError, TypeError, self.queryset.model.DoesNotExist):
+-            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice')
++            raise ValidationError(self.error_messages['invalid_choice'], code='invalid_choice', params={'value': value})
+         return value
+ 
+     def validate(self, value):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ae06704be7
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal Django settings file
++settings_content = """
++SECRET_KEY = 'test-secret-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
++"""
++
++with open('test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++# Add the testbed to Python path
++sys.path.insert(0, '/testbed')
++
++django.setup()
++
++# Now test the issue
++from django.db import models
++from django.forms import ModelForm, ValidationError
++import django.forms as forms
++
++# Create a simple model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create a form to test
++class TestForm(forms.Form):
++    test_field = forms.ModelChoiceField(queryset=TestModel.objects.all())
++
++# Test the issue
++print("Testing ModelChoiceField validation error...")
++
++form = TestForm()
++try:
++    # Try to validate with an invalid choice
++    form.fields['test_field'].clean('invalid_value')
++except ValidationError as e:
++    print(f"Current error message: {e.message}")
++    print(f"Error params: {e.params}")
++    print(f"Expected: The error should include the invalid value 'invalid_value'")
++
++print("\nFor comparison, let's test ChoiceField:")
++class TestChoiceForm(forms.Form):
++    test_field = forms.ChoiceField(choices=[('1', 'Choice 1'), ('2', 'Choice 2')])
++
++choice_form = TestChoiceForm()
++try:
++    choice_form.fields['test_field'].clean('invalid_choice')
++except ValidationError as e:
++    print(f"ChoiceField error message: {e.message}")
++    print(f"ChoiceField error params: {e.params}")
++    print(f"Notice how ChoiceField includes the invalid value!")
++
++print("\nAnd ModelMultipleChoiceField:")
++class TestMultipleForm(forms.Form):
++    test_field = forms.ModelMultipleChoiceField(queryset=TestModel.objects.all())
++
++multiple_form = TestMultipleForm()
++try:
++    multiple_form.fields['test_field'].clean(['invalid_value'])
++except ValidationError as e:
++    print(f"ModelMultipleChoiceField error message: {e.message}")
++    print(f"ModelMultipleChoiceField error params: {e.params}")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..834c475c5e
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,13 @@
++
++SECRET_KEY = 'test-secret-key'
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++USE_TZ = True
+diff --git a/tests/model_forms/test_modelchoicefield.py b/tests/model_forms/test_modelchoicefield.py
+index 8f41ce9c40..820c280a74 100644
+--- a/tests/model_forms/test_modelchoicefield.py
++++ b/tests/model_forms/test_modelchoicefield.py
+@@ -51,7 +51,7 @@ class ModelChoiceFieldTests(TestCase):
+         # instantiated. This proves clean() checks the database during clean()
+         # rather than caching it at instantiation time.
+         Category.objects.get(url='4th').delete()
+-        msg = "['Select a valid choice. That choice is not one of the available choices.']"
++        msg = "['Select a valid choice. Book object (1) is not one of the available choices.']"
+         with self.assertRaisesMessage(ValidationError, msg):
+             f.clean(c4.id)
+ 
+@@ -59,7 +59,7 @@ class ModelChoiceFieldTests(TestCase):
+         f = forms.ModelChoiceField(Category.objects.all())
+         self.assertEqual(f.clean(self.c1), self.c1)
+         # An instance of incorrect model.
+-        msg = "['Select a valid choice. That choice is not one of the available choices.']"
++        msg = "['Select a valid choice. Book object (1) is not one of the available choices.']"
+         with self.assertRaisesMessage(ValidationError, msg):
+             f.clean(Book.objects.create())
+ 
+@@ -216,7 +216,7 @@ class ModelChoiceFieldTests(TestCase):
+         form = ModelChoiceForm({}, instance=book)
+         self.assertEqual(
+             form.errors['author'],
+-            ['Select a valid choice. That choice is not one of the available choices.']
++            ['Select a valid choice. Book object (1) is not one of the available choices.']
+         )
+ 
+     def test_disabled_modelchoicefield_has_changed(self):

@@ -1,0 +1,535 @@
+diff --git a/debug_attrs.py b/debug_attrs.py
+new file mode 100644
+index 00000000..79e47b6a
+--- /dev/null
++++ b/debug_attrs.py
+@@ -0,0 +1,57 @@
++import xarray as xr
++from xarray.core.merge import merge_attrs
++
++print("Testing the structure of attrs passed to merge_attrs...")
++
++# Let's manually test what merge_attrs receives
++cond = xr.DataArray([1, 2, 3]) > 0
++x = 1  # scalar
++y = 0  # scalar
++
++# Get attrs from each argument
++cond_attrs = getattr(cond, 'attrs', {})
++x_attrs = getattr(x, 'attrs', {})
++y_attrs = getattr(y, 'attrs', {})
++
++variable_attrs = [cond_attrs, x_attrs, y_attrs]
++print(f"variable_attrs: {variable_attrs}")
++print(f"Length: {len(variable_attrs)}")
++
++# Test the current lambda
++try:
++    result = merge_attrs(variable_attrs, lambda attrs, context: attrs[1])
++    print(f"Success with attrs[1]: {result}")
++except Exception as e:
++    print(f"Error with attrs[1]: {e}")
++
++# Test what should work - handle case where attrs list is short
++def safe_attrs_1(attrs, context):
++    if len(attrs) > 1:
++        return attrs[1]
++    elif len(attrs) > 0:
++        return attrs[0]
++    else:
++        return {}
++
++try:
++    result = merge_attrs(variable_attrs, safe_attrs_1)
++    print(f"Success with safe function: {result}")
++except Exception as e:
++    print(f"Error with safe function: {e}")
++
++# Test with DataArray having attrs
++print("\n--- Testing with DataArray having attrs ---")
++x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++cond_attrs = getattr(cond, 'attrs', {})
++x_attrs = getattr(x_da, 'attrs', {})
++y_attrs = getattr(y, 'attrs', {})
++
++variable_attrs = [cond_attrs, x_attrs, y_attrs]
++print(f"variable_attrs: {variable_attrs}")
++print(f"Length: {len(variable_attrs)}")
++
++try:
++    result = merge_attrs(variable_attrs, lambda attrs, context: attrs[1])
++    print(f"Success with attrs[1]: {result}")
++except Exception as e:
++    print(f"Error with attrs[1]: {e}")
+diff --git a/debug_objs.py b/debug_objs.py
+new file mode 100644
+index 00000000..bda442ad
+--- /dev/null
++++ b/debug_objs.py
+@@ -0,0 +1,31 @@
++import xarray as xr
++from xarray.core.computation import _all_of_type
++from xarray.core.variable import Variable
++
++print("Debugging _all_of_type...")
++
++cond = xr.DataArray([1, 2, 3]) > 0
++x = 1  # scalar
++y = 0  # scalar
++
++args = [cond, x, y]
++
++print(f"args: {args}")
++print(f"Types: {[type(arg) for arg in args]}")
++
++# Check what _all_of_type returns
++objs = _all_of_type(args, Variable)
++print(f"objs from _all_of_type(args, Variable): {objs}")
++print(f"Length: {len(objs)}")
++
++# Check attrs
++attrs_list = [obj.attrs for obj in objs]
++print(f"attrs_list: {attrs_list}")
++
++# Test the lambda function
++try:
++    result = attrs_list[1]
++    print(f"attrs_list[1]: {result}")
++except IndexError as e:
++    print(f"IndexError accessing attrs_list[1]: {e}")
++    print(f"attrs_list length: {len(attrs_list)}")
+diff --git a/debug_step_by_step.py b/debug_step_by_step.py
+new file mode 100644
+index 00000000..e5181017
+--- /dev/null
++++ b/debug_step_by_step.py
+@@ -0,0 +1,38 @@
++import xarray as xr
++import traceback
++
++print("Debugging step by step...")
++
++# Let's trace exactly what happens
++cond = xr.DataArray([1, 2, 3]) > 0
++x = 1  # scalar
++y = 0  # scalar
++
++print(f"cond: {cond}")
++print(f"x: {x}")
++print(f"y: {y}")
++
++print(f"cond.attrs: {getattr(cond, 'attrs', {})}")
++print(f"x.attrs: {getattr(x, 'attrs', 'NO ATTRS')}")
++print(f"y.attrs: {getattr(y, 'attrs', 'NO ATTRS')}")
++
++# Let's manually call the parts that are failing
++from xarray.core import duck_array_ops
++from xarray.core.computation import apply_ufunc
++
++print("\nTrying to call apply_ufunc directly...")
++try:
++    result = apply_ufunc(
++        duck_array_ops.where,
++        cond,
++        x,
++        y,
++        join="exact",
++        dataset_join="exact",
++        dask="allowed",
++        keep_attrs=lambda attrs, context: attrs[1],
++    )
++    print("Success!")
++except Exception as e:
++    print("Error:")
++    traceback.print_exc()
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 00000000..27f38dba
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,54 @@
++"""
++Final verification that the xr.where fix works correctly for all cases.
++"""
++import xarray as xr
++import numpy as np
++
++def test_all_cases():
++    """Test all combinations of scalar/DataArray arguments with keep_attrs=True."""
++    
++    print("Testing all combinations with keep_attrs=True:")
++    print("-" * 50)
++    
++    # Case 1: Both scalars (original failing case)
++    print("1. Both scalars:")
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0, keep_attrs=True)
++    print(f"   Result: {result}")
++    print(f"   Attrs: {result.attrs}")
++    assert result.attrs == {}
++    print("   ✓ PASS")
++    
++    # Case 2: DataArray x, scalar y
++    print("\n2. DataArray x, scalar y:")
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, 0, keep_attrs=True)
++    print(f"   Result: {result}")
++    print(f"   Attrs: {result.attrs}")
++    assert result.attrs == {'units': 'meters'}
++    print("   ✓ PASS")
++    
++    # Case 3: Scalar x, DataArray y
++    print("\n3. Scalar x, DataArray y:")
++    y_da = xr.DataArray([100, 200, 300], attrs={'units': 'feet'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, y_da, keep_attrs=True)
++    print(f"   Result: {result}")
++    print(f"   Attrs: {result.attrs}")
++    assert result.attrs == {'units': 'feet'}
++    print("   ✓ PASS")
++    
++    # Case 4: Both DataArrays
++    print("\n4. Both DataArrays:")
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    y_da = xr.DataArray([100, 200, 300], attrs={'units': 'feet'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, y_da, keep_attrs=True)
++    print(f"   Result: {result}")
++    print(f"   Attrs: {result.attrs}")
++    assert result.attrs == {'units': 'meters'}  # Should keep x attrs
++    print("   ✓ PASS")
++    
++    print("\n" + "=" * 50)
++    print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++    print("The original issue has been resolved.")
++
++if __name__ == "__main__":
++    test_all_cases()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..6f6db3e2
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,19 @@
++import xarray as xr
++import traceback
++
++print("Testing xr.where with scalar as second argument and keep_attrs=True...")
++
++try:
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0)
++    print("Success! Result:", result)
++except Exception as e:
++    print("Error occurred:")
++    traceback.print_exc()
++
++print("\nTesting with keep_attrs=False (workaround)...")
++try:
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0, keep_attrs=False)
++    print("Success! Result:", result)
++except Exception as e:
++    print("Error occurred:")
++    traceback.print_exc()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..6bebe109
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,47 @@
++import xarray as xr
++import traceback
++
++print("Testing xr.where with various combinations...")
++
++# Test 1: scalar x, scalar y (should fail)
++print("\n1. Testing with scalar x and scalar y:")
++try:
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0, keep_attrs=True)
++    print("Success! Result:", result)
++except Exception as e:
++    print("Error occurred:")
++    traceback.print_exc()
++
++# Test 2: DataArray x, scalar y (should work)
++print("\n2. Testing with DataArray x and scalar y:")
++try:
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, 0, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error occurred:")
++    traceback.print_exc()
++
++# Test 3: scalar x, DataArray y (should fail)
++print("\n3. Testing with scalar x and DataArray y:")
++try:
++    y_da = xr.DataArray([100, 200, 300], attrs={'units': 'feet'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, y_da, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error occurred:")
++    traceback.print_exc()
++
++# Test 4: DataArray x, DataArray y (should work)
++print("\n4. Testing with DataArray x and DataArray y:")
++try:
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    y_da = xr.DataArray([100, 200, 300], attrs={'units': 'feet'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, y_da, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error occurred:")
++    traceback.print_exc()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..7c38b3a6
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,94 @@
++import xarray as xr
++import numpy as np
++import traceback
++
++print("Testing edge cases for xr.where fix...")
++
++# Test 1: Original failing case
++print("\n1. Original failing case:")
++try:
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0, keep_attrs=True)
++    print("Success! Result:", result)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++# Test 2: With attrs on DataArray
++print("\n2. With attrs on DataArray:")
++try:
++    da = xr.DataArray([1, 2, 3], attrs={'test': 'value'})
++    result = xr.where(da > 0, 1, 0, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++# Test 3: With attrs on both x and y (both scalars)
++print("\n3. With attrs on both x and y (both scalars):")
++try:
++    # This is tricky - scalars don't have attrs, but let's test
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++# Test 4: With DataArray having attrs as x
++print("\n4. With DataArray having attrs as x:")
++try:
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, 0, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++# Test 5: With DataArray having attrs as y
++print("\n5. With DataArray having attrs as y:")
++try:
++    y_da = xr.DataArray([100, 200, 300], attrs={'units': 'feet'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, y_da, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++# Test 6: With DataArray having attrs as both x and y
++print("\n6. With DataArray having attrs as both x and y:")
++try:
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    y_da = xr.DataArray([100, 200, 300], attrs={'units': 'feet'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, y_da, keep_attrs=True)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++# Test 7: keep_attrs=False should still work
++print("\n7. keep_attrs=False should still work:")
++try:
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, 0, keep_attrs=False)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++# Test 8: keep_attrs=None should use default
++print("\n8. keep_attrs=None should use default:")
++try:
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    result = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, 0, keep_attrs=None)
++    print("Success! Result:", result)
++    print("Result attrs:", result.attrs)
++except Exception as e:
++    print("Error:", e)
++    traceback.print_exc()
++
++print("\nAll tests completed!")
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 00000000..836fb085
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,134 @@
++"""
++Test script to verify the fix for the xr.where issue with scalar arguments and keep_attrs=True.
++This test reproduces the exact issue described in the PR and verifies the fix.
++"""
++import xarray as xr
++import numpy as np
++import traceback
++
++def test_original_failing_case():
++    """Test the exact case from the PR description that was failing."""
++    print("Testing original failing case from PR description...")
++    try:
++        # This was the exact line that failed
++        result = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0, keep_attrs=True)
++        print("✓ SUCCESS: Original failing case now works!")
++        print(f"  Result: {result}")
++        print(f"  Result type: {type(result)}")
++        return True
++    except Exception as e:
++        print(f"✗ FAILED: Original failing case still fails: {e}")
++        traceback.print_exc()
++        return False
++
++def test_keep_attrs_consistency():
++    """Test that keep_attrs=True behaves consistently across different argument types."""
++    print("\nTesting keep_attrs consistency...")
++    
++    # Test case 1: DataArray x, scalar y (should keep x attrs)
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters', 'description': 'test data'})
++    y_scalar = 0
++    
++    result1 = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, y_scalar, keep_attrs=True)
++    expected_attrs1 = {'units': 'meters', 'description': 'test data'}
++    
++    if result1.attrs == expected_attrs1:
++        print("✓ SUCCESS: DataArray x, scalar y - attrs preserved correctly")
++    else:
++        print(f"✗ FAILED: DataArray x, scalar y - expected {expected_attrs1}, got {result1.attrs}")
++        return False
++    
++    # Test case 2: scalar x, DataArray y (should keep y attrs)
++    x_scalar = 1
++    y_da = xr.DataArray([100, 200, 300], attrs={'units': 'feet', 'source': 'measurement'})
++    
++    result2 = xr.where(xr.DataArray([1, 2, 3]) > 0, x_scalar, y_da, keep_attrs=True)
++    expected_attrs2 = {'units': 'feet', 'source': 'measurement'}
++    
++    if result2.attrs == expected_attrs2:
++        print("✓ SUCCESS: scalar x, DataArray y - attrs preserved correctly")
++    else:
++        print(f"✗ FAILED: scalar x, DataArray y - expected {expected_attrs2}, got {result2.attrs}")
++        return False
++    
++    # Test case 3: both scalars (should return empty attrs)
++    result3 = xr.where(xr.DataArray([1, 2, 3]) > 0, 1, 0, keep_attrs=True)
++    
++    if result3.attrs == {}:
++        print("✓ SUCCESS: both scalars - empty attrs as expected")
++    else:
++        print(f"✗ FAILED: both scalars - expected empty attrs, got {result3.attrs}")
++        return False
++    
++    # Test case 4: both DataArrays (should keep x attrs)
++    result4 = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, y_da, keep_attrs=True)
++    
++    if result4.attrs == expected_attrs1:
++        print("✓ SUCCESS: both DataArrays - x attrs preserved correctly")
++    else:
++        print(f"✗ FAILED: both DataArrays - expected {expected_attrs1}, got {result4.attrs}")
++        return False
++    
++    return True
++
++def test_backward_compatibility():
++    """Test that the fix doesn't break existing functionality."""
++    print("\nTesting backward compatibility...")
++    
++    # Test with keep_attrs=False (should always return empty attrs)
++    x_da = xr.DataArray([10, 20, 30], attrs={'units': 'meters'})
++    
++    result1 = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, 0, keep_attrs=False)
++    if result1.attrs == {}:
++        print("✓ SUCCESS: keep_attrs=False works correctly")
++    else:
++        print(f"✗ FAILED: keep_attrs=False - expected empty attrs, got {result1.attrs}")
++        return False
++    
++    # Test with default behavior (keep_attrs=None)
++    result2 = xr.where(xr.DataArray([1, 2, 3]) > 0, x_da, 0, keep_attrs=None)
++    if result2.attrs == {}:
++        print("✓ SUCCESS: keep_attrs=None (default) works correctly")
++    else:
++        print(f"✗ FAILED: keep_attrs=None - expected empty attrs, got {result2.attrs}")
++        return False
++    
++    return True
++
++def test_values_correctness():
++    """Test that the actual values returned are correct."""
++    print("\nTesting values correctness...")
++    
++    cond = xr.DataArray([True, False, True])
++    x_da = xr.DataArray([10, 20, 30])
++    y_da = xr.DataArray([100, 200, 300])
++    
++    result = xr.where(cond, x_da, y_da, keep_attrs=True)
++    expected = xr.DataArray([10, 200, 30])  # Should pick from x where cond=True, y where cond=False
++    
++    if xr.testing.assert_identical(result, expected) is None:
++        print("✓ SUCCESS: Values are correct")
++        return True
++    else:
++        print("✗ FAILED: Values are incorrect")
++        return False
++
++if __name__ == "__main__":
++    print("=" * 60)
++    print("Testing xr.where fix for scalar arguments with keep_attrs=True")
++    print("=" * 60)
++    
++    all_tests_passed = True
++    
++    # Run all tests
++    all_tests_passed &= test_original_failing_case()
++    all_tests_passed &= test_keep_attrs_consistency()
++    all_tests_passed &= test_backward_compatibility()
++    all_tests_passed &= test_values_correctness()
++    
++    print("\n" + "=" * 60)
++    if all_tests_passed:
++        print("🎉 ALL TESTS PASSED! The fix is working correctly.")
++    else:
++        print("❌ SOME TESTS FAILED! The fix needs more work.")
++    print("=" * 60)
+diff --git a/xarray/core/computation.py b/xarray/core/computation.py
+index 7676d8e5..f6040053 100644
+--- a/xarray/core/computation.py
++++ b/xarray/core/computation.py
+@@ -1829,7 +1829,7 @@ def where(cond, x, y, keep_attrs=None):
+     if keep_attrs is True:
+         # keep the attributes of x, the second parameter, by default to
+         # be consistent with the `where` method of `DataArray` and `Dataset`
+-        keep_attrs = lambda attrs, context: attrs[1]
++        keep_attrs = lambda attrs, context: attrs[1] if len(attrs) > 1 else (attrs[0] if len(attrs) == 1 else {})
+ 
+     # alignment for three arguments is complicated, so don't support it yet
+     return apply_ufunc(

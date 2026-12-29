@@ -1,0 +1,671 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..871548060a
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,187 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the fix works correctly and doesn't break existing functionality.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.utils import NotSupportedError
++from django.db.models.expressions import BaseExpression
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "adminpricing"
++        verbose_name = "product meta data type"
++        verbose_name_plural = "product meta data types"
++        
++    def __str__(self):
++        return self.label
++
++class ProductMetaData(models.Model):
++    id = models.BigAutoField(primary_key=True)
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "adminpricing"
++        verbose_name = "product meta data"
++        verbose_name_plural = "product meta datas"
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++# Test the fix
++def test_model_instances_with_filterable_field():
++    """Test that model instances with a 'filterable' field can be used in filters."""
++    print("=== Test 1: Model instances with filterable field ===")
++    
++    # Create instances
++    brand_metadata = ProductMetaDataType.objects.create(
++        label="Brand", 
++        filterable=False  # This should NOT cause the issue anymore
++    )
++    
++    metadata = ProductMetaData.objects.create(
++        value="Dark Vador",
++        metadata_type=brand_metadata
++    )
++    
++    try:
++        # This should work now
++        result = ProductMetaData.objects.filter(
++            value="Dark Vador", 
++            metadata_type=brand_metadata
++        )
++        print(f"SUCCESS: SUCCESS: Query worked! Found {result.count()} results")
++        return True
++    except NotSupportedError as e:
++        print(f"ERROR: ERROR: {e}")
++        return False
++
++# Create a custom expression with filterable=False for testing
++class NonFilterableExpression(BaseExpression):
++    filterable = False
++    
++    def __init__(self):
++        super().__init__()
++
++def test_non_filterable_expression():
++    """Test that Django ORM expressions with filterable=False still raise errors."""
++    print("\n=== Test 2: Django ORM expressions with filterable=False ===")
++    
++    # Create a non-filterable expression
++    non_filterable_expr = NonFilterableExpression()
++    
++    # Create instances
++    brand_metadata = ProductMetaDataType.objects.create(
++        label="Test Brand", 
++        filterable=True
++    )
++    
++    metadata = ProductMetaData.objects.create(
++        value="Test Product",
++        metadata_type=brand_metadata
++    )
++    
++    try:
++        # This should still raise NotSupportedError because we're using a non-filterable expression
++        from django.db.models.sql.query import Query
++        query = Query(ProductMetaData)
++        query.check_filterable(non_filterable_expr)
++        print("ERROR: ERROR: Non-filterable expression was allowed (this should not happen)")
++        return False
++    except NotSupportedError as e:
++        print(f"SUCCESS: SUCCESS: Non-filterable expression correctly rejected: {e}")
++        return True
++
++def test_filterable_expression():
++    """Test that Django ORM expressions with filterable=True work normally."""
++    print("\n=== Test 3: Django ORM expressions with filterable=True ===")
++    
++    # Create a regular expression (should have filterable=True by default)
++    class RegularExpression(BaseExpression):
++        pass
++    
++    regular_expr = RegularExpression()
++    
++    try:
++        # This should work
++        from django.db.models.sql.query import Query
++        query = Query(ProductMetaData)
++        query.check_filterable(regular_expr)  # Should not raise an error
++        print("SUCCESS: SUCCESS: Regular expression with filterable=True works correctly")
++        return True
++    except NotSupportedError as e:
++        print(f"ERROR: ERROR: Regular expression was rejected: {e}")
++        return False
++
++def test_model_instance_without_filterable_field():
++    """Test that model instances without a 'filterable' field work normally."""
++    print("\n=== Test 4: Model instances without filterable field ===")
++    
++    # Create a simple model without a filterable field
++    class SimpleModel(models.Model):
++        name = models.CharField(max_length=100)
++        
++        class Meta:
++            app_label = "test"
++    
++    with connection.schema_editor() as schema_editor:
++        schema_editor.create_model(SimpleModel)
++    
++    instance = SimpleModel.objects.create(name="test")
++    
++    try:
++        # This should work normally
++        result = SimpleModel.objects.filter(name=instance)
++        print(f"SUCCESS: SUCCESS: Model without filterable field works correctly! Found {result.count()} results")
++        return True
++    except Exception as e:
++        print(f"ERROR: ERROR: Model without filterable field failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Running comprehensive tests for the filterable field fix...\n")
++    
++    test1_passed = test_model_instances_with_filterable_field()
++    test2_passed = test_non_filterable_expression()
++    test3_passed = test_filterable_expression()
++    test4_passed = test_model_instance_without_filterable_field()
++    
++    print(f"\n=== SUMMARY ===")
++    print(f"Test 1 (Model with filterable field): {'PASS' if test1_passed else 'FAIL'}")
++    print(f"Test 2 (Non-filterable expression): {'PASS' if test2_passed else 'FAIL'}")
++    print(f"Test 3 (Regular expression): {'PASS' if test3_passed else 'FAIL'}")
++    print(f"Test 4 (Model without filterable field): {'PASS' if test4_passed else 'FAIL'}")
++    
++    all_passed = all([test1_passed, test2_passed, test3_passed, test4_passed])
++    print(f"\nOverall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/django/db/models/sql/query.py b/django/db/models/sql/query.py
+index ce18098fd2..b8ecb9e177 100644
+--- a/django/db/models/sql/query.py
++++ b/django/db/models/sql/query.py
+@@ -1124,7 +1124,8 @@ class Query(BaseExpression):
+ 
+     def check_filterable(self, expression):
+         """Raise an error if expression cannot be used in a WHERE clause."""
+-        if not getattr(expression, 'filterable', True):
++        # Only check filterable attribute for Django ORM expressions
++        if isinstance(expression, BaseExpression) and not getattr(expression, 'filterable', True):
+             raise NotSupportedError(
+                 expression.__class__.__name__ + ' is disallowed in the filter '
+                 'clause.'
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..485b418d3a
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,184 @@
++#!/usr/bin/env python
++"""
++Final comprehensive test to verify the fix handles all edge cases correctly.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.utils import NotSupportedError
++from django.db.models.expressions import BaseExpression
++from django.db.models import F
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Test models
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "adminpricing"
++        verbose_name = "product meta data type"
++        verbose_name_plural = "product meta data types"
++        
++    def __str__(self):
++        return self.label
++
++class ProductMetaData(models.Model):
++    id = models.BigAutoField(primary_key=True)
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "adminpricing"
++        verbose_name = "product meta data"
++        verbose_name_plural = "product meta datas"
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++def test_original_issue():
++    """Test the exact scenario from the PR description."""
++    print("=== Test: Original Issue Scenario ===")
++    
++    # Create instances exactly as in the PR
++    brand_metadata = ProductMetaDataType.objects.create(
++        label="Brand", 
++        filterable=False  # This was causing the issue
++    )
++    
++    metadata = ProductMetaData.objects.create(
++        value="Dark Vador",
++        metadata_type=brand_metadata
++    )
++    
++    try:
++        # This was failing before the fix
++        result = ProductMetaData.objects.filter(
++            value="Dark Vador", 
++            metadata_type=brand_metadata
++        )
++        print(f"SUCCESS: Original issue resolved! Found {result.count()} results")
++        return True
++    except NotSupportedError as e:
++        print(f"ERROR: Original issue still exists: {e}")
++        return False
++
++def test_filterable_true():
++    """Test model with filterable=True."""
++    print("\n=== Test: Model with filterable=True ===")
++    
++    brand_metadata = ProductMetaDataType.objects.create(
++        label="Brand True", 
++        filterable=True  # Should also work
++    )
++    
++    metadata = ProductMetaData.objects.create(
++        value="Test Product",
++        metadata_type=brand_metadata
++    )
++    
++    try:
++        result = ProductMetaData.objects.filter(
++            value="Test Product", 
++            metadata_type=brand_metadata
++        )
++        print(f"SUCCESS: filterable=True works! Found {result.count()} results")
++        return True
++    except NotSupportedError as e:
++        print(f"ERROR: filterable=True failed: {e}")
++        return False
++
++def test_multiple_filterable_fields():
++    """Test multiple models with filterable fields."""
++    print("\n=== Test: Multiple filterable fields ===")
++    
++    # Create multiple instances with different filterable values
++    type1 = ProductMetaDataType.objects.create(label="Type1", filterable=False)
++    type2 = ProductMetaDataType.objects.create(label="Type2", filterable=True)
++    type3 = ProductMetaDataType.objects.create(label="Type3", filterable=False)
++    
++    metadata1 = ProductMetaData.objects.create(value="Value1", metadata_type=type1)
++    metadata2 = ProductMetaData.objects.create(value="Value2", metadata_type=type2)
++    metadata3 = ProductMetaData.objects.create(value="Value3", metadata_type=type3)
++    
++    try:
++        # Test filtering by all types
++        result = ProductMetaData.objects.filter(
++            metadata_type__in=[type1, type2, type3]
++        )
++        print(f"SUCCESS: Multiple filterable fields work! Found {result.count()} results")
++        return True
++    except NotSupportedError as e:
++        print(f"ERROR: Multiple filterable fields failed: {e}")
++        return False
++
++def test_nested_expressions():
++    """Test that nested expressions still work correctly."""
++    print("\n=== Test: Nested expressions ===")
++    
++    # Create a custom expression that contains other expressions
++    class CustomExpression(BaseExpression):
++        def __init__(self, child_expr):
++            super().__init__()
++            self.child_expr = child_expr
++        
++        def get_source_expressions(self):
++            return [self.child_expr]
++    
++    # Create a regular F expression
++    f_expr = F('value')
++    custom_expr = CustomExpression(f_expr)
++    
++    try:
++        from django.db.models.sql.query import Query
++        query = Query(ProductMetaData)
++        query.check_filterable(custom_expr)
++        print("SUCCESS: Nested expressions work correctly")
++        return True
++    except NotSupportedError as e:
++        print(f"ERROR: Nested expressions failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    print("Running final comprehensive tests...\n")
++    
++    test1 = test_original_issue()
++    test2 = test_filterable_true()
++    test3 = test_multiple_filterable_fields()
++    test4 = test_nested_expressions()
++    
++    print(f"\n=== FINAL SUMMARY ===")
++    print(f"Original Issue: {'PASS' if test1 else 'FAIL'}")
++    print(f"filterable=True: {'PASS' if test2 else 'FAIL'}")
++    print(f"Multiple filterable fields: {'PASS' if test3 else 'FAIL'}")
++    print(f"Nested expressions: {'PASS' if test4 else 'FAIL'}")
++    
++    all_passed = all([test1, test2, test3, test4])
++    print(f"\nOverall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
++    
++    if all_passed:
++        print("\nThe fix successfully resolves the issue while maintaining backward compatibility!")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..21263e64d9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python
++"""
++Script to reproduce the filterable field issue described in the PR.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models, connection
++from django.db.utils import NotSupportedError
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the models as described in the PR
++class ProductMetaDataType(models.Model):
++    label = models.CharField(max_length=255, unique=True, blank=False, null=False)
++    filterable = models.BooleanField(default=False, verbose_name="filterable")
++    
++    class Meta:
++        app_label = "adminpricing"
++        verbose_name = "product meta data type"
++        verbose_name_plural = "product meta data types"
++        
++    def __str__(self):
++        return self.label
++
++class ProductMetaData(models.Model):
++    id = models.BigAutoField(primary_key=True)
++    value = models.TextField(null=False, blank=False)
++    metadata_type = models.ForeignKey(
++        ProductMetaDataType, null=False, blank=False, on_delete=models.CASCADE
++    )
++    
++    class Meta:
++        app_label = "adminpricing"
++        verbose_name = "product meta data"
++        verbose_name_plural = "product meta datas"
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ProductMetaDataType)
++    schema_editor.create_model(ProductMetaData)
++
++# Test the issue
++def test_filterable_field_issue():
++    print("Testing the filterable field issue...")
++    
++    # Create a ProductMetaDataType instance
++    brand_metadata = ProductMetaDataType.objects.create(
++        label="Brand", 
++        filterable=False  # This should cause the issue
++    )
++    
++    # Create a ProductMetaData instance
++    metadata = ProductMetaData.objects.create(
++        value="Dark Vador",
++        metadata_type=brand_metadata
++    )
++    
++    try:
++        # This should raise NotSupportedError due to the 'filterable' field
++        result = ProductMetaData.objects.filter(
++            value="Dark Vador", 
++            metadata_type=brand_metadata
++        )
++        print(f"SUCCESS: Query worked! Found {result.count()} results")
++        for item in result:
++            print(f"  - {item.value} ({item.metadata_type})")
++    except NotSupportedError as e:
++        print(f"ERROR: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    test_filterable_field_issue()
+diff --git a/test_expressions.py b/test_expressions.py
+new file mode 100644
+index 0000000000..b599882b67
+--- /dev/null
++++ b/test_expressions.py
+@@ -0,0 +1,85 @@
++#!/usr/bin/env python
++"""
++Test to ensure regular expressions still work correctly after the fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import F, Value, CharField
++from django.db.models.functions import Concat
++
++# Create a simple test model
++class Employee(models.Model):
++    name = models.CharField(max_length=100)
++    department = models.CharField(max_length=100)
++    salary = models.IntegerField()
++    
++    class Meta:
++        app_label = "test"
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Employee)
++
++# Test regular expressions
++def test_regular_expressions():
++    print("Testing regular expressions...")
++    
++    # Create test data
++    Employee.objects.create(name="John Doe", department="IT", salary=50000)
++    Employee.objects.create(name="Jane Smith", department="IT", salary=60000)
++    Employee.objects.create(name="Bob Johnson", department="HR", salary=45000)
++    
++    try:
++        # Test F expression
++        from django.db.models.sql.query import Query
++        f_expr = F('salary')
++        query = Query(Employee)
++        query.check_filterable(f_expr)
++        print("SUCCESS: F expression check_filterable passed")
++        
++        # Test Value expression
++        value_expr = Value('test')
++        query.check_filterable(value_expr)
++        print("SUCCESS: Value expression check_filterable passed")
++        
++        # Test Concat expression
++        concat_expr = Concat(F('name'), Value(' - '), F('department'))
++        query.check_filterable(concat_expr)
++        print("SUCCESS: Concat expression check_filterable passed")
++        
++        # Test actual query with F expression
++        qs = Employee.objects.filter(salary__gt=F('salary') * 1.1)
++        print(f"SUCCESS: Query with F expression executed, found {qs.count()} results")
++        for emp in qs:
++            print(f"  - {emp.name}: {emp.salary}")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {e}")
++        return False
++
++if __name__ == "__main__":
++    test_regular_expressions()
+diff --git a/test_window.py b/test_window.py
+new file mode 100644
+index 0000000000..01f0128798
+--- /dev/null
++++ b/test_window.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++"""
++Test to ensure Window expressions still work correctly after the fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models, connection
++from django.db.models import Window, Sum, Value, IntegerField
++from django.db.models.functions import RowNumber
++
++# Create a simple test model
++class Employee(models.Model):
++    name = models.CharField(max_length=100)
++    department = models.CharField(max_length=100)
++    salary = models.IntegerField()
++    
++    class Meta:
++        app_label = "test"
++
++# Create tables
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Employee)
++
++# Test Window expressions
++def test_window_expression():
++    print("Testing Window expression...")
++    
++    # Create test data
++    Employee.objects.create(name="John", department="IT", salary=50000)
++    Employee.objects.create(name="Jane", department="IT", salary=60000)
++    Employee.objects.create(name="Bob", department="HR", salary=45000)
++    
++    try:
++        # This should work - Window expressions should be filterable by default
++        # but if they weren't, this would fail
++        from django.db.models.sql.query import Query
++        window_expr = Window(Sum('salary'))
++        query = Query(Employee)
++        query.check_filterable(window_expr)
++        print("SUCCESS: Window expression check_filterable passed")
++        
++        # Test actual query
++        qs = Employee.objects.annotate(
++            dept_sum=Window(Sum('salary'), partition_by=models.F('department'))
++        )
++        print(f"SUCCESS: Window query executed, found {qs.count()} results")
++        for emp in qs:
++            print(f"  - {emp.name}: {emp.salary} (dept sum: {emp.dept_sum})")
++        return True
++        
++    except Exception as e:
++        print(f"ERROR: {e}")
++        return False
++
++if __name__ == "__main__":
++    test_window_expression()

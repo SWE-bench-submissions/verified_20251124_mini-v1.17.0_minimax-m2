@@ -1,0 +1,256 @@
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..6291bf5329
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,24 @@
++#!/usr/bin/env python3
++"""Debug script to understand the issue better"""
++
++from sympy import symbols, Mul, Max
++
++x, y = symbols('x y')
++
++# Let's see what Max(0, y) returns when we call _eval_evalf on it
++max_expr = Max(0, y)
++print(f"Max(0, y) = {max_expr}")
++print(f"Type: {type(max_expr)}")
++
++# Let's see what happens when we call _eval_evalf
++evaled = max_expr._eval_evalf(15)
++print(f"After _eval_evalf(15): {evaled}")
++print(f"Type: {type(evaled)}")
++
++re, im = evaled.as_real_imag()
++print(f"Real part: {re}")
++print(f"Imaginary part: {im}")
++print(f"re == 0: {re == 0}")
++print(f"re.is_number: {re.is_number}")
++print(f"im == 0: {im == 0}")
++print(f"im.is_number: {im.is_number}")
+diff --git a/edge_case_tests.py b/edge_case_tests.py
+new file mode 100644
+index 0000000000..72c417f763
+--- /dev/null
++++ b/edge_case_tests.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++"""Additional edge case tests for the evalf fix"""
++
++from sympy import symbols, Mul, Max, Min, Abs, Piecewise
++
++x, y, z = symbols('x y z')
++
++print("=== Additional edge case tests ===")
++
++# Test with Min function (similar to Max)
++print("Test 1: Mul(Min(0, y), x, evaluate=False).evalf()")
++try:
++    result1 = Mul(Min(0, y), x, evaluate=False).evalf()
++    print(f"Result 1: {result1}")
++except Exception as e:
++    print(f"Error 1: {e}")
++
++# Test with Abs function
++print("\nTest 2: Mul(Abs(y), x, evaluate=False).evalf()")
++try:
++    result2 = Mul(Abs(y), x, evaluate=False).evalf()
++    print(f"Result 2: {result2}")
++except Exception as e:
++    print(f"Error 2: {e}")
++
++# Test with Piecewise
++print("\nTest 3: Mul(Piecewise((y, y > 0), (0, True)), x, evaluate=False).evalf()")
++try:
++    pw = Piecewise((y, y > 0), (0, True))
++    result3 = Mul(pw, x, evaluate=False).evalf()
++    print(f"Result 3: {result3}")
++except Exception as e:
++    print(f"Error 3: {e}")
++
++# Test with nested expressions
++print("\nTest 4: Mul(Max(0, Min(y, z)), x, evaluate=False).evalf()")
++try:
++    result4 = Mul(Max(0, Min(y, z)), x, evaluate=False).evalf()
++    print(f"Result 4: {result4}")
++except Exception as e:
++    print(f"Error 4: {e}")
++
++# Test with multiple non-numeric arguments
++print("\nTest 5: Mul(Max(0, y), Min(1, z), evaluate=False).evalf()")
++try:
++    result5 = Mul(Max(0, y), Min(1, z), evaluate=False).evalf()
++    print(f"Result 5: {result5}")
++except Exception as e:
++    print(f"Error 5: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/evalf_fix.py b/evalf_fix.py
+new file mode 100644
+index 0000000000..b880a206ff
+--- /dev/null
++++ b/evalf_fix.py
+@@ -0,0 +1,50 @@
++import sys
++
++# Read the file
++with open('/testbed/sympy/core/evalf.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the problematic section and replace it
++new_lines = []
++for i, line in enumerate(lines):
++    if i >= 1295 and i <= 1310:  # Adjust indices as needed
++        if 'if re == 0:' in line:
++            # Replace the re handling section
++            new_lines.append('            if re == 0:\n')
++            new_lines.append('                re = None\n')
++            new_lines.append('                reprec = None\n')
++            new_lines.append('            elif re.is_number:\n')
++            new_lines.append('                re = re._to_mpmath(prec, allow_ints=False)._mpf_\n')
++            new_lines.append('                reprec = prec\n')
++            new_lines.append('            else:\n')
++            new_lines.append('                raise NotImplementedError\n')
++            # Skip original lines for re handling
++            j = i + 1
++            while j < len(lines) and 'if im == 0:' not in lines[j]:
++                j += 1
++            i = j - 1
++        elif 'if im == 0:' in line:
++            # Replace the im handling section
++            new_lines.append('            if im == 0:\n')
++            new_lines.append('                im = None\n')
++            new_lines.append('                imprec = None\n')
++            new_lines.append('            elif im.is_number:\n')
++            new_lines.append('                im = im._to_mpmath(prec, allow_ints=False)._mpf_\n')
++            new_lines.append('                imprec = prec\n')
++            new_lines.append('            else:\n')
++            new_lines.append('                raise NotImplementedError\n')
++            # Skip original lines for im handling
++            j = i + 1
++            while j < len(lines) and 'r = re, im, reprec, imprec' not in lines[j]:
++                j += 1
++            i = j
++        else:
++            new_lines.append(line)
++    else:
++        new_lines.append(line)
++
++# Write the modified content back
++with open('/testbed/sympy/core/evalf.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Fixed the evalf.py file")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..e57c4780fd
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python3
++"""Script to reproduce the UnboundLocalError in evalf"""
++
++from sympy import symbols, Mul, Max
++
++x, y = symbols('x y')
++
++print("Testing the issue...")
++print("Test 1: Mul(x, Max(0, y), evaluate=False).evalf()")
++try:
++    result1 = Mul(x, Max(0, y), evaluate=False).evalf()
++    print(f"Result 1: {result1}")
++except Exception as e:
++    print(f"Error 1: {e}")
++
++print("\nTest 2: Mul(Max(0, y), x, evaluate=False).evalf()")
++try:
++    result2 = Mul(Max(0, y), x, evaluate=False).evalf()
++    print(f"Result 2: {result2}")
++except Exception as e:
++    print(f"Error 2: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/sympy/core/evalf.py b/sympy/core/evalf.py
+index 72a5fbae52..f34908710a 100644
+--- a/sympy/core/evalf.py
++++ b/sympy/core/evalf.py
+@@ -1301,12 +1301,16 @@ def evalf(x, prec, options):
+             elif re.is_number:
+                 re = re._to_mpmath(prec, allow_ints=False)._mpf_
+                 reprec = prec
++            else:
++                raise NotImplementedError
+             if im == 0:
+                 im = None
+                 imprec = None
+             elif im.is_number:
+                 im = im._to_mpmath(prec, allow_ints=False)._mpf_
+                 imprec = prec
++            else:
++                raise NotImplementedError
+             r = re, im, reprec, imprec
+         except AttributeError:
+             raise NotImplementedError
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..a9a51dc3e7
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++"""Extended test script to verify the fix works and doesn't break other functionality"""
++
++from sympy import symbols, Mul, Max, Add, sin, pi, I, sqrt
++
++x, y, z = symbols('x y z')
++
++print("=== Testing the original issue ===")
++print("Test 1: Mul(x, Max(0, y), evaluate=False).evalf()")
++try:
++    result1 = Mul(x, Max(0, y), evaluate=False).evalf()
++    print(f"Result 1: {result1}")
++except Exception as e:
++    print(f"Error 1: {e}")
++
++print("\nTest 2: Mul(Max(0, y), x, evaluate=False).evalf()")
++try:
++    result2 = Mul(Max(0, y), x, evaluate=False).evalf()
++    print(f"Result 2: {result2}")
++except Exception as e:
++    print(f"Error 2: {e}")
++
++print("\n=== Testing other functionality still works ===")
++
++# Test with numeric expressions
++print("\nTest 3: Mul(2, 3, evaluate=False).evalf()")
++try:
++    result3 = Mul(2, 3, evaluate=False).evalf()
++    print(f"Result 3: {result3}")
++except Exception as e:
++    print(f"Error 3: {e}")
++
++# Test with complex expressions
++print("\nTest 4: Add(x, y, evaluate=False).evalf()")
++try:
++    result4 = Add(x, y, evaluate=False).evalf()
++    print(f"Result 4: {result4}")
++except Exception as e:
++    print(f"Error 4: {e}")
++
++# Test with actual numeric evaluation
++print("\nTest 5: Mul(pi, sqrt(2), evaluate=False).evalf()")
++try:
++    result5 = Mul(pi, sqrt(2), evaluate=False).evalf()
++    print(f"Result 5: {result5}")
++except Exception as e:
++    print(f"Error 5: {e}")
++
++print("\n=== Testing edge cases ===")
++
++# Test with symbols that should remain unevaluated
++print("\nTest 6: Mul(sin(x), y, evaluate=False).evalf()")
++try:
++    result6 = Mul(sin(x), y, evaluate=False).evalf()
++    print(f"Result 6: {result6}")
++except Exception as e:
++    print(f"Error 6: {e}")

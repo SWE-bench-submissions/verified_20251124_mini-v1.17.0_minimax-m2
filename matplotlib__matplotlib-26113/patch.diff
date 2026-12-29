@@ -1,0 +1,477 @@
+diff --git a/debug_hexbin.py b/debug_hexbin.py
+new file mode 100644
+index 0000000000..16166619a6
+--- /dev/null
++++ b/debug_hexbin.py
+@@ -0,0 +1,55 @@
++import numpy as np
++import matplotlib.pyplot as plt
++
++# Create sparse data to test mincnt logic
++X = np.array([0, 0, 0, 1, 1, 2])  # 3 points at x=0, 2 at x=1, 1 at x=2
++Y = np.array([0, 0, 1, 0, 1, 0])
++
++extent = [-0.5, 2.5, -0.5, 1.5]
++gridsize = (3, 2)
++
++print("Data points:")
++for i in range(len(X)):
++    print(f"  Point {i}: ({X[i]}, {Y[i]})")
++
++print(f"\nExtent: {extent}")
++print(f"Grid size: {gridsize}")
++
++# Test mincnt=1: should show hexbins with at least 1 point
++fig, ax = plt.subplots()
++collection1 = ax.hexbin(X, Y, mincnt=1, extent=extent, gridsize=gridsize)
++offsets1 = collection1.get_offsets()
++values1 = collection1.get_array()
++count1 = len(offsets1)
++plt.close()
++
++print(f"\nmincnt=1: {count1} hexbins shown")
++print("Hexbin centers and values:")
++for i, (offset, value) in enumerate(zip(offsets1, values1)):
++    print(f"  Hexbin {i}: center=({offset[0]:.2f}, {offset[1]:.2f}), value={value}")
++
++# Test mincnt=2: should show hexbins with at least 2 points
++fig, ax = plt.subplots()
++collection2 = ax.hexbin(X, Y, mincnt=2, extent=extent, gridsize=gridsize)
++offsets2 = collection2.get_offsets()
++values2 = collection2.get_array()
++count2 = len(offsets2)
++plt.close()
++
++print(f"\nmincnt=2: {count2} hexbins shown")
++print("Hexbin centers and values:")
++for i, (offset, value) in enumerate(zip(offsets2, values2)):
++    print(f"  Hexbin {i}: center=({offset[0]:.2f}, {offset[1]:.2f}), value={value}")
++
++# Test mincnt=3: should show only hexbins with at least 3 points
++fig, ax = plt.subplots()
++collection3 = ax.hexbin(X, Y, mincnt=3, extent=extent, gridsize=gridsize)
++offsets3 = collection3.get_offsets()
++values3 = collection3.get_array()
++count3 = len(offsets3)
++plt.close()
++
++print(f"\nmincnt=3: {count3} hexbins shown")
++print("Hexbin centers and values:")
++for i, (offset, value) in enumerate(zip(offsets3, values3)):
++    print(f"  Hexbin {i}: center=({offset[0]:.2f}, {offset[1]:.2f}), value={value}")
+diff --git a/lib/matplotlib/axes/_axes.py b/lib/matplotlib/axes/_axes.py
+index 5369eadbde..bc076d1680 100644
+--- a/lib/matplotlib/axes/_axes.py
++++ b/lib/matplotlib/axes/_axes.py
+@@ -4847,8 +4847,8 @@ default: :rc:`scatter.edgecolors`
+         yscale : {'linear', 'log'}, default: 'linear'
+             Use a linear or log10 scale on the vertical axis.
+ 
+-        mincnt : int > 0, default: *None*
+-            If not *None*, only display cells with more than *mincnt*
++        mincnt : int >= 0, default: *None*
++            If not *None*, only display cells with at least *mincnt*
+             number of points in the cell.
+ 
+         marginals : bool, default: *False*
+@@ -5014,7 +5014,7 @@ default: :rc:`scatter.edgecolors`
+             if mincnt is None:
+                 mincnt = 0
+             accum = np.array(
+-                [reduce_C_function(acc) if len(acc) > mincnt else np.nan
++                [reduce_C_function(acc) if len(acc) >= mincnt else np.nan
+                  for Cs_at_i in [Cs_at_i1, Cs_at_i2]
+                  for acc in Cs_at_i[1:]],  # [1:] drops out-of-range points.
+                 float)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..de50148451
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,70 @@
++from matplotlib import pyplot as plt
++import numpy as np
++
++np.random.seed(42)
++
++X, Y = np.random.multivariate_normal([0.0, 0.0], [[1.0, 0.1], [0.1, 1.0]], size=250).T
++Z = np.ones_like(X)
++
++extent = [-3., 3., -3., 3.]
++gridsize = (7, 7)
++
++print("Testing hexbin mincnt behavior...")
++
++# Test case 1: mincnt=1, no C argument
++fig, ax = plt.subplots(1, 1)
++collection1 = ax.hexbin(
++    X, Y,
++    mincnt=1,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++count1 = len(collection1.get_offsets())
++print(f"Case 1 (mincnt=1, no C): {count1} hexbins shown")
++
++# Test case 2: mincnt=1, C argument specified
++fig, ax = plt.subplots(1, 1)
++collection2 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    mincnt=1,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++count2 = len(collection2.get_offsets())
++print(f"Case 2 (mincnt=1, with C): {count2} hexbins shown")
++
++# Test case 3: mincnt=0, C argument specified
++fig, ax = plt.subplots(1, 1)
++collection3 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    mincnt=0,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++count3 = len(collection3.get_offsets())
++print(f"Case 3 (mincnt=0, with C): {count3} hexbins shown")
++
++print(f"\nInconsistent behavior detected:")
++print(f"Case 1 (mincnt=1, no C): {count1} hexbins")
++print(f"Case 2 (mincnt=1, with C): {count2} hexbins")
++print(f"Case 3 (mincnt=0, with C): {count3} hexbins")
++
++if count1 != count2:
++    print("BUG: mincnt=1 should show the same number of hexbins regardless of C parameter!")
++else:
++    print("OK: mincnt=1 shows consistent behavior")
++
++plt.close('all')
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..7a090e8b34
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,76 @@
++from matplotlib import pyplot as plt
++import numpy as np
++
++np.random.seed(42)
++
++X, Y = np.random.multivariate_normal([0.0, 0.0], [[1.0, 0.1], [0.1, 1.0]], size=250).T
++Z = np.ones_like(X)
++
++extent = [-3., 3., -3., 3.]
++gridsize = (7, 7)
++
++print("Comprehensive testing of hexbin mincnt behavior...")
++
++def test_case(description, **kwargs):
++    fig, ax = plt.subplots(1, 1)
++    collection = ax.hexbin(
++        X, Y,
++        extent=extent,
++        gridsize=gridsize,
++        linewidth=0.0,
++        cmap='Blues',
++        **kwargs
++    )
++    ax.set_facecolor("green")
++    count = len(collection.get_offsets())
++    plt.close(fig)
++    print(f"{description}: {count} hexbins shown")
++    return count
++
++# Test various mincnt values with and without C
++test_cases = [
++    ("No C, mincnt=None", {}),
++    ("No C, mincnt=1", {"mincnt": 1}),
++    ("No C, mincnt=2", {"mincnt": 2}),
++    ("With C, mincnt=None", {"C": Z, "reduce_C_function": np.sum}),
++    ("With C, mincnt=1", {"C": Z, "reduce_C_function": np.sum, "mincnt": 1}),
++    ("With C, mincnt=2", {"C": Z, "reduce_C_function": np.sum, "mincnt": 2}),
++    ("With C, mincnt=0", {"C": Z, "reduce_C_function": np.sum, "mincnt": 0}),
++]
++
++results = []
++for desc, kwargs in test_cases:
++    count = test_case(desc, **kwargs)
++    results.append((desc, count))
++
++print("\n" + "="*50)
++print("CONSISTENCY CHECK:")
++print("="*50)
++
++# Check consistency between C=None and C provided cases
++for mincnt_val in [None, 1, 2]:
++    no_c_key = f"No C, mincnt={mincnt_val}"
++    with_c_key = f"With C, mincnt={mincnt_val}"
++    
++    no_c_count = None
++    with_c_count = None
++    
++    for desc, count in results:
++        if desc == no_c_key:
++            no_c_count = count
++        elif desc == with_c_key:
++            with_c_count = count
++    
++    if no_c_count is not None and with_c_count is not None:
++        if no_c_count == with_c_count:
++            print(f"✓ CONSISTENT: mincnt={mincnt_val} -> {no_c_count} hexbins (both with and without C)")
++        else:
++            print(f"✗ INCONSISTENT: mincnt={mincnt_val} -> No C: {no_c_count}, With C: {with_c_count}")
++
++print("\n" + "="*50)
++print("EXPECTED BEHAVIOR:")
++print("="*50)
++print("- mincnt=None: Show all hexbins with data")
++print("- mincnt=1: Show hexbins with at least 1 data point")
++print("- mincnt=2: Show hexbins with at least 2 data points")
++print("- mincnt=0: Show all hexbins (including empty ones)")
+diff --git a/test_hexbin_mincnt_consistency.py b/test_hexbin_mincnt_consistency.py
+new file mode 100644
+index 0000000000..7d6ec4a9f7
+--- /dev/null
++++ b/test_hexbin_mincnt_consistency.py
+@@ -0,0 +1,122 @@
++"""
++Test to verify that hexbin mincnt parameter behaves consistently 
++regardless of whether C parameter is provided.
++
++This test verifies the fix for the issue where mincnt behavior 
++was inconsistent between C=None and C provided cases.
++"""
++import numpy as np
++import matplotlib.pyplot as plt
++
++
++def test_hexbin_mincnt_consistency():
++    """Test that mincnt behavior is consistent with and without C parameter."""
++    np.random.seed(42)
++    
++    # Generate test data
++    X, Y = np.random.multivariate_normal([0.0, 0.0], [[1.0, 0.1], [0.1, 1.0]], size=250).T
++    Z = np.ones_like(X)
++    
++    extent = [-3., 3., -3., 3.]
++    gridsize = (7, 7)
++    
++    # Test different mincnt values
++    for mincnt_val in [None, 0, 1, 2, 3]:
++        # Case 1: No C parameter
++        fig, ax = plt.subplots()
++        collection1 = ax.hexbin(
++            X, Y,
++            mincnt=mincnt_val,
++            extent=extent,
++            gridsize=gridsize,
++            linewidth=0.0,
++            cmap='Blues',
++        )
++        count1 = len(collection1.get_offsets())
++        plt.close(fig)
++        
++        # Case 2: With C parameter
++        fig, ax = plt.subplots()
++        collection2 = ax.hexbin(
++            X, Y,
++            C=Z,
++            reduce_C_function=np.sum,
++            mincnt=mincnt_val,
++            extent=extent,
++            gridsize=gridsize,
++            linewidth=0.0,
++            cmap='Blues',
++        )
++        count2 = len(collection2.get_offsets())
++        plt.close(fig)
++        
++        # The counts should be identical
++        assert count1 == count2, \
++            f"Inconsistent mincnt behavior for mincnt={mincnt_val}: " \
++            f"No C: {count1} hexbins, With C: {count2} hexbins"
++    
++    print("✓ All mincnt consistency tests passed!")
++
++
++def test_hexbin_mincnt_logic():
++    """Test the specific logic of mincnt parameter."""
++    np.random.seed(42)
++    
++    # Create sparse data to test mincnt logic
++    X = np.array([0, 0, 0, 1, 1, 2])  # 3 points at x=0, 2 at x=1, 1 at x=2
++    Y = np.array([0, 0, 1, 0, 1, 0])
++    Z = np.ones_like(X)
++    
++    extent = [-0.5, 2.5, -0.5, 1.5]
++    gridsize = (3, 2)
++    
++    # Test mincnt=1: should show hexbins with at least 1 point
++    fig, ax = plt.subplots()
++    collection1 = ax.hexbin(X, Y, mincnt=1, extent=extent, gridsize=gridsize)
++    count1 = len(collection1.get_offsets())
++    plt.close()
++    
++    # Test mincnt=2: should show hexbins with at least 2 points
++    fig, ax = plt.subplots()
++    collection2 = ax.hexbin(X, Y, mincnt=2, extent=extent, gridsize=gridsize)
++    count2 = len(collection2.get_offsets())
++    plt.close()
++    
++    # Test mincnt=3: should show hexbins with at least 3 points
++    fig, ax = plt.subplots()
++    collection3 = ax.hexbin(X, Y, mincnt=3, extent=extent, gridsize=gridsize)
++    count3 = len(collection3.get_offsets())
++    plt.close()
++    
++    # The key test is that higher mincnt should give fewer or equal hexbins
++    assert count1 >= count2 >= count3, \
++        f"mincnt logic broken: {count1} >= {count2} >= {count3} not satisfied"
++    
++    # Test with C parameter - should be identical
++    fig, ax = plt.subplots()
++    collection1_c = ax.hexbin(X, Y, C=Z, reduce_C_function=np.sum, mincnt=1, extent=extent, gridsize=gridsize)
++    count1_c = len(collection1_c.get_offsets())
++    plt.close()
++    
++    fig, ax = plt.subplots()
++    collection2_c = ax.hexbin(X, Y, C=Z, reduce_C_function=np.sum, mincnt=2, extent=extent, gridsize=gridsize)
++    count2_c = len(collection2_c.get_offsets())
++    plt.close()
++    
++    fig, ax = plt.subplots()
++    collection3_c = ax.hexbin(X, Y, C=Z, reduce_C_function=np.sum, mincnt=3, extent=extent, gridsize=gridsize)
++    count3_c = len(collection3_c.get_offsets())
++    plt.close()
++    
++    # With C parameter should give identical results
++    assert count1 == count1_c, f"mincnt=1: No C: {count1}, With C: {count1_c}"
++    assert count2 == count2_c, f"mincnt=2: No C: {count2}, With C: {count2_c}"
++    assert count3 == count3_c, f"mincnt=3: No C: {count3}, With C: {count3_c}"
++    
++    print("✓ mincnt logic test passed!")
++
++
++if __name__ == "__main__":
++    test_hexbin_mincnt_consistency()
++    test_hexbin_mincnt_logic()
++    print("✓ All tests passed!")
+diff --git a/test_pr_exact.py b/test_pr_exact.py
+new file mode 100644
+index 0000000000..1374188ff8
+--- /dev/null
++++ b/test_pr_exact.py
+@@ -0,0 +1,100 @@
++from matplotlib import pyplot
++import numpy as np
++
++np.random.seed(42)
++
++X, Y = np.random.multivariate_normal([0.0, 0.0], [[1.0, 0.1], [0.1, 1.0]], size=250).T
++#Z = (X ** 2 + Y ** 2)
++Z = np.ones_like(X)
++
++extent = [-3., 3., -3., 3.]  # doc: "Order of scalars is (left, right, bottom, top)"
++gridsize = (7, 7)  # doc: "int or (int, int), optional, default is 100"
++
++# #### no mincnt specified, no C argument
++fig, ax = pyplot.subplots(1, 1)
++collection1 = ax.hexbin(
++    X, Y,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")  # for contrast
++count1 = len(collection1.get_offsets())
++print(f"no mincnt specified, no C argument: {count1} hexbins")
++
++# #### mincnt=1 specified, no C argument
++fig, ax = pyplot.subplots(1, 1)
++collection2 = ax.hexbin(
++    X, Y,
++    mincnt=1,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++count2 = len(collection2.get_offsets())
++print(f"mincnt=1 specified, no C argument: {count2} hexbins")
++
++# #### no mincnt specified, C argument specified
++fig, ax = pyplot.subplots(1, 1)
++collection3 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++count3 = len(collection3.get_offsets())
++print(f"no mincnt specified, C argument specified: {count3} hexbins")
++
++# #### mincnt=1 specified, C argument specified
++fig, ax = pyplot.subplots(1, 1)
++collection4 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    mincnt=1,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++count4 = len(collection4.get_offsets())
++print(f"mincnt=1 specified, C argument specified: {count4} hexbins")
++
++# #### mincnt=0 specified, C argument specified
++fig, ax = pyplot.subplots(1, 1)
++collection5 = ax.hexbin(
++    X, Y,
++    C=Z,
++    reduce_C_function=np.sum,
++    mincnt=0,
++    extent=extent,
++    gridsize=gridsize,
++    linewidth=0.0,
++    cmap='Blues',
++)
++ax.set_facecolor("green")
++count5 = len(collection5.get_offsets())
++print(f"mincnt=0 specified, C argument specified: {count5} hexbins")
++
++pyplot.close('all')
++
++print("\n" + "="*60)
++print("VERIFICATION:")
++print("="*60)
++print("Before fix: Case 4 would show fewer hexbins than case 2")
++print("After fix: Both cases should show the same number of hexbins")
++print(f"Case 2 (mincnt=1, no C): {count2} hexbins")
++print(f"Case 4 (mincnt=1, with C): {count4} hexbins")
++
++if count2 == count4:
++    print("✓ SUCCESS: mincnt=1 behavior is now consistent!")
++else:
++    print(f"✗ FAILURE: Still inconsistent - {count2} vs {count4}")

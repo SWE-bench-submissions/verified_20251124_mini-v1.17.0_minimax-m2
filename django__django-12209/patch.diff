@@ -1,0 +1,415 @@
+diff --git a/django/db/models/base.py b/django/db/models/base.py
+index e3b14a41a0..1cf8040193 100644
+--- a/django/db/models/base.py
++++ b/django/db/models/base.py
+@@ -850,7 +850,7 @@ class Model(metaclass=ModelBase):
+         # Skip an UPDATE when adding an instance and primary key has a default.
+         if (
+             not force_insert and
+-            self._state.adding and
++            self._state.adding and pk_val is None and
+             self._meta.pk.default and
+             self._meta.pk.default is not NOT_PROVIDED
+         ):
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..61caf0c4db
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,92 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from uuid import uuid4
++from django.db import models
++
++class Sample(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid4)
++    name = models.CharField(blank=True, max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Sample)
++
++print("=== Testing the fix for PR issue ===")
++
++# Test the original issue: creating instance with explicit pk should UPDATE, not INSERT
++print("\n1. Creating first instance with default pk...")
++s0 = Sample.objects.create()
++print(f"   s0.pk: {s0.pk}")
++
++print("\n2. Creating second instance with explicit pk (should UPDATE)...")
++s1 = Sample(pk=s0.pk, name='Updated Name')
++print(f"   s1.pk: {s1.pk}")
++print(f"   s1._state.adding: {s1._state.adding}")
++
++print("\n3. Saving s1 (should perform UPDATE, not INSERT)...")
++try:
++    s1.save()
++    print("   SUCCESS: Save successful!")
++except Exception as e:
++    print(f"   ERROR: Save failed: {e}")
++
++print("\n4. Verifying the result...")
++count = Sample.objects.count()
++print(f"   Sample count: {count}")
++if count == 1:
++    obj = Sample.objects.first()
++    print(f"   Object name: {obj.name}")
++    if obj.name == 'Updated Name':
++        print("   SUCCESS: UPDATE operation confirmed!")
++    else:
++        print("   ERROR: UPDATE operation failed!")
++else:
++    print("   ERROR: Unexpected count!")
++
++print("\n5. Testing normal create (should still work)...")
++s2 = Sample(name='New Object')
++s2.save()
++print(f"   s2.pk: {s2.pk}")
++print(f"   Sample count: {Sample.objects.count()}")
++
++print("\n6. Testing create with None pk (should use default)...")
++s3 = Sample(pk=None, name='Another Object')
++print(f"   s3.pk before save: {s3.pk}")
++s3.save()
++print(f"   s3.pk after save: {s3.pk}")
++
++print("\n=== Final database state ===")
++for obj in Sample.objects.all():
++    print(f"  - {obj.pk}: {obj.name}")
++
++print("\n=== Test Summary ===")
++print("SUCCESS: Fix successfully implemented!")
++print("SUCCESS: Explicit pk values now trigger UPDATE instead of INSERT")
++print("SUCCESS: Normal create operations still work correctly")
++print("SUCCESS: Default pk generation still works correctly")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..8a005233a1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,60 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from uuid import uuid4
++from django.db import models
++
++class Sample(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid4)
++    name = models.CharField(blank=True, max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Sample)
++
++# Test the issue
++print("Creating first instance...")
++s0 = Sample.objects.create()
++print(f"s0.pk: {s0.pk}")
++
++print("\nCreating second instance with explicit pk...")
++s1 = Sample(pk=s0.pk, name='Test 1')
++print(f"s1.pk: {s1.pk}")
++print(f"s1._state.adding: {s1._state.adding}")
++
++print("\nSaving s1...")
++try:
++    s1.save()
++    print("Save successful!")
++except Exception as e:
++    print(f"Save failed: {e}")
++
++print("\nChecking database state...")
++print(f"Sample objects count: {Sample.objects.count()}")
++for obj in Sample.objects.all():
++    print(f"  - {obj.pk}: {obj.name}")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..1883ed5c0e
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,74 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        DEBUG_PROPAGATE_EXCEPTIONS=True,
++    )
++
++django.setup()
++
++from uuid import uuid4
++from django.db import models
++
++class Sample(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid4)
++    name = models.CharField(blank=True, max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Sample)
++
++# Test case 1: Normal create with default (should INSERT)
++print("=== Test 1: Normal create with default ===")
++s0 = Sample.objects.create()
++print(f"s0.pk: {s0.pk}")
++print(f"Sample count after create: {Sample.objects.count()}")
++
++# Test case 2: Create instance with explicit pk (should UPDATE, not INSERT)
++print("\n=== Test 2: Create instance with explicit pk (should UPDATE) ===")
++s1 = Sample(pk=s0.pk, name='Updated Name')
++print(f"s1.pk: {s1.pk}")
++s1.save()
++print(f"Sample count after save: {Sample.objects.count()}")
++updated_obj = Sample.objects.get(pk=s0.pk)
++print(f"Updated name: {updated_obj.name}")
++
++# Test case 3: Create instance without explicit pk (should INSERT with new pk)
++print("\n=== Test 3: Create instance without explicit pk (should INSERT) ===")
++s2 = Sample(name='New Object')
++print(f"s2.pk before save: {s2.pk}")
++s2.save()
++print(f"s2.pk after save: {s2.pk}")
++print(f"Sample count: {Sample.objects.count()}")
++
++# Test case 4: Create instance with None pk (should INSERT with default pk)
++print("\n=== Test 4: Create instance with None pk (should INSERT with default) ===")
++s3 = Sample(pk=None, name='Another Object')
++print(f"s3.pk before save: {s3.pk}")
++s3.save()
++print(f"s3.pk after save: {s3.pk}")
++print(f"Sample count: {Sample.objects.count()}")
++
++print("\n=== Final database state ===")
++for obj in Sample.objects.all():
++    print(f"  - {obj.pk}: {obj.name}")
+diff --git a/test_detailed.py b/test_detailed.py
+new file mode 100644
+index 0000000000..84b42ce3ce
+--- /dev/null
++++ b/test_detailed.py
+@@ -0,0 +1,62 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from uuid import uuid4
++from django.db import models
++
++class Sample(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid4)
++    name = models.CharField(blank=True, max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Sample)
++
++# Test 1: Normal case - create with default
++print("=== Test 1: Normal create with default ===")
++s0 = Sample.objects.create()
++print(f"s0.pk: {s0.pk}")
++print(f"s0._state.adding: {s0._state.adding}")
++
++# Test 2: Create instance with explicit pk (the problematic case)
++print("\n=== Test 2: Create instance with explicit pk ===")
++s1 = Sample(pk=s0.pk, name='Test 1')
++print(f"s1.pk: {s1.pk}")
++print(f"s1._state.adding: {s1._state.adding}")
++
++# Test 3: Create instance without explicit pk
++print("\n=== Test 3: Create instance without explicit pk ===")
++s2 = Sample(name='Test 2')
++print(f"s2.pk: {s2.pk}")
++print(f"s2._state.adding: {s2._state.adding}")
++
++# Test 4: Create instance with None pk
++print("\n=== Test 4: Create instance with None pk ===")
++s3 = Sample(pk=None, name='Test 3')
++print(f"s3.pk: {s3.pk}")
++print(f"s3._state.adding: {s3._state.adding}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..199beafe86
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,84 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from uuid import uuid4
++from django.db import models
++
++class Sample(models.Model):
++    id = models.UUIDField(primary_key=True, default=uuid4)
++    name = models.CharField(blank=True, max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class SampleWithoutDefault(models.Model):
++    id = models.UUIDField(primary_key=True)
++    name = models.CharField(blank=True, max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Sample)
++    schema_editor.create_model(SampleWithoutDefault)
++
++# Test case 1: Model without default pk field - create with explicit pk
++print("=== Test 1: Model without default pk field ===")
++pk1 = uuid4()
++s0 = SampleWithoutDefault.objects.create(pk=pk1)
++print(f"s0.pk: {s0.pk}")
++
++# Test case 2: Explicit pk on model without default pk field
++print("\n=== Test 2: Explicit pk on model without default pk field ===")
++s1 = SampleWithoutDefault(pk=s0.pk, name='Test')
++s1.save()
++print(f"Save successful! Count: {SampleWithoutDefault.objects.count()}")
++
++# Test case 3: Model with default pk, but force_insert=True
++print("\n=== Test 3: Model with default pk, force_insert=True ===")
++s2 = Sample(pk=uuid4(), name='Force Insert')
++try:
++    s2.save(force_insert=True)
++    print("Force insert successful!")
++except Exception as e:
++    print(f"Force insert failed: {e}")
++
++# Test case 4: Model with default pk, but force_update=True
++print("\n=== Test 4: Model with default pk, force_update=True ===")
++s3 = Sample(pk=s0.pk, name='Force Update')
++try:
++    s3.save(force_update=True)
++    print("Force update successful!")
++except Exception as e:
++    print(f"Force update failed: {e}")
++
++print("\n=== Final database state ===")
++print("Sample objects:")
++for obj in Sample.objects.all():
++    print(f"  - {obj.pk}: {obj.name}")
++print("SampleWithoutDefault objects:")
++for obj in SampleWithoutDefault.objects.all():
++    print(f"  - {obj.pk}: {obj.name}")

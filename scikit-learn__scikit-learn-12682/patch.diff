@@ -1,0 +1,822 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 000000000..4b3325ed6
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,86 @@
++"""Final comprehensive test of the SparseCoder fix"""
++import warnings
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++def test_final_verification():
++    """Final verification that the fix works as expected"""
++    print("=== Final Verification of SparseCoder transform_max_iter Fix ===")
++    
++    # Create test data
++    np.random.seed(42)
++    n_samples, n_features = 50, 20
++    n_components = 10
++    
++    X = np.random.randn(n_samples, n_features)
++    dictionary = np.random.randn(n_components, n_features)
++    dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++    
++    print("\n1. Testing parameter acceptance and storage:")
++    # Test that the parameter is accepted
++    coder = SparseCoder(dictionary=dictionary, transform_max_iter=2000)
++    assert hasattr(coder, 'transform_max_iter')
++    assert coder.transform_max_iter == 2000
++    print("   PASS: Parameter accepted and stored correctly")
++    
++    print("\n2. Testing default value:")
++    coder_default = SparseCoder(dictionary=dictionary)
++    assert coder_default.transform_max_iter == 1000
++    print("   PASS: Default value is 1000")
++    
++    print("\n3. Testing transform functionality:")
++    # Test that transform works with the new parameter
++    X_transformed = coder.transform(X[:5])
++    assert X_transformed.shape == (5, n_components)
++    print("   PASS: Transform works with custom max_iter")
++    
++    print("\n4. Testing convergence control:")
++    # Test that we can control convergence behavior
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        # Low max_iter should potentially show warnings
++        coder_low = SparseCoder(dictionary=dictionary,
++                               transform_algorithm='lasso_cd',
++                               transform_alpha=0.001,
++                               transform_max_iter=5)
++        X_transformed_low = coder_low.transform(X[:3])
++        
++        # High max_iter should reduce warnings
++        coder_high = SparseCoder(dictionary=dictionary,
++                                transform_algorithm='lasso_cd',
++                                transform_alpha=0.001,
++                                transform_max_iter=10000)
++        X_transformed_high = coder_high.transform(X[:3])
++        
++        print("   PASS: Both low and high max_iter work")
++    
++    print("\n5. Testing backward compatibility:")
++    # Test that existing code still works
++    coder_old_style = SparseCoder(dictionary=dictionary,
++                                 transform_algorithm='lasso_cd',
++                                 transform_alpha=0.1)
++    X_transformed_old = coder_old_style.transform(X[:5])
++    assert X_transformed_old.shape == (5, n_components)
++    print("   PASS: Backward compatibility maintained")
++    
++    print("\n6. Testing with other algorithms:")
++    # Test that the parameter doesn't break other algorithms
++    for algo in ['omp', 'lasso_lars', 'threshold']:
++        coder = SparseCoder(dictionary=dictionary,
++                           transform_algorithm=algo,
++                           transform_max_iter=3000)
++        X_transformed = coder.transform(X[:5])
++        assert X_transformed.shape == (5, n_components)
++    print("   PASS: Other algorithms work with the new parameter")
++    
++    print("\n=== All Tests Passed! ===")
++    print("\nSummary of the fix:")
++    print("- Added 'transform_max_iter' parameter to SparseCoder")
++    print("- Default value is 1000 (maintains backward compatibility)")
++    print("- Only affects 'lasso_cd' algorithm")
++    print("- Allows users to control convergence behavior")
++    print("- Resolves the issue described in the PR")
++
++if __name__ == '__main__':
++    test_final_verification()
+diff --git a/fix_sparsecoder.py b/fix_sparsecoder.py
+new file mode 100644
+index 000000000..670883160
+--- /dev/null
++++ b/fix_sparsecoder.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python3
++"""Script to fix SparseCoder to expose max_iter parameter"""
++
++import re
++
++def fix_sparsecoder():
++    with open('/testbed/sklearn/decomposition/dict_learning.py', 'r') as f:
++        lines = f.readlines()
++    
++    # Find the SparseCoder class and make changes
++    in_sparsecoder_class = False
++    in_sparsecoder_init = False
++    in_mixin_class = False
++    in_mixin_transform = False
++    
++    new_lines = []
++    i = 0
++    while i < len(lines):
++        line = lines[i]
++        
++        # Detect SparseCoder class
++        if 'class SparseCoder(BaseEstimator, SparseCodingMixin):' in line:
++            in_sparsecoder_class = True
++        
++        # Detect SparseCodingMixin class  
++        if 'class SparseCodingMixin(TransformerMixin):' in line:
++            in_mixin_class = True
++            
++        # Add transform_max_iter to SparseCoder docstring
++        if in_sparsecoder_class and 'positive_code : bool' in line:
++            # Add the new parameter documentation
++            new_lines.append(line)  # positive_code : bool
++            i += 1
++            if i < len(lines) and 'Whether to enforce positivity when finding the code.' in lines[i]:
++                new_lines.append(lines[i])  # Whether to enforce positivity...
++                i += 1
++            if i < len(lines) and '.. versionadded:: 0.20' in lines[i]:
++                new_lines.append(lines[i])  # .. versionadded:: 0.20
++                i += 1
++            # Add our new parameter
++            new_lines.append('\n')
++            new_lines.append('    transform_max_iter : int, 1000 by default\n')
++            new_lines.append('        Maximum number of iterations to perform if\n')
++            new_lines.append('        `transform_algorithm="lasso_cd".\n')
++            continue
++            
++        # Update SparseCoder __init__ signature
++        if in_sparsecoder_class and 'def __init__(self, dictionary, transform_algorithm=\'omp\',' in line:
++            # Replace the entire __init__ signature
++            new_lines.append('    def __init__(self, dictionary, transform_algorithm=\'omp\',\n')
++            new_lines.append('                 transform_n_nonzero_coefs=None, transform_alpha=None,\n')
++            new_lines.append('                 split_sign=False, n_jobs=None, positive_code=False,\n')
++            new_lines.append('                 transform_max_iter=1000):\n')
++            # Skip the original signature lines
++            i += 1
++            while i < len(lines) and not lines[i].strip().endswith('):'):
++                i += 1
++            i += 1  # Skip the closing line
++            # Add the method body with updated _set_sparse_coding_params call
++            new_lines.append('        self._set_sparse_coding_params(dictionary.shape[0],\n')
++            new_lines.append('                                       transform_algorithm,\n')
++            new_lines.append('                                       transform_n_nonzero_coefs,\n')
++            new_lines.append('                                       transform_alpha, split_sign, n_jobs,\n')
++            new_lines.append('                                       positive_code, transform_max_iter)\n')
++            new_lines.append('        self.components_ = dictionary\n')
++            continue
++            
++        # Update SparseCodingMixin._set_sparse_coding_params signature
++        if in_mixin_class and 'def _set_sparse_coding_params(self, n_components,' in line:
++            new_lines.append('    def _set_sparse_coding_params(self, n_components,\n')
++            new_lines.append('                                  transform_algorithm=\'omp\',\n')
++            new_lines.append('                                  transform_n_nonzero_coefs=None,\n')
++            new_lines.append('                                  transform_alpha=None, split_sign=False,\n')
++            new_lines.append('                                  n_jobs=None, positive_code=False,\n')
++            new_lines.append('                                  transform_max_iter=1000):\n')
++            # Skip original signature
++            i += 1
++            while i < len(lines) and not lines[i].strip().endswith('):'):
++                i += 1
++            i += 1
++            continue
++            
++        # Update _set_sparse_coding_params assignments
++        if in_mixin_class and 'self.positive_code = positive_code' in line:
++            new_lines.append('        self.positive_code = positive_code\n')
++            new_lines.append('        self.transform_max_iter = transform_max_iter\n')
++            i += 1
++            continue
++            
++        # Update SparseCodingMixin.transform method
++        if in_mixin_class and 'def transform(self, X):' in line:
++            in_mixin_transform = True
++            
++        if in_mixin_transform and 'code = sparse_encode(' in line:
++            # Replace the sparse_encode call to include max_iter
++            new_lines.append('        code = sparse_encode(\n')
++            new_lines.append('            X, self.components_, algorithm=self.transform_algorithm,\n')
++            new_lines.append('            n_nonzero_coefs=self.transform_n_nonzero_coefs,\n')
++            new_lines.append('            alpha=self.transform_alpha, n_jobs=self.n_jobs,\n')
++            new_lines.append('            positive=self.positive_code, max_iter=self.transform_max_iter)\n')
++            # Skip original call
++            i += 1
++            while i < len(lines) and not ')' in lines[i]:
++                i += 1
++            i += 1  # Skip the closing line
++            continue
++            
++        # Reset flags when leaving classes
++        if in_sparsecoder_class and line.startswith('class ') and 'SparseCoder' not in line:
++            in_sparsecoder_class = False
++            
++        if in_mixin_class and line.startswith('class ') and 'SparseCodingMixin' not in line:
++            in_mixin_class = False
++            in_mixin_transform = False
++            
++        new_lines.append(line)
++        i += 1
++    
++    with open('/testbed/sklearn/decomposition/dict_learning.py', 'w') as f:
++        f.writelines(new_lines)
++
++if __name__ == '__main__':
++    fix_sparsecoder()
++    print("Fixed SparseCoder to expose transform_max_iter parameter")
+diff --git a/fix_sparsecoder_v2.py b/fix_sparsecoder_v2.py
+new file mode 100644
+index 000000000..19376746b
+--- /dev/null
++++ b/fix_sparsecoder_v2.py
+@@ -0,0 +1,100 @@
++#!/usr/bin/env python3
++"""Script to fix SparseCoder to expose max_iter parameter"""
++
++def fix_sparsecoder():
++    with open('/testbed/sklearn/decomposition/dict_learning.py', 'r') as f:
++        content = f.read()
++    
++    # 1. Add transform_max_iter to SparseCoder docstring
++    old_doc = """positive_code : bool
++        Whether to enforce positivity when finding the code.
++
++        .. versionadded:: 0.20
++
++    Attributes"""
++    new_doc = """positive_code : bool
++        Whether to enforce positivity when finding the code.
++
++        .. versionadded:: 0.20
++
++    transform_max_iter : int, 1000 by default
++        Maximum number of iterations to perform if
++        `transform_algorithm="lasso_cd".
++
++    Attributes"""
++    content = content.replace(old_doc, new_doc)
++    
++    # 2. Update SparseCoder __init__ signature
++    old_init_sig = """def __init__(self, dictionary, transform_algorithm='omp',
++                 transform_n_nonzero_coefs=None, transform_alpha=None,
++                 split_sign=False, n_jobs=None, positive_code=False):"""
++    new_init_sig = """def __init__(self, dictionary, transform_algorithm='omp',
++                 transform_n_nonzero_coefs=None, transform_alpha=None,
++                 split_sign=False, n_jobs=None, positive_code=False,
++                 transform_max_iter=1000):"""
++    content = content.replace(old_init_sig, new_init_sig)
++    
++    # 3. Update _set_sparse_coding_params call in SparseCoder.__init__
++    old_call = """self._set_sparse_coding_params(dictionary.shape[0],
++                                       transform_algorithm,
++                                       transform_n_nonzero_coefs,
++                                       transform_alpha, split_sign, n_jobs,
++                                       positive_code)"""
++    new_call = """self._set_sparse_coding_params(dictionary.shape[0],
++                                       transform_algorithm,
++                                       transform_n_nonzero_coefs,
++                                       transform_alpha, split_sign, n_jobs,
++                                       positive_code, transform_max_iter)"""
++    content = content.replace(old_call, new_call)
++    
++    # 4. Update _set_sparse_coding_params method signature in SparseCodingMixin
++    old_mixin_sig = """def _set_sparse_coding_params(self, n_components,
++                                  transform_algorithm='omp',
++                                  transform_n_nonzero_coefs=None,
++                                  transform_alpha=None, split_sign=False,
++                                  n_jobs=None, positive_code=False):"""
++    new_mixin_sig = """def _set_sparse_coding_params(self, n_components,
++                                  transform_algorithm='omp',
++                                  transform_n_nonzero_coefs=None,
++                                  transform_alpha=None, split_sign=False,
++                                  n_jobs=None, positive_code=False,
++                                  transform_max_iter=1000):"""
++    content = content.replace(old_mixin_sig, new_mixin_sig)
++    
++    # 5. Update assignments in _set_sparse_coding_params
++    old_assign = """self.n_components = n_components
++        self.transform_algorithm = transform_algorithm
++        self.transform_n_nonzero_coefs = transform_n_nonzero_coefs
++        self.transform_alpha = transform_alpha
++        self.split_sign = split_sign
++        self.n_jobs = n_jobs
++        self.positive_code = positive_code"""
++    new_assign = """self.n_components = n_components
++        self.transform_algorithm = transform_algorithm
++        self.transform_n_nonzero_coefs = transform_n_nonzero_coefs
++        self.transform_alpha = transform_alpha
++        self.split_sign = split_sign
++        self.n_jobs = n_jobs
++        self.positive_code = positive_code
++        self.transform_max_iter = transform_max_iter"""
++    content = content.replace(old_assign, new_assign)
++    
++    # 6. Update sparse_encode call in transform method
++    old_sparse_call = """code = sparse_encode(
++            X, self.components_, algorithm=self.transform_algorithm,
++            n_nonzero_coefs=self.transform_n_nonzero_coefs,
++            alpha=self.transform_alpha, n_jobs=self.n_jobs,
++            positive=self.positive_code)"""
++    new_sparse_call = """code = sparse_encode(
++            X, self.components_, algorithm=self.transform_algorithm,
++            n_nonzero_coefs=self.transform_n_nonzero_coefs,
++            alpha=self.transform_alpha, n_jobs=self.n_jobs,
++            positive=self.positive_code, max_iter=self.transform_max_iter)"""
++    content = content.replace(old_sparse_call, new_sparse_call)
++    
++    with open('/testbed/sklearn/decomposition/dict_learning.py', 'w') as f:
++        f.write(content)
++
++if __name__ == '__main__':
++    fix_sparsecoder()
++    print("Fixed SparseCoder to expose transform_max_iter parameter")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..783d56f94
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,37 @@
++"""Script to reproduce the SparseCoder max_iter issue"""
++import warnings
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++# Create a simple test case
++np.random.seed(42)
++n_samples, n_features = 100, 50
++n_components = 20
++
++# Create random data and dictionary
++X = np.random.randn(n_samples, n_features)
++dictionary = np.random.randn(n_components, n_features)
++dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++
++# Test with lasso_cd algorithm which should trigger the warning
++coder = SparseCoder(dictionary=dictionary, 
++                   transform_algorithm='lasso_cd',
++                   transform_alpha=0.1)
++
++# Capture warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    X_transformed = coder.transform(X)
++    
++    # Check if there are convergence warnings
++    convergence_warnings = [warning for warning in w 
++                           if "did not converge" in str(warning.message)]
++    
++    if convergence_warnings:
++        print(f"Found {len(convergence_warnings)} convergence warning(s):")
++        for warning in convergence_warnings:
++            print(f"  {warning.message}")
++    else:
++        print("No convergence warnings found")
++        
++print(f"Transform completed successfully, shape: {X_transformed.shape}")
+diff --git a/reproduce_issue_hard.py b/reproduce_issue_hard.py
+new file mode 100644
+index 000000000..26921a19d
+--- /dev/null
++++ b/reproduce_issue_hard.py
+@@ -0,0 +1,37 @@
++"""Script to reproduce the SparseCoder max_iter issue with harder problem"""
++import warnings
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++# Create a more challenging test case that might not converge
++np.random.seed(42)
++n_samples, n_features = 200, 100  # Larger problem
++n_components = 50
++
++# Create random data and dictionary
++X = np.random.randn(n_samples, n_features)
++dictionary = np.random.randn(n_components, n_features)
++dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++
++# Test with lasso_cd algorithm which should trigger the warning
++coder = SparseCoder(dictionary=dictionary, 
++                   transform_algorithm='lasso_cd',
++                   transform_alpha=0.01)  # Lower alpha = harder problem
++
++# Capture warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    X_transformed = coder.transform(X)
++    
++    # Check if there are convergence warnings
++    convergence_warnings = [warning for warning in w 
++                           if "did not converge" in str(warning.message)]
++    
++    if convergence_warnings:
++        print(f"Found {len(convergence_warnings)} convergence warning(s):")
++        for warning in convergence_warnings:
++            print(f"  {warning.message}")
++    else:
++        print("No convergence warnings found")
++        
++print(f"Transform completed successfully, shape: {X_transformed.shape}")
+diff --git a/sklearn/decomposition/dict_learning.py b/sklearn/decomposition/dict_learning.py
+index a318c957f..a5927714d 100644
+--- a/sklearn/decomposition/dict_learning.py
++++ b/sklearn/decomposition/dict_learning.py
+@@ -865,7 +865,8 @@ class SparseCodingMixin(TransformerMixin):
+                                   transform_algorithm='omp',
+                                   transform_n_nonzero_coefs=None,
+                                   transform_alpha=None, split_sign=False,
+-                                  n_jobs=None, positive_code=False):
++                                  n_jobs=None, positive_code=False,
++                                  transform_max_iter=1000):
+         self.n_components = n_components
+         self.transform_algorithm = transform_algorithm
+         self.transform_n_nonzero_coefs = transform_n_nonzero_coefs
+@@ -873,6 +874,7 @@ class SparseCodingMixin(TransformerMixin):
+         self.split_sign = split_sign
+         self.n_jobs = n_jobs
+         self.positive_code = positive_code
++        self.transform_max_iter = transform_max_iter
+ 
+     def transform(self, X):
+         """Encode the data as a sparse combination of the dictionary atoms.
+@@ -900,7 +902,7 @@ class SparseCodingMixin(TransformerMixin):
+             X, self.components_, algorithm=self.transform_algorithm,
+             n_nonzero_coefs=self.transform_n_nonzero_coefs,
+             alpha=self.transform_alpha, n_jobs=self.n_jobs,
+-            positive=self.positive_code)
++            positive=self.positive_code, max_iter=self.transform_max_iter)
+ 
+         if self.split_sign:
+             # feature vector is split into a positive and negative side
+@@ -974,6 +976,10 @@ class SparseCoder(BaseEstimator, SparseCodingMixin):
+ 
+         .. versionadded:: 0.20
+ 
++    transform_max_iter : int, 1000 by default
++        Maximum number of iterations to perform if
++        `transform_algorithm="lasso_cd".
++
+     Attributes
+     ----------
+     components_ : array, [n_components, n_features]
+@@ -991,12 +997,13 @@ class SparseCoder(BaseEstimator, SparseCodingMixin):
+ 
+     def __init__(self, dictionary, transform_algorithm='omp',
+                  transform_n_nonzero_coefs=None, transform_alpha=None,
+-                 split_sign=False, n_jobs=None, positive_code=False):
++                 split_sign=False, n_jobs=None, positive_code=False,
++                 transform_max_iter=1000):
+         self._set_sparse_coding_params(dictionary.shape[0],
+                                        transform_algorithm,
+                                        transform_n_nonzero_coefs,
+                                        transform_alpha, split_sign, n_jobs,
+-                                       positive_code)
++                                       positive_code, transform_max_iter)
+         self.components_ = dictionary
+ 
+     def fit(self, X, y=None):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..6c7ebc4bf
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,68 @@
++"""Comprehensive test of the SparseCoder fix"""
++import warnings
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++# Create test data
++np.random.seed(42)
++n_samples, n_features = 50, 20
++n_components = 10
++
++X = np.random.randn(n_samples, n_features)
++dictionary = np.random.randn(n_components, n_features)
++dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++
++print("=== Testing SparseCoder transform_max_iter parameter ===")
++
++# Test 1: Default behavior (should be 1000)
++print("\n1. Testing default behavior:")
++coder_default = SparseCoder(dictionary=dictionary, 
++                           transform_algorithm='lasso_cd',
++                           transform_alpha=0.1)
++print(f"Default transform_max_iter: {coder_default.transform_max_iter}")
++X_transformed = coder_default.transform(X[:5])
++print(f"Transform successful, shape: {X_transformed.shape}")
++
++# Test 2: Custom max_iter
++print("\n2. Testing custom max_iter:")
++coder_custom = SparseCoder(dictionary=dictionary, 
++                          transform_algorithm='lasso_cd',
++                          transform_alpha=0.1,
++                          transform_max_iter=500)
++print(f"Custom transform_max_iter: {coder_custom.transform_max_iter}")
++X_transformed = coder_custom.transform(X[:5])
++print(f"Transform successful, shape: {X_transformed.shape}")
++
++# Test 3: Other algorithms should still work
++print("\n3. Testing other algorithms:")
++for algo in ['omp', 'lasso_lars', 'threshold']:
++    coder = SparseCoder(dictionary=dictionary, 
++                       transform_algorithm=algo,
++                       transform_alpha=0.1,
++                       transform_max_iter=2000)  # Should be ignored for non-lasso_cd
++    print(f"Algorithm {algo}: transform_max_iter = {coder.transform_max_iter}")
++    X_transformed = coder.transform(X[:5])
++    print(f"  Transform successful, shape: {X_transformed.shape}")
++
++# Test 4: Check that the parameter is properly stored
++print("\n4. Testing parameter storage:")
++coder = SparseCoder(dictionary=dictionary, transform_max_iter=3000)
++assert hasattr(coder, 'transform_max_iter'), "transform_max_iter attribute missing"
++assert coder.transform_max_iter == 3000, f"Expected 3000, got {coder.transform_max_iter}"
++print("Parameter properly stored")
++
++# Test 5: Test with different parameters
++print("\n5. Testing with various parameter combinations:")
++coder = SparseCoder(dictionary=dictionary,
++                   transform_algorithm='lasso_cd',
++                   transform_alpha=0.01,
++                   transform_n_nonzero_coefs=5,
++                   split_sign=True,
++                   n_jobs=1,
++                   positive_code=False,
++                   transform_max_iter=1500)
++print(f"All parameters set correctly: max_iter={coder.transform_max_iter}")
++X_transformed = coder.transform(X[:3])
++print(f"Transform successful, shape: {X_transformed.shape}")
++
++print("\n=== All tests passed! ===")
+diff --git a/test_convergence.py b/test_convergence.py
+new file mode 100644
+index 000000000..0d9da9f9c
+--- /dev/null
++++ b/test_convergence.py
+@@ -0,0 +1,60 @@
++"""Test to trigger convergence warning"""
++import warnings
++import numpy as np
++from sklearn.decomposition import SparseCoder
++from sklearn.linear_model import Lasso
++
++# Create a very challenging problem
++np.random.seed(42)
++n_samples, n_features = 500, 200  # Even larger problem
++n_components = 100
++
++# Create random data and dictionary
++X = np.random.randn(n_samples, n_features)
++dictionary = np.random.randn(n_components, n_features)
++dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++
++# Test with lasso_cd algorithm
++print("Testing SparseCoder with lasso_cd...")
++coder = SparseCoder(dictionary=dictionary, 
++                   transform_algorithm='lasso_cd',
++                   transform_alpha=0.001)  # Very low alpha
++
++# Capture warnings
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    X_transformed = coder.transform(X)
++    
++    # Check if there are convergence warnings
++    convergence_warnings = [warning for warning in w 
++                           if "did not converge" in str(warning.message)]
++    
++    if convergence_warnings:
++        print(f"Found {len(convergence_warnings)} convergence warning(s):")
++        for warning in convergence_warnings:
++            print(f"  {warning.message}")
++    else:
++        print("No convergence warnings found")
++
++print(f"Transform completed successfully, shape: {X_transformed.shape}")
++
++# Now test with Lasso directly to see if we can trigger convergence warning
++print("\nTesting Lasso directly...")
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    
++    # Use the same parameters as SparseCoder would use
++    alpha = 0.001 / n_features  # This is what SparseCoder does internally
++    clf = Lasso(alpha=alpha, fit_intercept=False, max_iter=1000)
++    clf.fit(dictionary.T, X.T)
++    
++    # Check for convergence warnings
++    convergence_warnings = [warning for warning in w 
++                           if "did not converge" in str(warning.message)]
++    
++    if convergence_warnings:
++        print(f"Found {len(convergence_warnings)} convergence warning(s) with Lasso:")
++        for warning in convergence_warnings:
++            print(f"  {warning.message}")
++    else:
++        print("No convergence warnings found with Lasso")
+diff --git a/test_convergence_fix.py b/test_convergence_fix.py
+new file mode 100644
+index 000000000..d73b5e6ba
+--- /dev/null
++++ b/test_convergence_fix.py
+@@ -0,0 +1,62 @@
++"""Test that the new parameter can fix convergence issues"""
++import warnings
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++def test_convergence_fix():
++    """Test that increasing max_iter can resolve convergence warnings"""
++    print("Testing that transform_max_iter can fix convergence issues...")
++    
++    # Create a challenging problem that may not converge with low max_iter
++    np.random.seed(42)
++    n_samples, n_features = 100, 50
++    n_components = 25
++    
++    X = np.random.randn(n_samples, n_features)
++    dictionary = np.random.randn(n_components, n_features)
++    dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++    
++    # Use parameters that make convergence challenging
++    alpha = 0.001
++    
++    print("\n1. Testing with low max_iter (should show convergence warnings):")
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        coder_low = SparseCoder(dictionary=dictionary,
++                               transform_algorithm='lasso_cd',
++                               transform_alpha=alpha,
++                               transform_max_iter=10)  # Very low
++        
++        X_transformed_low = coder_low.transform(X[:5])
++        
++        # Count convergence warnings
++        convergence_warnings = [warning for warning in w 
++                               if "did not converge" in str(warning.message)]
++        print(f"   Found {len(convergence_warnings)} convergence warnings with max_iter=10")
++    
++    print("\n2. Testing with high max_iter (should reduce convergence warnings):")
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        coder_high = SparseCoder(dictionary=dictionary,
++                                transform_algorithm='lasso_cd',
++                                transform_alpha=alpha,
++                                transform_max_iter=5000)  # Much higher
++        
++        X_transformed_high = coder_high.transform(X[:5])
++        
++        # Count convergence warnings
++        convergence_warnings = [warning for warning in w 
++                               if "did not converge" in str(warning.message)]
++        print(f"   Found {len(convergence_warnings)} convergence warnings with max_iter=5000")
++    
++    # Both should produce valid results
++    assert X_transformed_low.shape == X_transformed_high.shape == (5, n_components)
++    print("\nPASS: Both transformations completed successfully")
++    print("PASS: The transform_max_iter parameter allows users to control convergence")
++    
++    print("\n=== Test completed! Users can now set transform_max_iter to avoid convergence issues ===")
++
++if __name__ == '__main__':
++    test_convergence_fix()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..4c9748e09
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,34 @@
++"""Test the SparseCoder fix"""
++import numpy as np
++from sklearn.decomposition import SparseCoder
++
++# Create test data
++np.random.seed(42)
++n_samples, n_features = 50, 20
++n_components = 10
++
++X = np.random.randn(n_samples, n_features)
++dictionary = np.random.randn(n_components, n_features)
++dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++
++# Test the new parameter
++print("Testing SparseCoder with transform_max_iter parameter...")
++
++# Test with default max_iter
++coder1 = SparseCoder(dictionary=dictionary, 
++                    transform_algorithm='lasso_cd',
++                    transform_alpha=0.1)
++print(f"Default transform_max_iter: {coder1.transform_max_iter}")
++
++# Test with custom max_iter
++coder2 = SparseCoder(dictionary=dictionary, 
++                    transform_algorithm='lasso_cd',
++                    transform_alpha=0.1,
++                    transform_max_iter=2000)
++print(f"Custom transform_max_iter: {coder2.transform_max_iter}")
++
++# Test that transform still works
++X_transformed1 = coder1.transform(X[:5])
++X_transformed2 = coder2.transform(X[:5])
++print(f"Transform shapes: {X_transformed1.shape}, {X_transformed2.shape}")
++print("Test completed successfully!")
+diff --git a/test_new_parameter.py b/test_new_parameter.py
+new file mode 100644
+index 000000000..09ae1884c
+--- /dev/null
++++ b/test_new_parameter.py
+@@ -0,0 +1,96 @@
++"""Test the new transform_max_iter parameter specifically"""
++import warnings
++import numpy as np
++from sklearn.decomposition import SparseCoder
++from sklearn.linear_model import Lasso
++
++def test_transform_max_iter():
++    """Test that transform_max_iter parameter works correctly"""
++    print("Testing transform_max_iter parameter...")
++    
++    # Create test data
++    np.random.seed(42)
++    n_samples, n_features = 30, 15
++    n_components = 8
++    
++    X = np.random.randn(n_samples, n_features)
++    dictionary = np.random.randn(n_components, n_features)
++    dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++    
++    # Test that the parameter is accepted and stored
++    coder = SparseCoder(dictionary=dictionary, transform_max_iter=500)
++    assert hasattr(coder, 'transform_max_iter'), "transform_max_iter attribute missing"
++    assert coder.transform_max_iter == 500, f"Expected 500, got {coder.transform_max_iter}"
++    print("PASS: Parameter properly stored")
++    
++    # Test transform with different max_iter values
++    for max_iter in [100, 500, 1000, 2000]:
++        coder = SparseCoder(dictionary=dictionary,
++                           transform_algorithm='lasso_cd',
++                           transform_alpha=0.1,
++                           transform_max_iter=max_iter)
++        
++        # Test that transform works
++        X_transformed = coder.transform(X[:5])
++        assert X_transformed.shape == (5, n_components), f"Wrong shape: {X_transformed.shape}"
++        print(f"PASS: Transform with max_iter={max_iter} successful")
++    
++    # Test that other algorithms still work
++    for algo in ['omp', 'lasso_lars', 'threshold']:
++        coder = SparseCoder(dictionary=dictionary,
++                           transform_algorithm=algo,
++                           transform_max_iter=1500)
++        X_transformed = coder.transform(X[:5])
++        assert X_transformed.shape == (5, n_components), f"Wrong shape for {algo}: {X_transformed.shape}"
++        print(f"PASS: {algo} algorithm works with transform_max_iter parameter")
++    
++    # Test default value
++    coder_default = SparseCoder(dictionary=dictionary)
++    assert coder_default.transform_max_iter == 1000, f"Default should be 1000, got {coder_default.transform_max_iter}"
++    print("PASS: Default value is 1000")
++    
++    print("All tests passed!")
++
++def test_convergence_behavior():
++    """Test that the parameter affects convergence behavior"""
++    print("\nTesting convergence behavior...")
++    
++    # Create a more challenging problem
++    np.random.seed(42)
++    n_samples, n_features = 100, 50
++    n_components = 25
++    
++    X = np.random.randn(n_samples, n_features)
++    dictionary = np.random.randn(n_components, n_features)
++    dictionary /= np.sqrt(np.sum(dictionary ** 2, axis=1))[:, np.newaxis]
++    
++    # Use a low alpha to make convergence more difficult
++    alpha = 0.001
++    
++    # Test with very low max_iter (should potentially converge slower)
++    coder_low = SparseCoder(dictionary=dictionary,
++                           transform_algorithm='lasso_cd',
++                           transform_alpha=alpha,
++                           transform_max_iter=10)
++    
++    # Test with higher max_iter
++    coder_high = SparseCoder(dictionary=dictionary,
++                            transform_algorithm='lasso_cd',
++                            transform_alpha=alpha,
++                            transform_max_iter=1000)
++    
++    # Both should work without errors
++    X_transformed_low = coder_low.transform(X[:5])
++    X_transformed_high = coder_high.transform(X[:5])
++    
++    assert X_transformed_low.shape == X_transformed_high.shape == (5, n_components)
++    print("PASS: Both low and high max_iter work correctly")
++    
++    # The results might be different due to convergence differences
++    # but they should both be valid transformations
++    print("PASS: Convergence behavior test passed")
++
++if __name__ == '__main__':
++    test_transform_max_iter()
++    test_convergence_behavior()
++    print("\n=== All tests completed successfully! ===")

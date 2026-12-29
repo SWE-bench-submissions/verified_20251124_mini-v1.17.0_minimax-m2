@@ -1,0 +1,1714 @@
+diff --git a/astropy/wcs/wcsapi/wrappers/sliced_wcs.py b/astropy/wcs/wcsapi/wrappers/sliced_wcs.py
+index d7605b078c..882535bd2b 100644
+--- a/astropy/wcs/wcsapi/wrappers/sliced_wcs.py
++++ b/astropy/wcs/wcsapi/wrappers/sliced_wcs.py
+@@ -251,7 +251,43 @@ class SlicedLowLevelWCS(BaseWCSWrapper):
+                 iworld_curr += 1
+                 world_arrays_new.append(world_arrays[iworld_curr])
+             else:
+-                world_arrays_new.append(1.)
++                # For dropped world dimensions, we need to determine the correct
++                # world coordinate based on the slice. For integer slices, we use
++                # the pixel-to-world conversion at that specific pixel index.
++                # For range slices, we use the reference value (CRVAL).
++                dropped_world_coord = None
++                
++                # Check if this world dimension corresponds to an integer pixel slice
++                for ipixel in range(self._wcs.pixel_n_dim):
++                    if (self._wcs.world_n_dim > ipixel and 
++                        self._wcs.axis_correlation_matrix[iworld, ipixel] and
++                        isinstance(self._slices_pixel[ipixel], numbers.Integral)):
++                        
++                        # For coupled dimensions with integer slice, find the world coordinate
++                        # at that pixel index using the reference pixel coordinates
++                        # for the other dimensions
++                        pixel_coords = []
++                        for jpixel in range(self._wcs.pixel_n_dim):
++                            if jpixel == ipixel:
++                                pixel_coords.append(self._slices_pixel[jpixel])
++                            else:
++                                # Use the reference pixel coordinate (CRPIX) for non-sliced dimensions
++                                pixel_coords.append(self._wcs.wcs.crpix[jpixel])
++                        
++                        # Calculate the world coordinate at this pixel position
++                        try:
++                            world_coords_at_slice = self._wcs.pixel_to_world_values(*pixel_coords)
++                            dropped_world_coord = world_coords_at_slice[iworld]
++                        except:
++                            # Fallback to CRVAL if pixel_to_world_values fails
++                            dropped_world_coord = self._wcs.wcs.crval[iworld]
++                        break
++                
++                if dropped_world_coord is None:
++                    # No integer slice found for this world dimension, use CRVAL
++                    dropped_world_coord = self._wcs.wcs.crval[iworld]
++                
++                world_arrays_new.append(dropped_world_coord)
+ 
+         world_arrays_new = np.broadcast_arrays(*world_arrays_new)
+         pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
+diff --git a/astropy/wcs/wcsapi/wrappers/sliced_wcs.py.backup b/astropy/wcs/wcsapi/wrappers/sliced_wcs.py.backup
+new file mode 100644
+index 0000000000..d7605b078c
+--- /dev/null
++++ b/astropy/wcs/wcsapi/wrappers/sliced_wcs.py.backup
+@@ -0,0 +1,308 @@
++import numbers
++from collections import defaultdict
++
++import numpy as np
++
++from astropy.utils import isiterable
++from astropy.utils.decorators import lazyproperty
++
++from ..low_level_api import BaseLowLevelWCS
++from .base import BaseWCSWrapper
++
++__all__ = ['sanitize_slices', 'SlicedLowLevelWCS']
++
++
++def sanitize_slices(slices, ndim):
++    """
++    Given a slice as input sanitise it to an easier to parse format.format
++
++    This function returns a list ``ndim`` long containing slice objects (or ints).
++    """
++
++    if not isinstance(slices, (tuple, list)):  # We just have a single int
++        slices = (slices,)
++
++    if len(slices) > ndim:
++        raise ValueError(
++            f"The dimensionality of the specified slice {slices} can not be greater "
++            f"than the dimensionality ({ndim}) of the wcs.")
++
++    if any(isiterable(s) for s in slices):
++        raise IndexError("This slice is invalid, only integer or range slices are supported.")
++
++    slices = list(slices)
++
++    if Ellipsis in slices:
++        if slices.count(Ellipsis) > 1:
++            raise IndexError("an index can only have a single ellipsis ('...')")
++
++        # Replace the Ellipsis with the correct number of slice(None)s
++        e_ind = slices.index(Ellipsis)
++        slices.remove(Ellipsis)
++        n_e = ndim - len(slices)
++        for i in range(n_e):
++            ind = e_ind + i
++            slices.insert(ind, slice(None))
++
++    for i in range(ndim):
++        if i < len(slices):
++            slc = slices[i]
++            if isinstance(slc, slice):
++                if slc.step and slc.step != 1:
++                    raise IndexError("Slicing WCS with a step is not supported.")
++            elif not isinstance(slc, numbers.Integral):
++                raise IndexError("Only integer or range slices are accepted.")
++        else:
++            slices.append(slice(None))
++
++    return slices
++
++
++def combine_slices(slice1, slice2):
++    """
++    Given two slices that can be applied to a 1-d array, find the resulting
++    slice that corresponds to the combination of both slices. We assume that
++    slice2 can be an integer, but slice1 cannot.
++    """
++
++    if isinstance(slice1, slice) and slice1.step is not None:
++        raise ValueError('Only slices with steps of 1 are supported')
++
++    if isinstance(slice2, slice) and slice2.step is not None:
++        raise ValueError('Only slices with steps of 1 are supported')
++
++    if isinstance(slice2, numbers.Integral):
++        if slice1.start is None:
++            return slice2
++        else:
++            return slice2 + slice1.start
++
++    if slice1.start is None:
++        if slice1.stop is None:
++            return slice2
++        else:
++            if slice2.stop is None:
++                return slice(slice2.start, slice1.stop)
++            else:
++                return slice(slice2.start, min(slice1.stop, slice2.stop))
++    else:
++        if slice2.start is None:
++            start = slice1.start
++        else:
++            start = slice1.start + slice2.start
++        if slice2.stop is None:
++            stop = slice1.stop
++        else:
++            if slice1.start is None:
++                stop = slice2.stop
++            else:
++                stop = slice2.stop + slice1.start
++            if slice1.stop is not None:
++                stop = min(slice1.stop, stop)
++    return slice(start, stop)
++
++
++class SlicedLowLevelWCS(BaseWCSWrapper):
++    """
++    A Low Level WCS wrapper which applies an array slice to a WCS.
++
++    This class does not modify the underlying WCS object and can therefore drop
++    coupled dimensions as it stores which pixel and world dimensions have been
++    sliced out (or modified) in the underlying WCS and returns the modified
++    results on all the Low Level WCS methods.
++
++    Parameters
++    ----------
++    wcs : `~astropy.wcs.wcsapi.BaseLowLevelWCS`
++        The WCS to slice.
++    slices : `slice` or `tuple` or `int`
++        A valid array slice to apply to the WCS.
++
++    """
++    def __init__(self, wcs, slices):
++
++        slices = sanitize_slices(slices, wcs.pixel_n_dim)
++
++        if isinstance(wcs, SlicedLowLevelWCS):
++            # Here we combine the current slices with the previous slices
++            # to avoid ending up with many nested WCSes
++            self._wcs = wcs._wcs
++            slices_original = wcs._slices_array.copy()
++            for ipixel in range(wcs.pixel_n_dim):
++                ipixel_orig = wcs._wcs.pixel_n_dim - 1 - wcs._pixel_keep[ipixel]
++                ipixel_new = wcs.pixel_n_dim - 1 - ipixel
++                slices_original[ipixel_orig] = combine_slices(slices_original[ipixel_orig],
++                                                              slices[ipixel_new])
++            self._slices_array = slices_original
++        else:
++            self._wcs = wcs
++            self._slices_array = slices
++
++        self._slices_pixel = self._slices_array[::-1]
++
++        # figure out which pixel dimensions have been kept, then use axis correlation
++        # matrix to figure out which world dims are kept
++        self._pixel_keep = np.nonzero([not isinstance(self._slices_pixel[ip], numbers.Integral)
++                                       for ip in range(self._wcs.pixel_n_dim)])[0]
++
++        # axis_correlation_matrix[world, pixel]
++        self._world_keep = np.nonzero(
++            self._wcs.axis_correlation_matrix[:, self._pixel_keep].any(axis=1))[0]
++
++        if len(self._pixel_keep) == 0 or len(self._world_keep) == 0:
++            raise ValueError("Cannot slice WCS: the resulting WCS should have "
++                             "at least one pixel and one world dimension.")
++
++    @lazyproperty
++    def dropped_world_dimensions(self):
++        """
++        Information describing the dropped world dimensions.
++        """
++        world_coords = self._pixel_to_world_values_all(*[0]*len(self._pixel_keep))
++        dropped_info = defaultdict(list)
++
++        for i in range(self._wcs.world_n_dim):
++
++            if i in self._world_keep:
++                continue
++
++            if "world_axis_object_classes" not in dropped_info:
++                dropped_info["world_axis_object_classes"] = dict()
++
++            wao_classes = self._wcs.world_axis_object_classes
++            wao_components = self._wcs.world_axis_object_components
++
++            dropped_info["value"].append(world_coords[i])
++            dropped_info["world_axis_names"].append(self._wcs.world_axis_names[i])
++            dropped_info["world_axis_physical_types"].append(self._wcs.world_axis_physical_types[i])
++            dropped_info["world_axis_units"].append(self._wcs.world_axis_units[i])
++            dropped_info["world_axis_object_components"].append(wao_components[i])
++            dropped_info["world_axis_object_classes"].update(dict(
++                filter(
++                    lambda x: x[0] == wao_components[i][0], wao_classes.items()
++                )
++            ))
++            dropped_info["serialized_classes"] = self.serialized_classes
++        return dict(dropped_info)
++
++    @property
++    def pixel_n_dim(self):
++        return len(self._pixel_keep)
++
++    @property
++    def world_n_dim(self):
++        return len(self._world_keep)
++
++    @property
++    def world_axis_physical_types(self):
++        return [self._wcs.world_axis_physical_types[i] for i in self._world_keep]
++
++    @property
++    def world_axis_units(self):
++        return [self._wcs.world_axis_units[i] for i in self._world_keep]
++
++    @property
++    def pixel_axis_names(self):
++        return [self._wcs.pixel_axis_names[i] for i in self._pixel_keep]
++
++    @property
++    def world_axis_names(self):
++        return [self._wcs.world_axis_names[i] for i in self._world_keep]
++
++    def _pixel_to_world_values_all(self, *pixel_arrays):
++        pixel_arrays = tuple(map(np.asanyarray, pixel_arrays))
++        pixel_arrays_new = []
++        ipix_curr = -1
++        for ipix in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipix], numbers.Integral):
++                pixel_arrays_new.append(self._slices_pixel[ipix])
++            else:
++                ipix_curr += 1
++                if self._slices_pixel[ipix].start is not None:
++                    pixel_arrays_new.append(pixel_arrays[ipix_curr] + self._slices_pixel[ipix].start)
++                else:
++                    pixel_arrays_new.append(pixel_arrays[ipix_curr])
++
++        pixel_arrays_new = np.broadcast_arrays(*pixel_arrays_new)
++        return self._wcs.pixel_to_world_values(*pixel_arrays_new)
++
++    def pixel_to_world_values(self, *pixel_arrays):
++        world_arrays = self._pixel_to_world_values_all(*pixel_arrays)
++
++        # Detect the case of a length 0 array
++        if isinstance(world_arrays, np.ndarray) and not world_arrays.shape:
++            return world_arrays
++
++        if self._wcs.world_n_dim > 1:
++            # Select the dimensions of the original WCS we are keeping.
++            world_arrays = [world_arrays[iw] for iw in self._world_keep]
++            # If there is only one world dimension (after slicing) we shouldn't return a tuple.
++            if self.world_n_dim == 1:
++                world_arrays = world_arrays[0]
++
++        return world_arrays
++
++    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                world_arrays_new.append(1.)
++
++        world_arrays_new = np.broadcast_arrays(*world_arrays_new)
++        pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
++
++        for ipixel in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipixel], slice) and self._slices_pixel[ipixel].start is not None:
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel].start
++
++        # Detect the case of a length 0 array
++        if isinstance(pixel_arrays, np.ndarray) and not pixel_arrays.shape:
++            return pixel_arrays
++        pixel = tuple(pixel_arrays[ip] for ip in self._pixel_keep)
++        if self.pixel_n_dim == 1 and self._wcs.pixel_n_dim > 1:
++            pixel = pixel[0]
++        return pixel
++
++    @property
++    def world_axis_object_components(self):
++        return [self._wcs.world_axis_object_components[idx] for idx in self._world_keep]
++
++    @property
++    def world_axis_object_classes(self):
++        keys_keep = [item[0] for item in self.world_axis_object_components]
++        return dict([item for item in self._wcs.world_axis_object_classes.items() if item[0] in keys_keep])
++
++    @property
++    def array_shape(self):
++        if self._wcs.array_shape:
++            return np.broadcast_to(0, self._wcs.array_shape)[tuple(self._slices_array)].shape
++
++    @property
++    def pixel_shape(self):
++        if self.array_shape:
++            return tuple(self.array_shape[::-1])
++
++    @property
++    def pixel_bounds(self):
++        if self._wcs.pixel_bounds is None:
++            return
++
++        bounds = []
++        for idx in self._pixel_keep:
++            if self._slices_pixel[idx].start is None:
++                bounds.append(self._wcs.pixel_bounds[idx])
++            else:
++                imin, imax = self._wcs.pixel_bounds[idx]
++                start = self._slices_pixel[idx].start
++                bounds.append((imin - start, imax - start))
++
++        return tuple(bounds)
++
++    @property
++    def axis_correlation_matrix(self):
++        return self._wcs.axis_correlation_matrix[self._world_keep][:, self._pixel_keep]
+diff --git a/check_reference_values.py b/check_reference_values.py
+new file mode 100644
+index 0000000000..f870f73a1a
+--- /dev/null
++++ b/check_reference_values.py
+@@ -0,0 +1,48 @@
++import numpy as np
++import astropy.wcs
++
++# Let's create a test case based on the original issue
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("Available properties for getting reference values:")
++print(f"wcs.crval: {fits_wcs.wcs.crval}")
++print(f"wcs.crpix: {fits_wcs.wcs.crpix}")
++
++# Check if there's a property for reference values
++print(f"Has 'reference_values' attribute: {hasattr(fits_wcs, 'reference_values')}")
++print(f"Has 'crval' attribute: {hasattr(fits_wcs, 'crval')}")
++
++# Let's see what the low-level API provides
++print(f"Low level API properties:")
++for attr in ['world_axis_reference_values', 'pixel_axis_reference_values']:
++    if hasattr(fits_wcs, attr):
++        print(f"  {attr}: {getattr(fits_wcs, attr)}")
++    else:
++        print(f"  {attr}: Not available")
+diff --git a/check_wcs_attributes.py b/check_wcs_attributes.py
+new file mode 100644
+index 0000000000..77fb5441c1
+--- /dev/null
++++ b/check_wcs_attributes.py
+@@ -0,0 +1,41 @@
++import astropy.wcs
++
++# Test with a simple 3D WCS
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': 50.5,
++    'CRPIX2': 13.0,
++    'CRPIX3': 1.0,
++    'PC1_1': 1.0,
++    'PC2_2': 1.0,
++    'PC3_3': 1.0,
++    'CDELT1': 0.1,
++    'CDELT2': 0.1,
++    'CDELT3': 0.01,
++    'CUNIT1': 'deg',
++    'CUNIT2': 'deg',
++    'CUNIT3': 'Hz',
++    'CTYPE1': 'RA---TAN',
++    'CTYPE2': 'DEC--TAN',
++    'CTYPE3': 'FREQ',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1e9,
++}
++
++w = astropy.wcs.WCS(header=wcs_header)
++
++print("Checking for reference value access:")
++print(f"Has wcs attribute: {hasattr(w, 'wcs')}")
++if hasattr(w, 'wcs'):
++    print(f"w.wcs.crval: {w.wcs.crval}")
++    print(f"w.wcs.crpix: {w.wcs.crpix}")
++    
++# Check if we can access the underlying attributes directly
++try:
++    print(f"w.world_axis_reference_values: {w.world_axis_reference_values}")
++except AttributeError as e:
++    print(f"No world_axis_reference_values: {e}")
++
++# Let's see what attributes are available
++print(f"Available attributes: {[x for x in dir(w) if 'axis' in x.lower()]}")
+diff --git a/check_wcs_ref_values.py b/check_wcs_ref_values.py
+new file mode 100644
+index 0000000000..8646613ee2
+--- /dev/null
++++ b/check_wcs_ref_values.py
+@@ -0,0 +1,47 @@
++import numpy as np
++import astropy.wcs
++
++# Let's create a test case based on the original issue
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("Checking how to get reference values:")
++print(f"fits_wcs.wcs.crval: {fits_wcs.wcs.crval}")
++print(f"fits_wcs.wcs.crpix: {fits_wcs.wcs.crpix}")
++
++# Check if we can access this through the low-level API
++print(f"Type of fits_wcs: {type(fits_wcs)}")
++print(f"Is it a low-level WCS? {hasattr(fits_wcs, 'pixel_n_dim')}")
++
++# Let's see if we can access the reference values through the wcs attribute
++print(f"Has wcs attribute: {hasattr(fits_wcs, 'wcs')}")
++if hasattr(fits_wcs, 'wcs'):
++    print(f"wcs.crval: {fits_wcs.wcs.crval}")
++    print(f"wcs.cdelt: {fits_wcs.wcs.cdelt}")
++    print(f"wcs.crpix: {fits_wcs.wcs.crpix}")
+diff --git a/debug_integer_slice.py b/debug_integer_slice.py
+new file mode 100644
+index 0000000000..9a0c32f8ae
+--- /dev/null
++++ b/debug_integer_slice.py
+@@ -0,0 +1,108 @@
++import numpy as np
++import astropy.wcs
++import numbers
++
++# Original issue case
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("=== Understanding Integer Slices ===")
++
++# Test what happens when we slice at index 1
++ll_sliced_wcs_1 = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 1)
++print(f"Slice at index 1:")
++print(f"  _slices_array: {ll_sliced_wcs_1._slices_array}")
++print(f"  _slices_pixel: {ll_sliced_wcs_1._slices_pixel}")
++print(f"  _pixel_keep: {ll_sliced_wcs_1._pixel_keep}")
++
++# The sliced WCS should have pixel coordinates (x, y) that correspond to 
++# original WCS coordinates (x, y, 1)
++# So if we want pixel (49.5, 12.0) in the sliced WCS, that should correspond
++# to pixel (49.5, 12.0, 1) in the original WCS
++
++px_sliced, py_sliced = 49.5, 12.0
++px_orig, py_orig, pz_orig = 49.5, 12.0, 1.0
++
++print(f"\nTesting coordinate correspondence:")
++print(f"  Sliced WCS pixel: ({px_sliced}, {py_sliced})")
++print(f"  Should correspond to original WCS pixel: ({px_orig}, {py_orig}, {pz_orig})")
++
++# Test this correspondence
++result_sliced = fits_wcs.pixel_to_world(px_orig, py_orig, pz_orig)
++print(f"  Original WCS pixel_to_world: {result_sliced}")
++
++result_orig = fits_wcs.world_to_pixel(result_sliced[0], result_sliced[1], result_sliced[2])
++print(f"  Original WCS world_to_pixel: {result_orig}")
++
++# Now test the sliced WCS
++hl_sliced_wcs_1 = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs_1)
++result_sliced_p2w = hl_sliced_wcs_1.pixel_to_world(px_sliced, py_sliced)
++print(f"  Sliced WCS pixel_to_world: {result_sliced_p2w}")
++
++result_sliced_w2p = hl_sliced_wcs_1.world_to_pixel(*result_sliced_p2w)
++print(f"  Sliced WCS world_to_pixel: {result_sliced_w2p}")
++
++print(f"\nExpected sliced WCS world_to_pixel result: ({px_sliced}, {py_sliced})")
++print(f"Actual sliced WCS world_to_pixel result: {result_sliced_w2p}")
++
++# Let's also test what happens if we manually call the low-level method
++print(f"\n=== Manual low-level test ===")
++world_arrays = [result_sliced_p2w[0].value, result_sliced_p2w[1].value]
++print(f"Input world arrays: {world_arrays}")
++
++# This is what the current implementation does:
++world_arrays_new = []
++iworld_curr = -1
++for iworld in range(fits_wcs.world_n_dim):
++    if iworld in ll_sliced_wcs_1._world_keep:
++        iworld_curr += 1
++        world_arrays_new.append(world_arrays[iworld_curr])
++    else:
++        world_arrays_new.append(fits_wcs.wcs.crval[iworld])
++
++print(f"World arrays after padding: {world_arrays_new}")
++
++# Call original WCS
++pixel_arrays = list(fits_wcs.world_to_pixel_values(*world_arrays_new))
++print(f"Pixel arrays from original WCS: {pixel_arrays}")
++
++# Apply corrections
++for ipixel in range(fits_wcs.pixel_n_dim):
++    if isinstance(ll_sliced_wcs_1._slices_pixel[ipixel], slice) and ll_sliced_wcs_1._slices_pixel[ipixel].start is not None:
++        pixel_arrays[ipixel] -= ll_sliced_wcs_1._slices_pixel[ipixel].start
++        print(f"  Applied range slice correction to pixel {ipixel}: {pixel_arrays[ipixel]}")
++    elif isinstance(ll_sliced_wcs_1._slices_pixel[ipixel], numbers.Integral):
++        pixel_arrays[ipixel] -= ll_sliced_wcs_1._slices_pixel[ipixel]
++        print(f"  Applied integer slice correction to pixel {ipixel}: {pixel_arrays[ipixel]}")
++
++print(f"Pixel arrays after corrections: {pixel_arrays}")
++
++# Select kept dimensions
++pixel_result = tuple(pixel_arrays[ip] for ip in ll_sliced_wcs_1._pixel_keep)
++print(f"Final result: {pixel_result}")
+diff --git a/debug_integer_slice_new.py b/debug_integer_slice_new.py
+new file mode 100644
+index 0000000000..52f3eaac15
+--- /dev/null
++++ b/debug_integer_slice_new.py
+@@ -0,0 +1,104 @@
++import numpy as np
++import astropy.wcs
++import numbers
++
++# Original issue case
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("=== Understanding Integer Slices ===")
++
++# Test what happens when we slice at index 1
++ll_sliced_wcs_1 = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 1)
++print(f"Slice at index 1:")
++print(f"  _slices_array: {ll_sliced_wcs_1._slices_array}")
++print(f"  _slices_pixel: {ll_sliced_wcs_1._slices_pixel}")
++print(f"  _pixel_keep: {ll_sliced_wcs_1._pixel_keep}")
++
++px_sliced, py_sliced = 49.5, 12.0
++
++print(f"\nTesting coordinate correspondence:")
++print(f"  Sliced WCS pixel: ({px_sliced}, {py_sliced})")
++
++# Now test the sliced WCS
++hl_sliced_wcs_1 = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs_1)
++result_sliced_p2w = hl_sliced_wcs_1.pixel_to_world(px_sliced, py_sliced)
++print(f"  Sliced WCS pixel_to_world: {result_sliced_p2w}")
++
++result_sliced_w2p = hl_sliced_wcs_1.world_to_pixel(*result_sliced_p2w)
++print(f"  Sliced WCS world_to_pixel: {result_sliced_w2p}")
++
++print(f"\nExpected sliced WCS world_to_pixel result: ({px_sliced}, {py_sliced})")
++print(f"Actual sliced WCS world_to_pixel result: {result_sliced_w2p}")
++
++# Let's also test what happens if we manually call the low-level method
++print(f"\n=== Manual low-level test with NEW logic ===")
++world_arrays = [result_sliced_p2w[0].value, result_sliced_p2w[1].value]
++print(f"Input world arrays: {world_arrays}")
++
++# This is what the NEW implementation does:
++world_arrays_new = []
++iworld_curr = -1
++for iworld in range(fits_wcs.world_n_dim):
++    if iworld in ll_sliced_wcs_1._world_keep:
++        iworld_curr += 1
++        world_arrays_new.append(world_arrays[iworld_curr])
++    else:
++        world_arrays_new.append(fits_wcs.wcs.crval[iworld])
++
++print(f"World arrays after padding: {world_arrays_new}")
++
++# Call original WCS
++pixel_arrays = list(fits_wcs.world_to_pixel_values(*world_arrays_new))
++print(f"Pixel arrays from original WCS: {pixel_arrays}")
++
++# Apply corrections (NEW logic - no correction for integer slices)
++for ipixel in range(fits_wcs.pixel_n_dim):
++    if isinstance(ll_sliced_wcs_1._slices_pixel[ipixel], slice) and ll_sliced_wcs_1._slices_pixel[ipixel].start is not None:
++        pixel_arrays[ipixel] -= ll_sliced_wcs_1._slices_pixel[ipixel].start
++        print(f"  Applied range slice correction to pixel {ipixel}: {pixel_arrays[ipixel]}")
++    elif isinstance(ll_sliced_wcs_1._slices_pixel[ipixel], numbers.Integral):
++        print(f"  Integer slice at pixel {ipixel}: {ll_sliced_wcs_1._slices_pixel[ipixel]} - NO CORRECTION APPLIED")
++
++print(f"Pixel arrays after corrections: {pixel_arrays}")
++
++# Select kept dimensions
++pixel_result = tuple(pixel_arrays[ip] for ip in ll_sliced_wcs_1._pixel_keep)
++print(f"Final result: {pixel_result}")
++
++# Let's also test what the correct world coordinates should be
++print(f"\n=== Finding the correct world coordinates ===")
++# If we want pixel (49.5, 12.0) in the sliced WCS to correspond to pixel (49.5, 12.0, 1) in the original WCS
++px_orig, py_orig, pz_orig = 49.5, 12.0, 1.0
++correct_world = fits_wcs.pixel_to_world(px_orig, py_orig, pz_orig)
++print(f"Correct world coordinates for pixel ({px_orig}, {py_orig}, {pz_orig}): {correct_world}")
++
++# Test what pixel we get when we use these world coordinates
++correct_pixel = fits_wcs.world_to_pixel(correct_world[0], correct_world[1], correct_world[2])
++print(f"Pixel coordinates from correct world: {correct_pixel}")
+diff --git a/debug_slice_issue.py b/debug_slice_issue.py
+new file mode 100644
+index 0000000000..cd8d254b7e
+--- /dev/null
++++ b/debug_slice_issue.py
+@@ -0,0 +1,79 @@
++import numpy as np
++import astropy.wcs
++
++# Original issue case
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("=== Debugging slice index 1 ===")
++
++# Test with pixel coordinates
++px, py, pz = 49.5, 12.0, 1.0
++
++print(f"Original pixel coordinates: ({px}, {py}, {pz})")
++
++# Full WCS
++result_full = fits_wcs.pixel_to_world(px, py, pz)
++print(f"Full WCS pixel_to_world result: {result_full}")
++
++# Sliced WCS at index 0
++ll_sliced_wcs_0 = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 0)
++hl_sliced_wcs_0 = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs_0)
++
++print(f"\nSlice at index 0:")
++print(f"  _slices_array: {ll_sliced_wcs_0._slices_array}")
++print(f"  _slices_pixel: {ll_sliced_wcs_0._slices_pixel}")
++
++result_sliced_0 = hl_sliced_wcs_0.pixel_to_world(px, py)
++print(f"  pixel_to_world result: {result_sliced_0}")
++
++result_sliced_pixel_0 = hl_sliced_wcs_0.world_to_pixel(*result_sliced_0)
++print(f"  world_to_pixel result: {result_sliced_pixel_0}")
++
++# Sliced WCS at index 1
++ll_sliced_wcs_1 = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 1)
++hl_sliced_wcs_1 = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs_1)
++
++print(f"\nSlice at index 1:")
++print(f"  _slices_array: {ll_sliced_wcs_1._slices_array}")
++print(f"  _slices_pixel: {ll_sliced_wcs_1._slices_pixel}")
++
++result_sliced_1 = hl_sliced_wcs_1.pixel_to_world(px, py)
++print(f"  pixel_to_world result: {result_sliced_1}")
++
++result_sliced_pixel_1 = hl_sliced_wcs_1.world_to_pixel(*result_sliced_1)
++print(f"  world_to_pixel result: {result_sliced_pixel_1}")
++
++# Let's also test what happens if we use pixel coordinates that correspond to slice 1
++px_slice1, py_slice1 = 49.5, 12.0
++print(f"\nTesting with different pixel coordinates for slice 1:")
++result_sliced_1_alt = hl_sliced_wcs_1.pixel_to_world(px_slice1, py_slice1)
++result_sliced_pixel_1_alt = hl_sliced_wcs_1.world_to_pixel(*result_sliced_1_alt)
++print(f"  pixel_to_world result: {result_sliced_1_alt}")
++print(f"  world_to_pixel result: {result_sliced_pixel_1_alt}")
+diff --git a/debug_wcs.py b/debug_wcs.py
+new file mode 100644
+index 0000000000..4d23a86e6f
+--- /dev/null
++++ b/debug_wcs.py
+@@ -0,0 +1,92 @@
++import numpy as np
++import astropy.wcs
++from astropy.coordinates import SkyCoord
++import astropy.units as u
++
++# Let's create a test case based on the original issue
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("Original WCS properties:")
++print(f"World n_dim: {fits_wcs.world_n_dim}")
++print(f"Pixel n_dim: {fits_wcs.pixel_n_dim}")
++print(f"CRVAL: {fits_wcs.wcs.crval}")
++print(f"PC matrix:\n{fits_wcs.wcs.pc}")
++print(f"CDELT: {fits_wcs.wcs.cdelt}")
++
++# Create sliced WCS
++ll_sliced_wcs = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 0)
++print(f"\nSliced WCS properties:")
++print(f"World n_dim: {ll_sliced_wcs.world_n_dim}")
++print(f"Pixel n_dim: {ll_sliced_wcs.pixel_n_dim}")
++print(f"_world_keep: {ll_sliced_wcs._world_keep}")
++print(f"_pixel_keep: {ll_sliced_wcs._pixel_keep}")
++print(f"_slices_array: {ll_sliced_wcs._slices_array}")
++print(f"_slices_pixel: {ll_sliced_wcs._slices_pixel}")
++
++# Check what reference values are available
++print(f"\nReference values (CRVAL): {fits_wcs.wcs.crval}")
++
++# Let's test the issue step by step
++print("\n=== Testing the issue ===")
++px, py, pz = 49.5, 12.0, 1.0
++result_full = fits_wcs.pixel_to_world(px, py, pz)
++print(f"Full WCS pixel_to_world result: {result_full}")
++
++# Now let's manually test what happens in world_to_pixel_values
++print("\n=== Manual test of world_to_pixel_values ===")
++world_arrays = [result_full[0].value, result_full[1].value]  # Only spatial coordinates
++print(f"Input world arrays: {world_arrays}")
++
++# This is what the current implementation does:
++world_arrays_new = []
++iworld_curr = -1
++for iworld in range(fits_wcs.world_n_dim):
++    if iworld in ll_sliced_wcs._world_keep:
++        iworld_curr += 1
++        world_arrays_new.append(world_arrays[iworld_curr])
++    else:
++        world_arrays_new.append(1.)  # This is the problem!
++
++print(f"World arrays after padding: {world_arrays_new}")
++
++# Now call the original WCS
++pixel_arrays = list(fits_wcs.world_to_pixel_values(*world_arrays_new))
++print(f"Pixel arrays from original WCS: {pixel_arrays}")
++
++# Apply slice offset corrections
++for ipixel in range(fits_wcs.pixel_n_dim):
++    if isinstance(ll_sliced_wcs._slices_pixel[ipixel], slice) and ll_sliced_wcs._slices_pixel[ipixel].start is not None:
++        pixel_arrays[ipixel] -= ll_sliced_wcs._slices_pixel[ipixel].start
++
++print(f"Pixel arrays after offset correction: {pixel_arrays}")
++
++# Select the kept dimensions
++pixel_result = tuple(pixel_arrays[ip] for ip in ll_sliced_wcs._pixel_keep)
++print(f"Final result: {pixel_result}")
+diff --git a/find_correct_slice_coordinate.py b/find_correct_slice_coordinate.py
+new file mode 100644
+index 0000000000..a7ae6b8452
+--- /dev/null
++++ b/find_correct_slice_coordinate.py
+@@ -0,0 +1,82 @@
++import numpy as np
++import astropy.wcs
++
++# Original issue case
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("=== Finding correct world coordinate for slice ===")
++print(f"CRPIX3: {fits_wcs.wcs.crpix[2]}")
++print(f"CRVAL3: {fits_wcs.wcs.crval[2]}")
++print(f"CDELT3: {fits_wcs.wcs.cdelt[2]}")
++
++# For a simple WCS, the world coordinate at pixel index i should be:
++# world = CRVAL + (i - CRPIX) * CDELT
++# But with PC matrix coupling, it's more complex
++
++# Let's find what the world coordinate should be for pixel index 1 in spectral dimension
++# We need to find a pixel coordinate where x, y are at their reference values
++# and z = 1 (the slice index)
++
++# Try pixel coordinates at the reference position for x, y
++px_ref = fits_wcs.wcs.crpix[0]  # 50.5
++py_ref = fits_wcs.wcs.crpix[1]  # 13.0
++pz_slice = 1.0  # The slice index
++
++print(f"\nTesting pixel coordinates: ({px_ref}, {py_ref}, {pz_slice})")
++world_at_slice = fits_wcs.pixel_to_world(px_ref, py_ref, pz_slice)
++print(f"World coordinates at slice: {world_at_slice}")
++print(f"Spectral coordinate: {world_at_slice[2]}")
++
++# Convert spectral coordinate to the same units as CRVAL3
++spectral_value = world_at_slice[2].to('Angstrom').value
++print(f"Spectral coordinate in Angstrom: {spectral_value}")
++
++# This should be the correct world coordinate to use for the slice
++print(f"\nCorrect world coordinate for slice: {spectral_value}")
++
++# Now let's test if this fixes the issue
++ll_sliced_wcs_1 = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 1)
++hl_sliced_wcs_1 = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs_1)
++
++# Test with pixel coordinates
++px_test, py_test = 49.5, 12.0
++result_sliced = hl_sliced_wcs_1.pixel_to_world(px_test, py_test)
++print(f"\nSliced WCS pixel_to_world: {result_sliced}")
++
++# Manually test world_to_pixel with the correct slice coordinate
++world_arrays_manual = [result_sliced[0].value, result_sliced[1].value, spectral_value]
++print(f"Manual world arrays (with correct slice coord): {world_arrays_manual}")
++
++pixel_result_manual = fits_wcs.world_to_pixel_values(*world_arrays_manual)
++print(f"Manual pixel result: {pixel_result_manual}")
++
++# Compare with actual sliced WCS result
++result_sliced_pixel = hl_sliced_wcs_1.world_to_pixel(*result_sliced)
++print(f"Actual sliced WCS world_to_pixel: {result_sliced_pixel}")
+diff --git a/fix_integer_slice.py b/fix_integer_slice.py
+new file mode 100644
+index 0000000000..12d985f893
+--- /dev/null
++++ b/fix_integer_slice.py
+@@ -0,0 +1,77 @@
++import astropy.wcs
++
++# Read the current implementation
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'r') as f:
++    content = f.read()
++
++# Find the world_to_pixel_values method and fix it
++old_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                # Use the reference value (CRVAL) for dropped world dimensions
++                # instead of hardcoding 1.0
++                world_arrays_new.append(self._wcs.wcs.crval[iworld])
++
++        world_arrays_new = np.broadcast_arrays(*world_arrays_new)
++        pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
++
++        for ipixel in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipixel], slice) and self._slices_pixel[ipixel].start is not None:
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel].start
++            elif isinstance(self._slices_pixel[ipixel], numbers.Integral):
++                # For integer slices, the pixel coordinate should be 0 in the sliced WCS
++                # since we've fixed that dimension to a specific index
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel]
++
++        # Detect the case of a length 0 array
++        if isinstance(pixel_arrays, np.ndarray) and not pixel_arrays.shape:
++            return pixel_arrays
++        pixel = tuple(pixel_arrays[ip] for ip in self._pixel_keep)
++        if self.pixel_n_dim == 1 and self._wcs.pixel_n_dim > 1:
++            pixel = pixel[0]
++        return pixel'''
++
++new_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                # Use the reference value (CRVAL) for dropped world dimensions
++                # instead of hardcoding 1.0
++                world_arrays_new.append(self._wcs.wcs.crval[iworld])
++
++        world_arrays_new = np.broadcast_arrays(*world_arrays_new)
++        pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
++
++        for ipixel in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipixel], slice) and self._slices_pixel[ipixel].start is not None:
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel].start
++            # Note: For integer slices, we don't apply any correction because
++            # the integer slice represents a fixed coordinate value, not an offset
++
++        # Detect the case of a length 0 array
++        if isinstance(pixel_arrays, np.ndarray) and not pixel_arrays.shape:
++            return pixel_arrays
++        pixel = tuple(pixel_arrays[ip] for ip in self._pixel_keep)
++        if self.pixel_n_dim == 1 and self._wcs.pixel_n_dim > 1:
++            pixel = pixel[0]
++        return pixel'''
++
++# Replace the code
++new_content = content.replace(old_code, new_code)
++
++# Write the fixed version
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed the world_to_pixel_values method for integer slices")
+diff --git a/fix_sliced_wcs.py b/fix_sliced_wcs.py
+new file mode 100644
+index 0000000000..d5fcd64d4c
+--- /dev/null
++++ b/fix_sliced_wcs.py
+@@ -0,0 +1,39 @@
++import astropy.wcs
++
++# Read the current implementation
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'r') as f:
++    content = f.read()
++
++# Find the world_to_pixel_values method and fix it
++old_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                world_arrays_new.append(1.)'''
++
++new_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                # Use the reference value (CRVAL) for dropped world dimensions
++                # instead of hardcoding 1.0
++                world_arrays_new.append(self._wcs.wcs.crval[iworld])'''
++
++# Replace the code
++new_content = content.replace(old_code, new_code)
++
++# Write the fixed version
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed the world_to_pixel_values method")
+diff --git a/fix_sliced_wcs_complete.py b/fix_sliced_wcs_complete.py
+new file mode 100644
+index 0000000000..aec03d5249
+--- /dev/null
++++ b/fix_sliced_wcs_complete.py
+@@ -0,0 +1,75 @@
++import astropy.wcs
++
++# Read the current implementation
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'r') as f:
++    content = f.read()
++
++# Find the world_to_pixel_values method and fix it
++old_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                # Use the reference value (CRVAL) for dropped world dimensions
++                # instead of hardcoding 1.0
++                world_arrays_new.append(self._wcs.wcs.crval[iworld])
++
++        world_arrays_new = np.broadcast_arrays(*world_arrays_new)
++        pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
++
++        for ipixel in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipixel], slice) and self._slices_pixel[ipixel].start is not None:
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel].start
++
++        # Detect the case of a length 0 array
++        if isinstance(pixel_arrays, np.ndarray) and not pixel_arrays.shape:
++            return pixel_arrays
++        pixel = tuple(pixel_arrays[ip] for ip in self._pixel_keep)
++        if self.pixel_n_dim == 1 and self._wcs.pixel_n_dim > 1:
++            pixel = pixel[0]
++        return pixel'''
++
++new_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                # Use the reference value (CRVAL) for dropped world dimensions
++                # instead of hardcoding 1.0
++                world_arrays_new.append(self._wcs.wcs.crval[iworld])
++
++        world_arrays_new = np.broadcast_arrays(*world_arrays_new)
++        pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
++
++        for ipixel in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipixel], slice) and self._slices_pixel[ipixel].start is not None:
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel].start
++            elif isinstance(self._slices_pixel[ipixel], numbers.Integral):
++                # For integer slices, the pixel coordinate should be 0 in the sliced WCS
++                # since we've fixed that dimension to a specific index
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel]
++
++        # Detect the case of a length 0 array
++        if isinstance(pixel_arrays, np.ndarray) and not pixel_arrays.shape:
++            return pixel_arrays
++        pixel = tuple(pixel_arrays[ip] for ip in self._pixel_keep)
++        if self.pixel_n_dim == 1 and self._wcs.pixel_n_dim > 1:
++            pixel = pixel[0]
++        return pixel'''
++
++# Replace the code
++new_content = content.replace(old_code, new_code)
++
++# Write the fixed version
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed the world_to_pixel_values method completely")
+diff --git a/fix_sliced_wcs_final.py b/fix_sliced_wcs_final.py
+new file mode 100644
+index 0000000000..e6ffbf63f2
+--- /dev/null
++++ b/fix_sliced_wcs_final.py
+@@ -0,0 +1,107 @@
++import astropy.wcs
++
++# Read the current implementation
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'r') as f:
++    content = f.read()
++
++# Find the world_to_pixel_values method and fix it
++old_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                # Use the reference value (CRVAL) for dropped world dimensions
++                # instead of hardcoding 1.0
++                world_arrays_new.append(self._wcs.wcs.crval[iworld])
++
++        world_arrays_new = np.broadcast_arrays(*world_arrays_new)
++        pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
++
++        for ipixel in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipixel], slice) and self._slices_pixel[ipixel].start is not None:
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel].start
++            # Note: For integer slices, we don't apply any correction because
++            # the integer slice represents a fixed coordinate value, not an offset
++
++        # Detect the case of a length 0 array
++        if isinstance(pixel_arrays, np.ndarray) and not pixel_arrays.shape:
++            return pixel_arrays
++        pixel = tuple(pixel_arrays[ip] for ip in self._pixel_keep)
++        if self.pixel_n_dim == 1 and self._wcs.pixel_n_dim > 1:
++            pixel = pixel[0]
++        return pixel'''
++
++new_code = '''    def world_to_pixel_values(self, *world_arrays):
++        world_arrays = tuple(map(np.asanyarray, world_arrays))
++        world_arrays_new = []
++        iworld_curr = -1
++        for iworld in range(self._wcs.world_n_dim):
++            if iworld in self._world_keep:
++                iworld_curr += 1
++                world_arrays_new.append(world_arrays[iworld_curr])
++            else:
++                # For dropped world dimensions, we need to determine the correct
++                # world coordinate based on the slice. For integer slices, we use
++                # the pixel-to-world conversion at that specific pixel index.
++                # For range slices, we use the reference value (CRVAL).
++                dropped_world_coord = None
++                
++                # Check if this world dimension corresponds to an integer pixel slice
++                for ipixel in range(self._wcs.pixel_n_dim):
++                    if (self._wcs.world_n_dim > ipixel and 
++                        self._wcs.axis_correlation_matrix[iworld, ipixel] and
++                        isinstance(self._slices_pixel[ipixel], numbers.Integral)):
++                        
++                        # For coupled dimensions with integer slice, find the world coordinate
++                        # at that pixel index using the reference pixel coordinates
++                        # for the other dimensions
++                        pixel_coords = []
++                        for jpixel in range(self._wcs.pixel_n_dim):
++                            if jpixel == ipixel:
++                                pixel_coords.append(self._slices_pixel[jpixel])
++                            else:
++                                # Use the reference pixel coordinate (CRPIX) for non-sliced dimensions
++                                pixel_coords.append(self._wcs.wcs.crpix[jpixel])
++                        
++                        # Calculate the world coordinate at this pixel position
++                        try:
++                            world_coords_at_slice = self._wcs.pixel_to_world_values(*pixel_coords)
++                            dropped_world_coord = world_coords_at_slice[iworld]
++                        except:
++                            # Fallback to CRVAL if pixel_to_world_values fails
++                            dropped_world_coord = self._wcs.wcs.crval[iworld]
++                        break
++                
++                if dropped_world_coord is None:
++                    # No integer slice found for this world dimension, use CRVAL
++                    dropped_world_coord = self._wcs.wcs.crval[iworld]
++                
++                world_arrays_new.append(dropped_world_coord)
++
++        world_arrays_new = np.broadcast_arrays(*world_arrays_new)
++        pixel_arrays = list(self._wcs.world_to_pixel_values(*world_arrays_new))
++
++        for ipixel in range(self._wcs.pixel_n_dim):
++            if isinstance(self._slices_pixel[ipixel], slice) and self._slices_pixel[ipixel].start is not None:
++                pixel_arrays[ipixel] -= self._slices_pixel[ipixel].start
++
++        # Detect the case of a length 0 array
++        if isinstance(pixel_arrays, np.ndarray) and not pixel_arrays.shape:
++            return pixel_arrays
++        pixel = tuple(pixel_arrays[ip] for ip in self._pixel_keep)
++        if self.pixel_n_dim == 1 and self._wcs.pixel_n_dim > 1:
++            pixel = pixel[0]
++        return pixel'''
++
++# Replace the code
++new_content = content.replace(old_code, new_code)
++
++# Write the fixed version
++with open('/testbed/astropy/wcs/wcsapi/wrappers/sliced_wcs.py', 'w') as f:
++    f.write(new_content)
++
++print("Fixed the world_to_pixel_values method with proper slice handling")
+diff --git a/get_reference_values.py b/get_reference_values.py
+new file mode 100644
+index 0000000000..88e099fa25
+--- /dev/null
++++ b/get_reference_values.py
+@@ -0,0 +1,45 @@
++import astropy.wcs
++
++# Test with the original problematic WCS
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (100 + 1)/2,
++    'CRPIX2': (25 + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("Getting reference values:")
++print(f"CRVAL: {fits_wcs.wcs.crval}")
++print(f"Type: {type(fits_wcs.wcs.crval)}")
++
++# Test accessing this in the sliced WCS context
++ll_sliced_wcs = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 0)
++print(f"Sliced WCS _world_keep: {ll_sliced_wcs._world_keep}")
++
++# The dropped world dimension is index 2 (spectral)
++dropped_world_dims = [i for i in range(fits_wcs.world_n_dim) if i not in ll_sliced_wcs._world_keep]
++print(f"Dropped world dimensions: {dropped_world_dims}")
++
++# Get reference values for dropped dimensions
++ref_values = [fits_wcs.wcs.crval[i] for i in dropped_world_dims]
++print(f"Reference values for dropped dimensions: {ref_values}")
+diff --git a/pyproject.toml b/pyproject.toml
+index 7a3b85fc92..83f08ed124 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.30",
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ae574cb8ff
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,70 @@
++import numpy as np
++import astropy.wcs
++from astropy.coordinates import SkyCoord
++import astropy.units as u
++
++# Let's create a test case based on the original issue
++nx = 100
++ny = 25
++nz = 2
++wcs_header = {
++    'WCSAXES': 3,
++    'CRPIX1': (nx + 1)/2,
++    'CRPIX2': (ny + 1)/2,
++    'CRPIX3': 1.0,
++    'PC1_1': 0.0,
++    'PC1_2': -1.0,
++    'PC1_3': 0.0,
++    'PC2_1': 1.0,
++    'PC2_2': 0.0,
++    'PC2_3': -1.0,
++    'CDELT1': 5,
++    'CDELT2': 5,
++    'CDELT3': 0.055,
++    'CUNIT1': 'arcsec',
++    'CUNIT2': 'arcsec',
++    'CUNIT3': 'Angstrom',
++    'CTYPE1': 'HPLN-TAN',
++    'CTYPE2': 'HPLT-TAN',
++    'CTYPE3': 'WAVE',
++    'CRVAL1': 0.0,
++    'CRVAL2': 0.0,
++    'CRVAL3': 1.05,
++}
++fits_wcs = astropy.wcs.WCS(header=wcs_header)
++
++print("Testing pixel_to_world on full WCS:")
++# Start with pixel coordinates
++px, py, pz = 49.5, 12.0, 1.0
++result_full = fits_wcs.pixel_to_world(px, py, pz)
++print(f"Full WCS pixel_to_world result: {result_full}")
++
++print("\nTesting world_to_pixel on full WCS:")
++# Now test world_to_pixel with the world coordinates
++# The result should be the original pixel coordinates
++result_full_pixel = fits_wcs.world_to_pixel(result_full[0], result_full[1], result_full[2])
++print(f"Full WCS world_to_pixel result: {result_full_pixel}")
++print(f"Expected: ({px}, {py}, {pz})")
++
++print("\nTesting sliced WCS:")
++ll_sliced_wcs = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 0)
++hl_sliced_wcs = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs)
++
++print("Testing pixel_to_world on sliced WCS:")
++result_sliced = hl_sliced_wcs.pixel_to_world(px, py)
++print(f"Sliced WCS pixel_to_world result: {result_sliced}")
++
++print("\nTesting world_to_pixel on sliced WCS:")
++# Now test world_to_pixel with the spatial coordinates from the sliced result
++# result_sliced is a SkyCoord with Tx, Ty components
++result_sliced_pixel = hl_sliced_wcs.world_to_pixel(*result_sliced)
++print(f"Sliced WCS world_to_pixel result: {result_sliced_pixel}")
++print(f"Expected: ({px}, {py})")
++
++# Check if they match
++if np.allclose(result_sliced_pixel[0], px) and np.allclose(result_sliced_pixel[1], py):
++    print("✓ Results match!")
++else:
++    print("✗ Results do not match!")
++    print(f"Difference in x: {result_sliced_pixel[0] - px}")
++    print(f"Difference in y: {result_sliced_pixel[1] - py}")
+diff --git a/test_fix_comprehensive.py b/test_fix_comprehensive.py
+new file mode 100644
+index 0000000000..0b3aee23ab
+--- /dev/null
++++ b/test_fix_comprehensive.py
+@@ -0,0 +1,144 @@
++import numpy as np
++import astropy.wcs
++from astropy.coordinates import SkyCoord
++import astropy.units as u
++
++def test_sliced_wcs_consistency():
++    """Test that sliced WCS world_to_pixel is consistent with full WCS"""
++    
++    # Test case 1: Original issue case
++    print("=== Test Case 1: Original Issue ===")
++    nx = 100
++    ny = 25
++    nz = 2
++    wcs_header = {
++        'WCSAXES': 3,
++        'CRPIX1': (nx + 1)/2,
++        'CRPIX2': (ny + 1)/2,
++        'CRPIX3': 1.0,
++        'PC1_1': 0.0,
++        'PC1_2': -1.0,
++        'PC1_3': 0.0,
++        'PC2_1': 1.0,
++        'PC2_2': 0.0,
++        'PC2_3': -1.0,
++        'CDELT1': 5,
++        'CDELT2': 5,
++        'CDELT3': 0.055,
++        'CUNIT1': 'arcsec',
++        'CUNIT2': 'arcsec',
++        'CUNIT3': 'Angstrom',
++        'CTYPE1': 'HPLN-TAN',
++        'CTYPE2': 'HPLT-TAN',
++        'CTYPE3': 'WAVE',
++        'CRVAL1': 0.0,
++        'CRVAL2': 0.0,
++        'CRVAL3': 1.05,
++    }
++    fits_wcs = astropy.wcs.WCS(header=wcs_header)
++    
++    # Test with various pixel coordinates
++    test_pixels = [(49.5, 12.0, 1.0), (25.0, 6.0, 0.0), (75.0, 18.0, 1.0)]
++    
++    for px, py, pz in test_pixels:
++        print(f"Testing pixel coordinates: ({px}, {py}, {pz})")
++        
++        # Full WCS
++        result_full = fits_wcs.pixel_to_world(px, py, pz)
++        result_full_pixel = fits_wcs.world_to_pixel(result_full[0], result_full[1], result_full[2])
++        
++        # Sliced WCS (slice at index 0 in wavelength)
++        ll_sliced_wcs = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 0)
++        hl_sliced_wcs = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs)
++        
++        result_sliced = hl_sliced_wcs.pixel_to_world(px, py)
++        result_sliced_pixel = hl_sliced_wcs.world_to_pixel(*result_sliced)
++        
++        # Check consistency
++        if np.allclose(result_sliced_pixel[0], px) and np.allclose(result_sliced_pixel[1], py):
++            print(f"  ✓ PASS: Sliced WCS result matches expected")
++        else:
++            print(f"  ✗ FAIL: Expected ({px}, {py}), got {result_sliced_pixel}")
++            return False
++    
++    # Test case 2: Different slice
++    print("\n=== Test Case 2: Different Slice (index 1) ===")
++    ll_sliced_wcs2 = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 1)
++    hl_sliced_wcs2 = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs2)
++    
++    for px, py, pz in test_pixels:
++        print(f"Testing pixel coordinates: ({px}, {py}, {pz})")
++        
++        # Full WCS
++        result_full = fits_wcs.pixel_to_world(px, py, pz)
++        
++        # Sliced WCS (slice at index 1 in wavelength)
++        result_sliced = hl_sliced_wcs2.pixel_to_world(px, py)
++        result_sliced_pixel = hl_sliced_wcs2.world_to_pixel(*result_sliced)
++        
++        # Check consistency
++        if np.allclose(result_sliced_pixel[0], px) and np.allclose(result_sliced_pixel[1], py):
++            print(f"  ✓ PASS: Sliced WCS result matches expected")
++        else:
++            print(f"  ✗ FAIL: Expected ({px}, {py}), got {result_sliced_pixel}")
++            return False
++    
++    # Test case 3: Simple diagonal PC matrix
++    print("\n=== Test Case 3: Diagonal PC Matrix ===")
++    wcs_header_simple = {
++        'WCSAXES': 3,
++        'CRPIX1': 50.5,
++        'CRPIX2': 13.0,
++        'CRPIX3': 1.0,
++        'PC1_1': 1.0,
++        'PC2_2': 1.0,
++        'PC3_3': 1.0,
++        'CDELT1': 0.1,
++        'CDELT2': 0.1,
++        'CDELT3': 0.01,
++        'CUNIT1': 'deg',
++        'CUNIT2': 'deg',
++        'CUNIT3': 'Hz',
++        'CTYPE1': 'RA---TAN',
++        'CTYPE2': 'DEC--TAN',
++        'CTYPE3': 'FREQ',
++        'CRVAL1': 0.0,
++        'CRVAL2': 0.0,
++        'CRVAL3': 1e9,
++    }
++    fits_wcs_simple = astropy.wcs.WCS(header=wcs_header_simple)
++    
++    ll_sliced_wcs_simple = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs_simple, 0)
++    hl_sliced_wcs_simple = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs_simple)
++    
++    for px, py, pz in test_pixels:
++        print(f"Testing pixel coordinates: ({px}, {py}, {pz})")
++        
++        # Full WCS
++        result_full = fits_wcs_simple.pixel_to_world(px, py, pz)
++        
++        # Sliced WCS
++        result_sliced = hl_sliced_wcs_simple.pixel_to_world(px, py)
++        
++        # Handle different return types from pixel_to_world
++        if isinstance(result_sliced, SkyCoord):
++            # Single SkyCoord returned
++            result_sliced_pixel = hl_sliced_wcs_simple.world_to_pixel(result_sliced)
++            expected_px, expected_py = px, py
++        else:
++            # List of coordinates returned
++            result_sliced_pixel = hl_sliced_wcs_simple.world_to_pixel(*result_sliced)
++            expected_px, expected_py = px, py
++        
++        # Check consistency
++        if np.allclose(result_sliced_pixel[0], expected_px) and np.allclose(result_sliced_pixel[1], expected_py):
++            print(f"  ✓ PASS: Sliced WCS result matches expected")
++        else:
++            print(f"  ✗ FAIL: Expected ({expected_px}, {expected_py}), got {result_sliced_pixel}")
++            return False
++    
++    print("\n=== All Tests Passed! ===")
++    return True
++
++if __name__ == "__main__":
++    test_sliced_wcs_consistency()
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..4f1635d5f2
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,86 @@
++import numpy as np
++import astropy.wcs
++from astropy.coordinates import SkyCoord
++import astropy.units as u
++
++def test_original_issue():
++    """
++    Test the specific issue described in the GitHub issue:
++    Inconsistent behavior of `world_to_pixel` in `SlicedLowLevelWCS`
++    """
++    nx = 100
++    ny = 25
++    nz = 2
++    wcs_header = {
++        'WCSAXES': 3,
++        'CRPIX1': (nx + 1)/2,
++        'CRPIX2': (ny + 1)/2,
++        'CRPIX3': 1.0,
++        'PC1_1': 0.0,
++        'PC1_2': -1.0,
++        'PC1_3': 0.0,
++        'PC2_1': 1.0,
++        'PC2_2': 0.0,
++        'PC2_3': -1.0,
++        'CDELT1': 5,
++        'CDELT2': 5,
++        'CDELT3': 0.055,
++        'CUNIT1': 'arcsec',
++        'CUNIT2': 'arcsec',
++        'CUNIT3': 'Angstrom',
++        'CTYPE1': 'HPLN-TAN',
++        'CTYPE2': 'HPLT-TAN',
++        'CTYPE3': 'WAVE',
++        'CRVAL1': 0.0,
++        'CRVAL2': 0.0,
++        'CRVAL3': 1.05,
++    }
++    
++    fits_wcs = astropy.wcs.WCS(header=wcs_header)
++    
++    # Test the specific case from the original issue
++    # Start with pixel coordinates that correspond to the expected result
++    px, py, pz = 49.5, 12.0, 1.0
++    
++    print("Testing original issue scenario:")
++    print(f"Input pixel coordinates: ({px}, {py}, {pz})")
++    
++    # Full WCS test
++    result_full = fits_wcs.pixel_to_world(px, py, pz)
++    print(f"Full WCS pixel_to_world result: {result_full}")
++    
++    result_full_pixel = fits_wcs.world_to_pixel(result_full[0], result_full[1], result_full[2])
++    print(f"Full WCS world_to_pixel result: {result_full_pixel}")
++    
++    # Sliced WCS test (slice at index 0)
++    ll_sliced_wcs = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 0)
++    hl_sliced_wcs = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs)
++    
++    result_sliced = hl_sliced_wcs.pixel_to_world(px, py)
++    print(f"Sliced WCS pixel_to_world result: {result_sliced}")
++    
++    result_sliced_pixel = hl_sliced_wcs.world_to_pixel(*result_sliced)
++    print(f"Sliced WCS world_to_pixel result: {result_sliced_pixel}")
++    
++    # The key assertion: the sliced WCS should return the same pixel coordinates
++    # as the input (49.5, 12.0), not something like (1.81818182e+11, 12.0)
++    assert np.allclose(result_sliced_pixel[0], px), f"Expected x={px}, got {result_sliced_pixel[0]}"
++    assert np.allclose(result_sliced_pixel[1], py), f"Expected y={py}, got {result_sliced_pixel[1]}"
++    
++    print("✓ Original issue test PASSED!")
++    
++    # Also test with slice at index 1 to ensure robustness
++    ll_sliced_wcs_1 = astropy.wcs.wcsapi.SlicedLowLevelWCS(fits_wcs, 1)
++    hl_sliced_wcs_1 = astropy.wcs.wcsapi.HighLevelWCSWrapper(ll_sliced_wcs_1)
++    
++    result_sliced_1 = hl_sliced_wcs_1.pixel_to_world(px, py)
++    result_sliced_pixel_1 = hl_sliced_wcs_1.world_to_pixel(*result_sliced_1)
++    
++    assert np.allclose(result_sliced_pixel_1[0], px), f"Expected x={px}, got {result_sliced_pixel_1[0]}"
++    assert np.allclose(result_sliced_pixel_1[1], py), f"Expected y={py}, got {result_sliced_pixel_1[1]}"
++    
++    print("✓ Slice index 1 test PASSED!")
++    print("All tests for the original issue have passed!")
++
++if __name__ == "__main__":
++    test_original_issue()

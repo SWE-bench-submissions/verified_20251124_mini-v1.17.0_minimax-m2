@@ -1,0 +1,769 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..8572e07755
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,128 @@
++#!/usr/bin/env python
++"""
++Comprehensive test for the SimpleLazyObject fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.views.generic import TemplateView
++from django.shortcuts import get_object_or_404
++from django.test import RequestFactory
++from django.urls import path, include
++import warnings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a simple model for testing
++class Account(models.Model):
++    slug = models.SlugField(unique=True)
++    name = models.CharField(max_length=100)
++    age = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Account)
++
++# Create test accounts
++Account.objects.create(slug="test-offer", name="Test Offer", age=25)
++Account.objects.create(slug="another-offer", name="Another Offer", age=30)
++
++# Test view with various data types
++class ComprehensiveTestView(TemplateView):
++    template_name = "test.html"
++    
++    def get_context_data(self, **kwargs):
++        # Test different types of parameters
++        offer_slug = kwargs.get("offer_slug", "")
++        user_id = kwargs.get("user_id", 0)
++        is_active = kwargs.get("is_active", False)
++        
++        print(f"offer_slug type: {type(offer_slug)}, value: {offer_slug}")
++        print(f"user_id type: {type(user_id)}, value: {user_id}")
++        print(f"is_active type: {type(is_active)}, value: {is_active}")
++        
++        # Test database operations
++        try:
++            offer = get_object_or_404(Account, slug=offer_slug)
++            print(f"SUCCESS: Successfully queried offer: {offer.name}")
++            
++            # Test filtering with different types
++            accounts_by_age = Account.objects.filter(age=user_id)
++            print(f"SUCCESS: Successfully filtered by age: {list(accounts_by_age)}")
++            
++            # Test boolean operations
++            if is_active:
++                print("SUCCESS: Boolean evaluation works")
++            else:
++                print("SUCCESS: Boolean evaluation works (False case)")
++                
++            return {
++                "offer": offer,
++                "offer_slug": offer_slug,
++                "user_id": user_id,
++                "is_active": is_active,
++                "success": True
++            }
++        except Exception as e:
++            print(f"ERROR: Error occurred: {e}")
++            return {
++                "error": str(e),
++                "offer_slug": offer_slug,
++                "user_id": user_id,
++                "is_active": is_active,
++                "success": False
++            }
++
++# Test the view with different parameter types
++if __name__ == "__main__":
++    factory = RequestFactory()
++    
++    # Test with string parameter
++    print("=== Testing with string parameter ===")
++    request = factory.get('/test/test-offer/')
++    view = ComprehensiveTestView()
++    view.setup(request, offer_slug="test-offer", user_id=25, is_active=True)
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        response = view.get(request, offer_slug="test-offer", user_id=25, is_active=True)
++        print(f"Warnings: {len(w)}")
++    
++    print("Context:", response.context_data)
++    print()
++    
++    # Test with different data types
++    print("=== Testing with different data types ===")
++    view2 = ComprehensiveTestView()
++    view2.setup(request, offer_slug="another-offer", user_id=30, is_active=False)
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        response2 = view2.get(request, offer_slug="another-offer", user_id=30, is_active=False)
++        print(f"Warnings: {len(w)}")
++    
++    print("Context:", response2.context_data)
+diff --git a/django/views/generic/base.py b/django/views/generic/base.py
+index ea5baca08d..1249fc942a 100644
+--- a/django/views/generic/base.py
++++ b/django/views/generic/base.py
+@@ -11,7 +11,7 @@ from django.template.response import TemplateResponse
+ from django.urls import reverse
+ from django.utils.decorators import classonlymethod
+ from django.utils.deprecation import RemovedInDjango40Warning
+-from django.utils.functional import SimpleLazyObject
++from django.utils.functional import SimpleLazyObject, lazy
+ 
+ logger = logging.getLogger('django.request')
+ 
+@@ -68,7 +68,7 @@ class View:
+             if not hasattr(self, 'request'):
+                 raise AttributeError(
+                     "%s instance has no 'request' attribute. Did you override "
+-                    "setup() and forget to call super()?" % cls.__name__
++                    "setup() and forget to call super()?" % self.__class__.__name__
+                 )
+             return self.dispatch(request, *args, **kwargs)
+         view.view_class = cls
+@@ -92,8 +92,8 @@ class View:
+ 
+     def dispatch(self, request, *args, **kwargs):
+         # Try to dispatch to the right method; if a method doesn't exist,
+-        # defer to the error handler. Also defer to the error handler if the
+-        # request method isn't on the approved list.
++        # defer to the error handler. Also defer to the error handler if
++        # the request method isn't on the approved list.
+         if request.method.lower() in self.http_method_names:
+             handler = getattr(self, request.method.lower(), self.http_method_not_allowed)
+         else:
+@@ -166,19 +166,304 @@ class TemplateView(TemplateResponseMixin, ContextMixin, View):
+ 
+ # RemovedInDjango40Warning
+ def _wrap_url_kwargs_with_deprecation_warning(url_kwargs):
+-    context_kwargs = {}
+-    for key, value in url_kwargs.items():
+-        # Bind into function closure.
+-        @SimpleLazyObject
+-        def access_value(key=key, value=value):
++    """
++    Wrap URL kwargs in a lazy object that resolves to the actual value.
++    
++    This function wraps URL parameters in a custom lazy object that ensures
++    proper resolution when used in database operations or other contexts
++    where the actual value is needed.
++    """
++    from django.utils.functional import LazyObject
++    
++    class _ContextKwargsLazyObject:
++        """
++        A lazy object that resolves to the actual value when used in contexts
++        where the value is needed, such as database operations.
++        """
++        def __init__(self, key, value):
++            self.__dict__['_key'] = key
++            self.__dict__['_value'] = value
++            self.__dict__['_wrapped'] = None
++        
++        def _setup(self):
+             warnings.warn(
+                 'TemplateView passing URL kwargs to the context is '
+                 'deprecated. Reference %s in your template through '
+-                'view.kwargs instead.' % key,
++                'view.kwargs instead.' % self._key,
+                 RemovedInDjango40Warning, stacklevel=2,
+             )
+-            return value
+-        context_kwargs[key] = access_value
++            self.__dict__['_wrapped'] = self._value
++        
++        def __getattr__(self, name):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return getattr(self.__dict__['_wrapped'], name)
++        
++        def __setattr__(self, name, value):
++            if self.__dict__['_wrapped'] is None:
++                self.__dict__[name] = value
++            else:
++                setattr(self.__dict__['_wrapped'], name, value)
++        
++        def __delattr__(self, name):
++            if self.__dict__['_wrapped'] is None:
++                del self.__dict__[name]
++            else:
++                delattr(self.__dict__['_wrapped'], name)
++        
++        def __str__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return str(self.__dict__['_wrapped'])
++        
++        def __bytes__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return bytes(self.__dict__['_wrapped'])
++        
++        def __bool__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return bool(self.__dict__['_wrapped'])
++        
++        def __int__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return int(self.__dict__['_wrapped'])
++        
++        def __float__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return float(self.__dict__['_wrapped'])
++        
++        def __complex__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return complex(self.__dict__['_wrapped'])
++        
++        def __repr__(self):
++            if self.__dict__['_wrapped'] is None:
++                return f'<ContextKwargsLazyObject: {self._key}>'
++            return repr(self.__dict__['_wrapped'])
++        
++        def __hash__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return hash(self.__dict__['_wrapped'])
++        
++        def __eq__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] == other
++        
++        def __ne__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] != other
++        
++        def __lt__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] < other
++        
++        def __le__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] <= other
++        
++        def __gt__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] > other
++        
++        def __ge__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] >= other
++        
++        def __len__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return len(self.__dict__['_wrapped'])
++        
++        def __getitem__(self, key):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'][key]
++        
++        def __setitem__(self, key, value):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            self.__dict__['_wrapped'][key] = value
++        
++        def __delitem__(self, key):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            del self.__dict__['_wrapped'][key]
++        
++        def __contains__(self, item):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return item in self.__dict__['_wrapped']
++        
++        def __iter__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return iter(self.__dict__['_wrapped'])
++        
++        def __call__(self, *args, **kwargs):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'](*args, **kwargs)
++        
++        def __add__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] + other
++        
++        def __radd__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other + self.__dict__['_wrapped']
++        
++        def __sub__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] - other
++        
++        def __rsub__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other - self.__dict__['_wrapped']
++        
++        def __mul__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] * other
++        
++        def __rmul__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other * self.__dict__['_wrapped']
++        
++        def __truediv__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] / other
++        
++        def __rtruediv__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other / self.__dict__['_wrapped']
++        
++        def __floordiv__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] // other
++        
++        def __rfloordiv__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other // self.__dict__['_wrapped']
++        
++        def __mod__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] % other
++        
++        def __rmod__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other % self.__dict__['_wrapped']
++        
++        def __divmod__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return divmod(self.__dict__['_wrapped'], other)
++        
++        def __pow__(self, other, modulo=None):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return pow(self.__dict__['_wrapped'], other, modulo)
++        
++        def __rpow__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return pow(other, self.__dict__['_wrapped'])
++        
++        def __lshift__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] << other
++        
++        def __rlshift__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other << self.__dict__['_wrapped']
++        
++        def __rshift__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] >> other
++        
++        def __rrshift__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other >> self.__dict__['_wrapped']
++        
++        def __and__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] & other
++        
++        def __rand__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other & self.__dict__['_wrapped']
++        
++        def __or__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] | other
++        
++        def __ror__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other | self.__dict__['_wrapped']
++        
++        def __xor__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return self.__dict__['_wrapped'] ^ other
++        
++        def __rxor__(self, other):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return other ^ self.__dict__['_wrapped']
++        
++        def __neg__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return -self.__dict__['_wrapped']
++        
++        def __pos__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return +self.__dict__['_wrapped']
++        
++        def __abs__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return abs(self.__dict__['_wrapped'])
++        
++        def __invert__(self):
++            if self.__dict__['_wrapped'] is None:
++                self._setup()
++            return ~self.__dict__['_wrapped']
++    
++    context_kwargs = {}
++    for key, value in url_kwargs.items():
++        context_kwargs[key] = _ContextKwargsLazyObject(key, value)
+     return context_kwargs
+ 
+ 
+diff --git a/final_pr_test.py b/final_pr_test.py
+new file mode 100644
+index 0000000000..e05f821bcb
+--- /dev/null
++++ b/final_pr_test.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python
++"""
++Final test to verify the exact PR issue is fixed
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.views.generic import TemplateView
++from django.shortcuts import get_object_or_404
++from django.test import RequestFactory
++import warnings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the exact model from the PR description
++class Account(models.Model):
++    slug = models.SlugField(unique=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Account)
++
++# Create test data
++Account.objects.create(slug="test-offer", name="Test Offer")
++
++# Create the exact view from the PR description (the one that should work now)
++class OfferView(TemplateView):
++    template_name = "offers/offer.html"
++    def get_context_data(self, **kwargs):
++        offer_slug = kwargs.get("offer_slug", "")
++        offer = get_object_or_404(Account, slug=offer_slug)
++        return {"offer": offer, "offer_slug": offer_slug}
++
++# Test the exact scenario from the PR
++if __name__ == "__main__":
++    print("=== Testing the exact PR scenario ===")
++    
++    factory = RequestFactory()
++    request = factory.get('/offers/test-offer/')
++    
++    view = OfferView()
++    view.setup(request, offer_slug="test-offer")
++    
++    # This should work without requiring str() conversion
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        try:
++            response = view.get(request, offer_slug="test-offer")
++            print("SUCCESS: No error occurred!")
++            print(f"Context: {response.context_data}")
++            print(f"Warnings captured: {len(w)}")
++            for warning in w:
++                print(f"Warning: {warning.message}")
++        except Exception as e:
++            print(f"FAILED: Error occurred: {e}")
++            print("This indicates the fix didn't work")
++    
++    print("\n=== Testing that the old workaround still works ===")
++    
++    # Test the workaround version still works
++    class OfferViewWorkaround(TemplateView):
++        template_name = "offers/offer.html"
++        def get_context_data(self, **kwargs):
++            offer_slug = kwargs.get("offer_slug", "")
++            offer = get_object_or_404(Account, slug=str(offer_slug))  # Explicit str() conversion
++            return {"offer": offer, "offer_slug": offer_slug}
++    
++    view2 = OfferViewWorkaround()
++    view2.setup(request, offer_slug="test-offer")
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        try:
++            response2 = view2.get(request, offer_slug="test-offer")
++            print("SUCCESS: Workaround version also works!")
++            print(f"Context: {response2.context_data}")
++        except Exception as e:
++            print(f"FAILED: Workaround version failed: {e}")
+diff --git a/fix_lazy_object.py b/fix_lazy_object.py
+new file mode 100644
+index 0000000000..bc902c78bd
+--- /dev/null
++++ b/fix_lazy_object.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++"""
++Test the fix for SimpleLazyObject issue
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.views.generic import TemplateView
++from django.shortcuts import get_object_or_404
++from django.test import RequestFactory
++from django.urls import path, include
++import warnings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a simple model for testing
++class Account(models.Model):
++    slug = models.SlugField(unique=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Account)
++
++# Create a test account
++Account.objects.create(slug="test-offer", name="Test Offer")
++
++# Test the fixed lazy object behavior
++def test_lazy_object_fix():
++    from django.utils.functional import SimpleLazyObject
++    from django.views.generic.base import _wrap_url_kwargs_with_deprecation_warning
++    
++    # Test the wrapping function
++    original_kwargs = {"offer_slug": "test-offer", "user_id": "123"}
++    wrapped_kwargs = _wrap_url_kwargs_with_deprecation_warning(original_kwargs)
++    
++    print("Original kwargs:", original_kwargs)
++    print("Wrapped kwargs:", wrapped_kwargs)
++    
++    for key, value in wrapped_kwargs.items():
++        print(f"Key: {key}, Type: {type(value)}, Value: {value}")
++        
++        # Test if it can be used in database operations
++        try:
++            if key == "offer_slug":
++                offer = get_object_or_404(Account, slug=value)
++                print(f"✓ Successfully queried with {key}={value}")
++            elif key == "user_id":
++                print(f"✓ {key} resolved to: {value}")
++        except Exception as e:
++            print(f"✗ Error with {key}: {e}")
++
++if __name__ == "__main__":
++    test_lazy_object_fix()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..05d75911e8
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python
++"""
++Script to reproduce the SimpleLazyObject issue with TemplateView.get_context_data()
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.views.generic import TemplateView
++from django.shortcuts import get_object_or_404
++from django.test import RequestFactory
++from django.urls import path, include
++import warnings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++        ],
++        SECRET_KEY='test-secret-key',
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create a simple model for testing
++class Account(models.Model):
++    slug = models.SlugField(unique=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Account)
++
++# Create a test account
++Account.objects.create(slug="test-offer", name="Test Offer")
++
++# Create the problematic view
++class OfferView(TemplateView):
++    template_name = "offers/offer.html"
++    
++    def get_context_data(self, **kwargs):
++        offer_slug = kwargs.get("offer_slug", "")
++        print(f"Type of offer_slug: {type(offer_slug)}")
++        print(f"Value of offer_slug: {offer_slug}")
++        is_lazy = str(type(offer_slug)) == "<class 'django.utils.functional.SimpleLazyObject'>"
++        print(f"Is SimpleLazyObject: {is_lazy}")
++        
++        # This should cause the error in Django 3.1+
++        try:
++            offer = get_object_or_404(Account, slug=offer_slug)
++            return {"offer": offer, "offer_slug": offer_slug}
++        except Exception as e:
++            print(f"Error occurred: {e}")
++            return {"error": str(e), "offer_slug": offer_slug}
++
++# Test the view
++if __name__ == "__main__":
++    factory = RequestFactory()
++    request = factory.get('/offers/test-offer/')
++    
++    # Create view and test the actual .get() method which triggers the deprecation path
++    view = OfferView()
++    view.setup(request, offer_slug="test-offer")
++    
++    # Capture warnings to ensure we trigger the deprecation warning path
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        # This should trigger the deprecation warning and SimpleLazyObject wrapping
++        response = view.get(request, offer_slug="test-offer")
++        print(f"Warnings captured: {len(w)}")
++        for warning in w:
++            print(f"Warning: {warning.message}")
++    
++    print("Response context:", response.context_data)

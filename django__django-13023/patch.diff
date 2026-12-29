@@ -1,0 +1,669 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..2ffe04cbc6
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,130 @@
++#!/usr/bin/env python
++"""
++Comprehensive test demonstrating the fix for DecimalField.to_python() TypeError issue.
++This test shows that the issue described in the PR is now resolved.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.exceptions import ValidationError
++import decimal
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_original_issue():
++    """Test the original issue described in the PR"""
++    print("=== Testing Original Issue from PR ===")
++    print("Issue: DecimalField.to_python() raises TypeError on dict values")
++    print("Expected: Should raise ValidationError instead of TypeError")
++    print()
++    
++    # Create a model with a DecimalField
++    class TestModel(models.Model):
++        amount = models.DecimalField(max_digits=10, decimal_places=2)
++        
++        class Meta:
++            app_label = 'test_app'
++    
++    # Test the field directly
++    field = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    print("1. Testing field.to_python() with dictionary...")
++    try:
++        result = field.to_python({'invalid': 'dict'})
++        print("   FAIL: Should have raised an exception")
++        return False
++    except ValidationError as e:
++        print("   PASS: ValidationError raised (good!)")
++        print(f"   Error message: {e.messages[0]}")
++    except TypeError as e:
++        print(f"   FAIL: TypeError still raised (bad): {e}")
++        return False
++    
++    print("\n2. Testing model instance with dictionary value...")
++    # Simulate what happens when a model field is set to a dict by mistake
++    try:
++        instance = TestModel()
++        instance.amount = {'invalid': 'dict'}  # This should cause ValidationError, not TypeError
++        instance.full_clean()  # This calls to_python internally
++        print("   FAIL: Should have raised ValidationError")
++        return False
++    except ValidationError as e:
++        print("   PASS: ValidationError raised during model validation (good!)")
++        # Check that the error is related to the amount field
++        if 'amount' in e.error_dict:
++            print("   PASS: Error correctly attributed to 'amount' field")
++        else:
++            print("   WARNING: Error not attributed to specific field")
++    except TypeError as e:
++        print(f"   FAIL: TypeError still raised (bad): {e}")
++        return False
++    
++    print("\n3. Testing other invalid types...")
++    invalid_types = [
++        ('list', [1, 2, 3]),
++        ('set', {1, 2, 3}),
++        ('object', object()),
++        ('function', lambda x: x),
++    ]
++    
++    for type_name, invalid_value in invalid_types:
++        try:
++            field.to_python(invalid_value)
++            print(f"   FAIL: {type_name} should have raised ValidationError")
++            return False
++        except ValidationError:
++            print(f"   PASS: {type_name} raises ValidationError")
++        except TypeError as e:
++            print(f"   FAIL: {type_name} raises TypeError: {e}")
++            return False
++    
++    print("\n4. Testing that valid values still work...")
++    valid_tests = [
++        ('None', None, None),
++        ('string', "123.45", decimal.Decimal("123.45")),
++        ('int', 123, decimal.Decimal("123")),
++        ('float', 123.45, decimal.Decimal("123.45")),
++        ('Decimal', decimal.Decimal("123.45"), decimal.Decimal("123.45")),
++    ]
++    
++    for test_name, input_val, expected in valid_tests:
++        try:
++            result = field.to_python(input_val)
++            if result == expected:
++                print(f"   PASS: {test_name} -> {result}")
++            else:
++                print(f"   FAIL: {test_name} expected {expected}, got {result}")
++                return False
++        except Exception as e:
++            print(f"   FAIL: {test_name} raised exception: {type(e).__name__}: {e}")
++            return False
++    
++    print("\n=== SUCCESS: All tests passed! ===")
++    print("The original issue has been fixed:")
++    print("- Dictionary values now raise ValidationError instead of TypeError")
++    print("- Other invalid types also raise ValidationError")
++    print("- Valid values continue to work correctly")
++    return True
++
++if __name__ == '__main__':
++    success = test_original_issue()
++    sys.exit(0 if success else 1)
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0fd69059ee..28374272f4 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1501,7 +1501,7 @@ class DecimalField(Field):
+             return self.context.create_decimal_from_float(value)
+         try:
+             return decimal.Decimal(value)
+-        except decimal.InvalidOperation:
++        except (decimal.InvalidOperation, TypeError, ValueError):
+             raise exceptions.ValidationError(
+                 self.error_messages['invalid'],
+                 code='invalid',
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..3f6f098920
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python
++"""
++Final test to verify the DecimalField.to_python() fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.exceptions import ValidationError
++import decimal
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_fix():
++    """Test that the fix works"""
++    print("=== Testing DecimalField.to_python() Fix ===")
++    print("Issue: TypeError instead of ValidationError for dict values")
++    print()
++    
++    field = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    # Test 1: Dictionary should raise ValidationError (not TypeError)
++    print("1. Testing with dictionary...")
++    try:
++        field.to_python({'invalid': 'dict'})
++        print("   FAIL: Should have raised ValidationError")
++        return False
++    except ValidationError:
++        print("   PASS: ValidationError raised (issue fixed!)")
++    except TypeError:
++        print("   FAIL: TypeError still raised (issue not fixed)")
++        return False
++    
++    # Test 2: Other invalid types should also raise ValidationError
++    print("2. Testing with other invalid types...")
++    invalid_values = [
++        [1, 2, 3],           # list
++        {1, 2, 3},           # set
++        object(),            # object
++        lambda x: x,         # function
++        "not_a_number",      # invalid string
++    ]
++    
++    for val in invalid_values:
++        try:
++            field.to_python(val)
++            print(f"   FAIL: {type(val).__name__} should raise ValidationError")
++            return False
++        except ValidationError:
++            print(f"   PASS: {type(val).__name__} raises ValidationError")
++        except TypeError:
++            print(f"   FAIL: {type(val).__name__} raises TypeError")
++            return False
++    
++    # Test 3: Valid values should still work
++    print("3. Testing valid values...")
++    valid_tests = [
++        (None, None),
++        ("123.45", decimal.Decimal("123.45")),
++        (123, decimal.Decimal("123")),
++        (123.45, decimal.Decimal("123.45")),
++        (decimal.Decimal("123.45"), decimal.Decimal("123.45")),
++    ]
++    
++    for input_val, expected in valid_tests:
++        try:
++            result = field.to_python(input_val)
++            if result == expected:
++                print(f"   PASS: {input_val} -> {result}")
++            else:
++                print(f"   FAIL: {input_val} expected {expected}, got {result}")
++                return False
++        except Exception as e:
++            print(f"   FAIL: {input_val} raised {type(e).__name__}: {e}")
++            return False
++    
++    print("\n=== SUCCESS: Fix is working correctly! ===")
++    print("Summary:")
++    print("- Dictionary values now raise ValidationError (not TypeError)")
++    print("- Other invalid types also raise ValidationError")
++    print("- Valid values continue to work correctly")
++    return True
++
++if __name__ == '__main__':
++    success = test_fix()
++    sys.exit(0 if success else 1)
+diff --git a/focused_test.py b/focused_test.py
+new file mode 100644
+index 0000000000..c3dc3534ff
+--- /dev/null
++++ b/focused_test.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python
++"""
++Focused test to verify the DecimalField.to_python() fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.exceptions import ValidationError
++import decimal
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_to_python_method():
++    """Test the to_python method specifically"""
++    print("=== Testing DecimalField.to_python() method ===")
++    
++    field = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    # Test 1: Valid inputs should work
++    print("1. Testing valid inputs...")
++    
++    # None
++    result = field.to_python(None)
++    assert result is None, f"Expected None, got {result}"
++    print("  PASS: None -> None")
++    
++    # String
++    result = field.to_python("123.45")
++    expected = decimal.Decimal("123.45")
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("  PASS: '123.45' -> Decimal('123.45')")
++    
++    # Integer
++    result = field.to_python(123)
++    expected = decimal.Decimal("123")
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("  PASS: 123 -> Decimal('123')")
++    
++    # Float
++    result = field.to_python(123.45)
++    expected = decimal.Decimal("123.45")
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("  PASS: 123.45 -> Decimal('123.45')")
++    
++    # Decimal
++    result = field.to_python(decimal.Decimal("123.45"))
++    expected = decimal.Decimal("123.45")
++    assert result == expected, f"Expected {expected}, got {result}"
++    print("  PASS: Decimal('123.45') -> Decimal('123.45')")
++    
++    # Test 2: Invalid inputs should raise ValidationError
++    print("\n2. Testing invalid inputs...")
++    
++    invalid_inputs = [
++        {'invalid': 'dict'},
++        ['invalid', 'list'],
++        {'invalid', 'set'},
++        object(),
++        lambda x: x,
++        'not_a_number',
++        '',
++    ]
++    
++    for invalid_input in invalid_inputs:
++        try:
++            field.to_python(invalid_input)
++            print(f"  FAIL: {type(invalid_input).__name__}: Should have raised ValidationError")
++            return False
++        except ValidationError:
++            print(f"  PASS: {type(invalid_input).__name__}: ValidationError raised correctly")
++        except Exception as e:
++            print(f"  FAIL: {type(invalid_input).__name__}: Unexpected exception: {type(e).__name__}: {e}")
++            return False
++    
++    # Test 3: Edge cases
++    print("\n3. Testing edge cases...")
++    
++    # Empty string should raise ValidationError
++    try:
++        field.to_python("")
++        print("  FAIL: Empty string: Should have raised ValidationError")
++        return False
++    except ValidationError:
++        print("  PASS: Empty string: ValidationError raised correctly")
++    
++    # String with only spaces should raise ValidationError
++    try:
++        field.to_python("   ")
++        print("  FAIL: Spaces string: Should have raised ValidationError")
++        return False
++    except ValidationError:
++        print("  PASS: Spaces string: ValidationError raised correctly")
++    
++    print("\n=== All tests passed! The fix is working correctly ===")
++    return True
++
++if __name__ == '__main__':
++    success = test_to_python_method()
++    sys.exit(0 if success else 1)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b903bc9be5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,99 @@
++#!/usr/bin/env python
++"""
++Script to reproduce the DecimalField.to_python() TypeError issue.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.exceptions import ValidationError
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_decimal_field_with_dict():
++    """Test DecimalField.to_python() with dictionary value"""
++    field = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    print("Testing DecimalField.to_python() with dictionary...")
++    try:
++        result = field.to_python({'invalid': 'dict'})
++        print(f"Unexpected success: {result}")
++    except TypeError as e:
++        print(f"TypeError (bad): {e}")
++        print("This is the issue - should be ValidationError instead")
++    except ValidationError as e:
++        print(f"ValidationError (good): ValidationError raised as expected")
++        print(f"Error code: {e.code}")
++        print(f"Error message (safe): {[str(msg) for msg in e.messages]}")
++    except Exception as e:
++        print(f"Other exception: {type(e).__name__}: {e}")
++
++def test_decimal_field_with_invalid_types():
++    """Test DecimalField.to_python() with various invalid types"""
++    field = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    print("\nTesting DecimalField.to_python() with various invalid types...")
++    
++    invalid_values = [
++        {'invalid': 'dict'},
++        ['invalid', 'list'],
++        {'invalid', 'set'},
++        object(),
++        lambda x: x,
++    ]
++    
++    for val in invalid_values:
++        print(f"\nTesting {type(val).__name__}: {val}")
++        try:
++            result = field.to_python(val)
++            print(f"  Unexpected success: {result}")
++        except ValidationError as e:
++            print(f"  ValidationError (good): ValidationError raised as expected")
++        except Exception as e:
++            print(f"  Other exception: {type(e).__name__}: {e}")
++
++def test_decimal_field_with_valid_values():
++    """Test DecimalField.to_python() with valid values"""
++    field = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    print("\nTesting DecimalField.to_python() with valid values...")
++    
++    # Test with None
++    result = field.to_python(None)
++    print(f"None -> {result}")
++    
++    # Test with string
++    result = field.to_python("123.45")
++    print(f"'123.45' -> {result}")
++    
++    # Test with float
++    result = field.to_python(123.45)
++    print(f"123.45 -> {result}")
++    
++    # Test with Decimal
++    import decimal
++    result = field.to_python(decimal.Decimal("123.45"))
++    print(f"Decimal('123.45') -> {result}")
++
++if __name__ == '__main__':
++    test_decimal_field_with_dict()
++    test_decimal_field_with_invalid_types()
++    test_decimal_field_with_valid_values()
+diff --git a/run_tests.py b/run_tests.py
+new file mode 100644
+index 0000000000..d56dfbdfb6
+--- /dev/null
++++ b/run_tests.py
+@@ -0,0 +1,64 @@
++#!/usr/bin/env python
++"""
++Run DecimalField tests to ensure our fix doesn't break anything.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings for testing
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'tests.model_fields',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Now run the tests
++import unittest
++from tests.model_fields.test_decimalfield import DecimalFieldTests
++
++def run_decimal_field_tests():
++    """Run the DecimalField tests"""
++    print("Running DecimalField tests...")
++    
++    # Create test suite
++    suite = unittest.TestLoader().loadTestsFromTestCase(DecimalFieldTests)
++    
++    # Run tests
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
++    
++    print(f"\nTests run: {result.testsRun}")
++    print(f"Failures: {len(result.failures)}")
++    print(f"Errors: {len(result.errors)}")
++    
++    if result.failures:
++        print("\nFailures:")
++        for test, traceback in result.failures:
++            print(f"- {test}: {traceback}")
++    
++    if result.errors:
++        print("\nErrors:")
++        for test, traceback in result.errors:
++            print(f"- {test}: {traceback}")
++    
++    return result.wasSuccessful()
++
++if __name__ == '__main__':
++    success = run_decimal_field_tests()
++    sys.exit(0 if success else 1)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..8070133e78
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,105 @@
++#!/usr/bin/env python
++"""
++Simple test to verify the DecimalField.to_python() fix.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core.exceptions import ValidationError
++import decimal
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++def test_fix():
++    """Test that the fix works"""
++    field = models.DecimalField(max_digits=10, decimal_places=2)
++    
++    print("=== Testing DecimalField.to_python() fix ===")
++    
++    # Test 1: Dictionary should now raise ValidationError
++    print("1. Testing with dictionary...")
++    try:
++        field.to_python({'invalid': 'dict'})
++        print("  FAIL: Should have raised ValidationError")
++        return False
++    except ValidationError:
++        print("  PASS: ValidationError raised as expected")
++    except TypeError as e:
++        print(f"  FAIL: Still getting TypeError: {e}")
++        return False
++    
++    # Test 2: Other invalid types should also raise ValidationError
++    print("2. Testing with list...")
++    try:
++        field.to_python([1, 2, 3])
++        print("  FAIL: Should have raised ValidationError")
++        return False
++    except ValidationError:
++        print("  PASS: ValidationError raised as expected")
++    except Exception as e:
++        print(f"  FAIL: Unexpected exception: {type(e).__name__}: {e}")
++        return False
++    
++    # Test 3: Valid values should still work
++    print("3. Testing with valid string...")
++    try:
++        result = field.to_python("123.45")
++        expected = decimal.Decimal("123.45")
++        if result == expected:
++            print("  PASS: Valid string works correctly")
++        else:
++            print(f"  FAIL: Expected {expected}, got {result}")
++            return False
++    except Exception as e:
++        print(f"  FAIL: Valid value raised exception: {type(e).__name__}: {e}")
++        return False
++    
++    print("4. Testing with None...")
++    try:
++        result = field.to_python(None)
++        if result is None:
++            print("  PASS: None handled correctly")
++        else:
++            print(f"  FAIL: Expected None, got {result}")
++            return False
++    except Exception as e:
++        print(f"  FAIL: None raised exception: {type(e).__name__}: {e}")
++        return False
++    
++    print("5. Testing with float...")
++    try:
++        result = field.to_python(123.45)
++        expected = decimal.Decimal("123.45")
++        if result == expected:
++            print("  PASS: Float handled correctly")
++        else:
++            print(f"  FAIL: Expected {expected}, got {result}")
++            return False
++    except Exception as e:
++        print(f"  FAIL: Float raised exception: {type(e).__name__}: {e}")
++        return False
++    
++    print("\n=== All tests passed! Fix is working correctly ===")
++    return True
++
++if __name__ == '__main__':
++    test_fix()

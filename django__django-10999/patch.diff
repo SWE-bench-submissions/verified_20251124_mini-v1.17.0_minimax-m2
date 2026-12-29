@@ -1,0 +1,171 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..987e9f2d03
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,62 @@
++#!/usr/bin/env python3
++
++from datetime import timedelta
++from django.utils.dateparse import parse_duration
++
++def test_comprehensive_duration_parsing():
++    """Test various duration formats to ensure the fix doesn't break anything."""
++    
++    test_cases = [
++        # Original positive cases that should still work
++        ('10:15:30', timedelta(hours=10, minutes=15, seconds=30)),
++        ('1:15:30', timedelta(hours=1, minutes=15, seconds=30)),
++        ('15:30', timedelta(minutes=15, seconds=30)),
++        ('30', timedelta(seconds=30)),
++        ('4 15:30', timedelta(days=4, minutes=15, seconds=30)),
++        ('4 10:15:30', timedelta(days=4, hours=10, minutes=15, seconds=30)),
++        
++        # Negative cases that should work
++        ('-30', timedelta(seconds=-30)),
++        ('-15:30', timedelta(minutes=-15, seconds=30)),
++        ('-1:15:30', timedelta(hours=-1, minutes=15, seconds=30)),
++        
++        # The specific bug cases that were failing
++        ('-1:-15:30', timedelta(hours=-1, minutes=-15, seconds=30)),
++        ('-2:-30:-45', timedelta(hours=-2, minutes=-30, seconds=-45)),
++        ('-10:-05:-15', timedelta(hours=-10, minutes=-5, seconds=-15)),
++        
++        # Mixed cases
++        ('-1:15:-30', timedelta(hours=-1, minutes=15, seconds=-30)),
++        ('1:-15:30', timedelta(hours=1, minutes=-15, seconds=30)),
++        
++        # Edge cases with microseconds
++        ('-1:-15:30.123456', timedelta(hours=-1, minutes=-15, seconds=30, microseconds=123456)),
++        ('-1:-15:30.1', timedelta(hours=-1, minutes=-15, seconds=30, milliseconds=100)),
++        
++        # Cases with days
++        ('-1 -1:15:30', timedelta(days=-1, hours=-1, minutes=15, seconds=30)),
++        ('-1 -1:-15:-30', timedelta(days=-1, hours=-1, minutes=-15, seconds=-30)),
++    ]
++    
++    all_passed = True
++    for duration_str, expected in test_cases:
++        result = parse_duration(duration_str)
++        passed = result == expected
++        if not passed:
++            all_passed = False
++            
++        print(f"Input: {duration_str}")
++        print(f"Expected: {expected}")
++        print(f"Got: {result}")
++        print(f"Match: {passed}")
++        print("-" * 40)
++    
++    if all_passed:
++        print("All tests PASSED!")
++    else:
++        print("Some tests FAILED!")
++    
++    return all_passed
++
++if __name__ == "__main__":
++    test_comprehensive_duration_parsing()
+diff --git a/django/utils/dateparse.py b/django/utils/dateparse.py
+index 8d08b7d1d3..a037758784 100644
+--- a/django/utils/dateparse.py
++++ b/django/utils/dateparse.py
+@@ -29,7 +29,7 @@ datetime_re = re.compile(
+ standard_duration_re = re.compile(
+     r'^'
+     r'(?:(?P<days>-?\d+) (days?, )?)?'
+-    r'((?:(?P<hours>-?\d+):)(?=\d+:\d+))?'
++    r'((?:(?P<hours>-?\d+):)(?=-?\d+:-?\d+))?'
+     r'(?:(?P<minutes>-?\d+):)?'
+     r'(?P<seconds>-?\d+)'
+     r'(?:\.(?P<microseconds>\d{1,6})\d{0,6})?'
+diff --git a/fix_regex.py b/fix_regex.py
+new file mode 100644
+index 0000000000..e5e3432e7c
+--- /dev/null
++++ b/fix_regex.py
+@@ -0,0 +1,18 @@
++#!/usr/bin/env python3
++
++# Read the file
++with open('/testbed/django/utils/dateparse.py', 'r') as f:
++    lines = f.readlines()
++
++# Find and replace the problematic line
++for i, line in enumerate(lines):
++    if 'r\'((?:(?P<hours>-?\d+):)(?=\d+:\d+))?\'' in line:
++        lines[i] = line.replace('(?=\d+:\d+)', '(?=-?\d+:-?\d+)')
++        print(f"Fixed line {i+1}: {lines[i].strip()}")
++        break
++
++# Write back the file
++with open('/testbed/django/utils/dateparse.py', 'w') as f:
++    f.writelines(lines)
++
++print("Fix applied successfully")
+diff --git a/test_negative_duration.py b/test_negative_duration.py
+new file mode 100644
+index 0000000000..c12c8b1836
+--- /dev/null
++++ b/test_negative_duration.py
+@@ -0,0 +1,26 @@
++#!/usr/bin/env python3
++
++from datetime import timedelta
++from django.utils.dateparse import parse_duration
++
++def test_negative_durations():
++    """Test cases for negative durations that should work but currently fail."""
++    
++    # Test cases that should work with negative hours
++    test_cases = [
++        ('-1:15:30', timedelta(hours=-1, minutes=15, seconds=30)),
++        ('-2:30:45', timedelta(hours=-2, minutes=30, seconds=45)),
++        ('-10:05:15', timedelta(hours=-10, minutes=5, seconds=15)),
++    ]
++    
++    print("Testing negative duration parsing...")
++    for duration_str, expected in test_cases:
++        result = parse_duration(duration_str)
++        print(f"Input: {duration_str}")
++        print(f"Expected: {expected}")
++        print(f"Got: {result}")
++        print(f"Match: {result == expected}")
++        print("-" * 40)
++
++if __name__ == "__main__":
++    test_negative_durations()
+diff --git a/test_specific_issue.py b/test_specific_issue.py
+new file mode 100644
+index 0000000000..9a47edf4a3
+--- /dev/null
++++ b/test_specific_issue.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++
++from datetime import timedelta
++from django.utils.dateparse import parse_duration
++
++def test_specific_negative_duration_issue():
++    """Test the specific issue with negative durations mentioned in the PR."""
++    
++    # The issue is that negative hours with negative minutes/seconds don't work
++    # because the lookahead (?=\d+:\d+) doesn't allow negative signs in the lookahead
++    test_cases = [
++        # These should work but might fail due to the lookahead issue
++        ('-1:-15:30', timedelta(hours=-1, minutes=-15, seconds=30)),
++        ('-2:-30:-45', timedelta(hours=-2, minutes=-30, seconds=-45)),
++        ('-10:-05:-15', timedelta(hours=-10, minutes=-5, seconds=-15)),
++    ]
++    
++    print("Testing specific negative duration parsing issue...")
++    for duration_str, expected in test_cases:
++        result = parse_duration(duration_str)
++        print(f"Input: {duration_str}")
++        print(f"Expected: {expected}")
++        print(f"Got: {result}")
++        print(f"Match: {result == expected}")
++        print("-" * 40)
++
++if __name__ == "__main__":
++    test_specific_negative_duration_issue()

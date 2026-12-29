@@ -1,0 +1,369 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..1e8a6ffe77
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,18 @@
++
++import os
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.staticfiles',
++]
++
++STATIC_URL = '/static/'
++STATIC_ROOT = os.path.join(os.path.dirname(__file__), 'staticfiles')
++
++# Create a custom storage class with max_post_process_passes = 10
++from django.contrib.staticfiles.storage import ManifestStaticFilesStorage
++
++class MyManifestStaticFilesStorage(ManifestStaticFilesStorage):
++    max_post_process_passes = 10
++
++STATICFILES_STORAGE = 'comprehensive_test.MyManifestStaticFilesStorage'
+diff --git a/django/contrib/staticfiles/storage.py b/django/contrib/staticfiles/storage.py
+index f957a667b2..720767aa9e 100644
+--- a/django/contrib/staticfiles/storage.py
++++ b/django/contrib/staticfiles/storage.py
+@@ -261,6 +261,7 @@ class HashedFilesMixin:
+ 
+         paths = {path: paths[path] for path in adjustable_paths}
+ 
++        substitutions = False
+         for i in range(self.max_post_process_passes):
+             substitutions = False
+             for name, hashed_name, processed, subst in self._post_process(paths, adjustable_paths, hashed_files):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..33a24f13bf
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,65 @@
++import os
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal Django settings
++settings_content = """
++import os
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.staticfiles',
++]
++
++STATIC_URL = '/static/'
++STATIC_ROOT = os.path.join(os.path.dirname(__file__), 'staticfiles')
++
++# Create a custom storage class with max_post_process_passes = 0
++from django.contrib.staticfiles.storage import ManifestStaticFilesStorage
++
++class MyManifestStaticFilesStorage(ManifestStaticFilesStorage):
++    max_post_process_passes = 0
++
++STATICFILES_STORAGE = 'test_settings.MyManifestStaticFilesStorage'
++"""
++
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++# Create a test static file
++test_static_dir = Path('/testbed/test_static')
++test_static_dir.mkdir(exist_ok=True)
++
++css_file = test_static_dir / 'test.css'
++css_file.write_text('body { background: url("image.png"); }')
++
++# Create a test image file
++image_file = test_static_dir / 'image.png'
++image_file.write_bytes(b'fake image data')
++
++# Change to test directory and run collectstatic
++os.chdir('/testbed')
++
++# Import Django after settings are configured
++import django
++from django.conf import settings
++django.setup()
++
++from django.core.management import execute_from_command_line
++
++print("Running collectstatic with max_post_process_passes = 0...")
++try:
++    execute_from_command_line(['manage.py', 'collectstatic', '--noinput'])
++    print("SUCCESS: No error occurred")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/staticfiles/staticfiles.json b/staticfiles/staticfiles.json
+new file mode 100644
+index 0000000000..c443287985
+--- /dev/null
++++ b/staticfiles/staticfiles.json
+@@ -0,0 +1 @@
++{"paths": {}, "version": "1.0"}
+\ No newline at end of file
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..d7efb576a2
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,123 @@
++import os
++import sys
++import tempfile
++import shutil
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal Django settings
++settings_content = """
++import os
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.staticfiles',
++]
++
++STATIC_URL = '/static/'
++STATIC_ROOT = os.path.join(os.path.dirname(__file__), 'staticfiles')
++
++# Create a custom storage class with max_post_process_passes = 0
++from django.contrib.staticfiles.storage import ManifestStaticFilesStorage
++
++class MyManifestStaticFilesStorage(ManifestStaticFilesStorage):
++    max_post_process_passes = 0
++
++STATICFILES_STORAGE = 'test_settings.MyManifestStaticFilesStorage'
++"""
++
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++# Create a test static file
++test_static_dir = Path('/testbed/test_static')
++test_static_dir.mkdir(exist_ok=True)
++
++css_file = test_static_dir / 'test.css'
++css_file.write_text('body { background: url("image.png"); }')
++
++# Create a test image file
++image_file = test_static_dir / 'image.png'
++image_file.write_bytes(b'fake image data')
++
++# Change to test directory and run collectstatic
++os.chdir('/testbed')
++
++# Import Django after settings are configured
++import django
++from django.conf import settings
++django.setup()
++
++from django.core.management import execute_from_command_line
++
++def test_max_post_process_passes(value):
++    print(f"\n=== Testing max_post_process_passes = {value} ===")
++    
++    # Update the settings
++    settings_content = f"""
++import os
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.staticfiles',
++]
++
++STATIC_URL = '/static/'
++STATIC_ROOT = os.path.join(os.path.dirname(__file__), 'staticfiles')
++
++# Create a custom storage class with max_post_process_passes = {value}
++from django.contrib.staticfiles.storage import ManifestStaticFilesStorage
++
++class MyManifestStaticFilesStorage(ManifestStaticFilesStorage):
++    max_post_process_passes = {value}
++
++STATICFILES_STORAGE = 'test_settings.MyManifestStaticFilesStorage'
++"""
++    
++    with open('/testbed/test_settings.py', 'w') as f:
++        f.write(settings_content)
++    
++    # Clear the cached settings
++    from django.conf import settings as django_settings
++    django_settings._wrapped = None
++    
++    # Re-import the storage class
++    import importlib
++    import test_settings
++    importlib.reload(test_settings)
++    
++    # Re-setup Django
++    django.setup()
++    
++    # Clean up static files directory
++    static_root = Path('/testbed/staticfiles')
++    if static_root.exists():
++        shutil.rmtree(static_root)
++    
++    try:
++        execute_from_command_line(['manage.py', 'collectstatic', '--noinput'])
++        print(f"SUCCESS: max_post_process_passes = {value} works correctly")
++        return True
++    except Exception as e:
++        print(f"ERROR with max_post_process_passes = {value}: {type(e).__name__}: {e}")
++        import traceback
++        traceback.print_exc()
++        return False
++
++# Test different values
++test_values = [0, 1, 2, 5]
++all_passed = True
++
++for value in test_values:
++    if not test_max_post_process_passes(value):
++        all_passed = False
++
++if all_passed:
++    print("\n🎉 All tests passed!")
++else:
++    print("\n❌ Some tests failed!")
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..03972a378e
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,18 @@
++
++import os
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.staticfiles',
++]
++
++STATIC_URL = '/static/'
++STATIC_ROOT = os.path.join(os.path.dirname(__file__), 'staticfiles')
++
++# Create a custom storage class with max_post_process_passes = 5
++from django.contrib.staticfiles.storage import ManifestStaticFilesStorage
++
++class MyManifestStaticFilesStorage(ManifestStaticFilesStorage):
++    max_post_process_passes = 5
++
++STATICFILES_STORAGE = 'test_settings.MyManifestStaticFilesStorage'
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..0ed3f44170
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,79 @@
++import os
++import sys
++import shutil
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up Django environment
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create minimal Django settings for each test
++def run_test(max_passes):
++    settings_content = f"""
++import os
++
++SECRET_KEY = 'test-key'
++INSTALLED_APPS = [
++    'django.contrib.staticfiles',
++]
++
++STATIC_URL = '/static/'
++STATIC_ROOT = os.path.join(os.path.dirname(__file__), 'staticfiles')
++
++# Create a custom storage class with max_post_process_passes = {max_passes}
++from django.contrib.staticfiles.storage import ManifestStaticFilesStorage
++
++class MyManifestStaticFilesStorage(ManifestStaticFilesStorage):
++    max_post_process_passes = {max_passes}
++
++STATICFILES_STORAGE = 'test_settings.MyManifestStaticFilesStorage'
++"""
++
++    with open('/testbed/test_settings.py', 'w') as f:
++        f.write(settings_content)
++
++    # Create test static files
++    test_static_dir = Path('/testbed/test_static')
++    test_static_dir.mkdir(exist_ok=True)
++    
++    css_file = test_static_dir / 'test.css'
++    css_file.write_text('body { background: url("image.png"); }')
++    
++    image_file = test_static_dir / 'image.png'
++    image_file.write_bytes(b'fake image data')
++
++    # Import Django after settings are configured
++    import django
++    from django.conf import settings
++    django.setup()
++
++    from django.core.management import execute_from_command_line
++
++    # Clean up static files directory
++    static_root = Path('/testbed/staticfiles')
++    if static_root.exists():
++        shutil.rmtree(static_root)
++    
++    try:
++        execute_from_command_line(['manage.py', 'collectstatic', '--noinput'])
++        print(f"✅ SUCCESS: max_post_process_passes = {max_passes}")
++        return True
++    except Exception as e:
++        print(f"❌ ERROR with max_post_process_passes = {max_passes}: {type(e).__name__}: {e}")
++        return False
++
++# Test the specific values
++test_values = [0, 1, 2, 5]
++all_passed = True
++
++for value in test_values:
++    print(f"\n=== Testing max_post_process_passes = {value} ===")
++    if not run_test(value):
++        all_passed = False
++
++if all_passed:
++    print("\n🎉 All tests passed!")
++else:
++    print("\n❌ Some tests failed!")
+diff --git a/test_static/image.png b/test_static/image.png
+new file mode 100644
+index 0000000000..dffd989457
+--- /dev/null
++++ b/test_static/image.png
+@@ -0,0 +1 @@
++fake image data
+\ No newline at end of file
+diff --git a/test_static/test.css b/test_static/test.css
+new file mode 100644
+index 0000000000..8516957475
+--- /dev/null
++++ b/test_static/test.css
+@@ -0,0 +1 @@
++body { background: url("image.png"); }
+\ No newline at end of file

@@ -1,0 +1,176 @@
+diff --git a/django/db/backends/mysql/base.py b/django/db/backends/mysql/base.py
+index 2c62182d31..8b28a60485 100644
+--- a/django/db/backends/mysql/base.py
++++ b/django/db/backends/mysql/base.py
+@@ -200,9 +200,9 @@ class DatabaseWrapper(BaseDatabaseWrapper):
+         if settings_dict['USER']:
+             kwargs['user'] = settings_dict['USER']
+         if settings_dict['NAME']:
+-            kwargs['db'] = settings_dict['NAME']
++            kwargs['database'] = settings_dict['NAME']
+         if settings_dict['PASSWORD']:
+-            kwargs['passwd'] = settings_dict['PASSWORD']
++            kwargs['password'] = settings_dict['PASSWORD']
+         if settings_dict['HOST'].startswith('/'):
+             kwargs['unix_socket'] = settings_dict['HOST']
+         elif settings_dict['HOST']:
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..331bcd10d5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the deprecated MySQL kwargs issue.
++This script will check if the MySQL backend is using deprecated kwargs.
++"""
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Import Django and setup
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.mysql',
++                'NAME': 'test_db',
++                'USER': 'test_user',
++                'PASSWORD': 'test_pass',
++                'HOST': 'localhost',
++                'PORT': '3306',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Now test the MySQL backend
++from django.db.backends.mysql.base import DatabaseWrapper
++
++# Create a DatabaseWrapper instance
++db_wrapper = DatabaseWrapper({
++    'ENGINE': 'django.db.backends.mysql',
++    'NAME': 'test_db',
++    'USER': 'test_user',
++    'PASSWORD': 'test_pass',
++    'HOST': 'localhost',
++    'PORT': '3306',
++})
++
++# Get connection params to see what kwargs are being used
++try:
++    connection_params = db_wrapper.get_connection_params()
++    print("Connection parameters:")
++    for key, value in connection_params.items():
++        if key in ['db', 'passwd', 'database', 'password']:
++            print(f"  {key}: {value}")
++    
++    # Check for deprecated kwargs
++    deprecated_kwargs = []
++    if 'db' in connection_params:
++        deprecated_kwargs.append('db')
++    if 'passwd' in connection_params:
++        deprecated_kwargs.append('passwd')
++    
++    if deprecated_kwargs:
++        print(f"\n❌ ISSUE FOUND: Using deprecated kwargs: {deprecated_kwargs}")
++        print("   These should be replaced with 'database' and 'password'")
++    else:
++        print("\n✅ No deprecated kwargs found")
++        
++except Exception as e:
++    print(f"Error getting connection params: {e}")
++    print("This might be expected if MySQL client library is not installed")
++
+diff --git a/verify_fix.py b/verify_fix.py
+new file mode 100644
+index 0000000000..3c40778ffb
+--- /dev/null
++++ b/verify_fix.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python3
++"""
++Script to verify that the deprecated MySQL kwargs issue has been fixed.
++"""
++
++import sys
++import os
++
++def check_mysql_base_file():
++    """Check that the MySQL base.py file no longer uses deprecated kwargs."""
++    file_path = '/testbed/django/db/backends/mysql/base.py'
++    
++    with open(file_path, 'r') as f:
++        content = f.read()
++    
++    # Check for deprecated kwargs
++    deprecated_found = []
++    if "kwargs['db']" in content:
++        deprecated_found.append("kwargs['db']")
++    if 'kwargs["db"]' in content:
++        deprecated_found.append('kwargs["db"]')
++    if "kwargs['passwd']" in content:
++        deprecated_found.append("kwargs['passwd']")
++    if 'kwargs["passwd"]' in content:
++        deprecated_found.append('kwargs["passwd"]')
++    
++    # Check for new kwargs
++    new_kwargs_found = []
++    if "kwargs['database']" in content:
++        new_kwargs_found.append("kwargs['database']")
++    if 'kwargs["database"]' in content:
++        new_kwargs_found.append('kwargs["database"]')
++    if "kwargs['password']" in content:
++        new_kwargs_found.append("kwargs['password']")
++    if 'kwargs["password"]' in content:
++        new_kwargs_found.append('kwargs["password"]')
++    
++    print("=== MySQL Backend Kwargs Verification ===")
++    print()
++    
++    if deprecated_found:
++        print(f"❌ ISSUE: Still found deprecated kwargs: {deprecated_found}")
++        return False
++    else:
++        print("✅ No deprecated kwargs found")
++    
++    if new_kwargs_found:
++        print(f"✅ Found new kwargs: {new_kwargs_found}")
++    else:
++        print("⚠️  Warning: No new kwargs found")
++    
++    # Show the relevant lines
++    lines = content.split('\n')
++    print("\n=== Relevant lines from get_connection_params method ===")
++    in_method = False
++    for i, line in enumerate(lines):
++        if 'def get_connection_params' in line:
++            in_method = True
++        elif in_method and line.strip().startswith('def '):
++            in_method = False
++        elif in_method and ('database' in line or 'password' in line or 'db' in line or 'passwd' in line):
++            print(f"Line {i+1}: {line.strip()}")
++    
++    return len(deprecated_found) == 0 and len(new_kwargs_found) > 0
++
++if __name__ == "__main__":
++    success = check_mysql_base_file()
++    if success:
++        print("\n🎉 Fix verified successfully!")
++        sys.exit(0)
++    else:
++        print("\n💥 Fix verification failed!")
++        sys.exit(1)
++

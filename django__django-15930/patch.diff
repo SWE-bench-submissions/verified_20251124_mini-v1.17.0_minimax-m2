@@ -1,0 +1,612 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..03f8d833ea
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,129 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField
++from django.db.models.query_utils import Q
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define a simple User model
++class User(models.Model):
++    pk = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    age = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Add some test data
++User.objects.create(name="User 1", age=25)
++User.objects.create(name="User 2", age=35)
++User.objects.create(name="User 3", age=15)
++
++print("=== Testing various Case/When scenarios ===")
++
++# Test 1: Original problematic case
++print("\n1. Testing ~Q(pk__in=[]) - the original issue:")
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("-_a").values("pk", "_a")
++    
++    print("✓ Query successful!")
++    print("SQL:", str(result.query))
++    print("Results:", list(result))
++except Exception as e:
++    print("✗ Error:", e)
++
++# Test 2: Regular Q objects should still work
++print("\n2. Testing regular Q objects:")
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(Q(age__gte=20), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("-_a").values("pk", "age", "_a")
++    
++    print("✓ Query successful!")
++    print("Results:", list(result))
++except Exception as e:
++    print("✗ Error:", e)
++
++# Test 3: Multiple When conditions
++print("\n3. Testing multiple When conditions:")
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value("always_true")),
++            When(Q(age__gte=30), then=Value("adult")),
++            default=Value("young"),
++            output_field=models.CharField(max_length=20),
++        )
++    ).order_by("pk").values("pk", "age", "_a")
++    
++    print("✓ Query successful!")
++    print("Results:", list(result))
++except Exception as e:
++    print("✗ Error:", e)
++
++# Test 4: Empty IN without negation (should raise EmptyResultSet)
++print("\n4. Testing Q(pk__in=[]) without negation:")
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).values("pk", "_a")
++    
++    print("✓ Query successful!")
++    print("Results:", list(result))
++except Exception as e:
++    print("✓ Expected error:", e)
++
++# Test 5: Mixed conditions
++print("\n5. Testing mixed conditions with ~Q(pk__in=[]):")
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]) & Q(age__gte=20), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("-_a").values("pk", "age", "_a")
++    
++    print("✓ Query successful!")
++    print("Results:", list(result))
++except Exception as e:
++    print("✗ Error:", e)
++
++print("\n=== All tests completed ===")
+diff --git a/debug_compilation.py b/debug_compilation.py
+new file mode 100644
+index 0000000000..d468ba3d55
+--- /dev/null
++++ b/debug_compilation.py
+@@ -0,0 +1,88 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField
++from django.db.models.query_utils import Q
++from django.core.exceptions import EmptyResultSet
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define a simple User model
++class User(models.Model):
++    pk = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test the problematic query step by step
++print("Testing step by step...")
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Add some test data
++User.objects.create(name="User 1")
++User.objects.create(name="User 2")
++
++# Test the Q objects
++q_empty_in = Q(pk__in=[])
++q_negated_empty_in = ~Q(pk__in=[])
++
++print("Q(pk__in=[]):", q_empty_in)
++print("~Q(pk__in=[]):", q_negated_empty_in)
++
++# Test the When object
++when_condition = When(q_negated_empty_in, then=Value(True))
++print("When condition:", when_condition)
++
++# Test compilation
++from django.db.models.sql import Query
++from django.db.models.sql.compiler import SQLCompiler
++
++query = Query(User)
++compiler = SQLCompiler(query, connection, None)
++
++print("\nTesting compilation:")
++try:
++    condition_sql, condition_params = compiler.compile(q_empty_in)
++    print("Q(pk__in=[]) SQL:", condition_sql, "Params:", condition_params)
++except EmptyResultSet:
++    print("Q(pk__in=[]) raised EmptyResultSet")
++except Exception as e:
++    print("Error compiling Q(pk__in=[]):", e)
++
++try:
++    condition_sql, condition_params = compiler.compile(q_negated_empty_in)
++    print("~Q(pk__in=[]) SQL:", condition_sql, "Params:", condition_params)
++except EmptyResultSet:
++    print("~Q(pk__in=[]) raised EmptyResultSet")
++except Exception as e:
++    print("Error compiling ~Q(pk__in=[]):", e)
++
++try:
++    when_sql, when_params = compiler.compile(when_condition)
++    print("When SQL:", when_sql, "Params:", when_params)
++except EmptyResultSet:
++    print("When raised EmptyResultSet")
++except Exception as e:
++    print("Error compiling When:", e)
+diff --git a/django/db/models/expressions.py b/django/db/models/expressions.py
+index 822968ef56..39e2eb13ea 100644
+--- a/django/db/models/expressions.py
++++ b/django/db/models/expressions.py
+@@ -1292,13 +1292,14 @@ class When(Expression):
+         c.result = c.result.resolve_expression(
+             query, allow_joins, reuse, summarize, for_save
+         )
+-        return c
+-
+     def as_sql(self, compiler, connection, template=None, **extra_context):
+         connection.ops.check_expression_support(self)
+         template_params = extra_context
+         sql_params = []
+         condition_sql, condition_params = compiler.compile(self.condition)
++        # Handle empty condition SQL (which means the condition is always true)
++        if not condition_sql:
++            condition_sql = "1=1"
+         template_params["condition"] = condition_sql
+         sql_params.extend(condition_params)
+         result_sql, result_params = compiler.compile(self.result)
+@@ -1307,13 +1308,6 @@ class When(Expression):
+         template = template or self.template
+         return template % template_params, sql_params
+ 
+-    def get_group_by_cols(self, alias=None):
+-        # This is not a complete expression and cannot be used in GROUP BY.
+-        cols = []
+-        for source in self.get_source_expressions():
+-            cols.extend(source.get_group_by_cols())
+-        return cols
+-
+ 
+ @deconstructible(path="django.db.models.Case")
+ class Case(SQLiteNumericMixin, Expression):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..f2fc3c0708
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,60 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField
++from django.db.models.query_utils import Q
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define a simple User model
++class User(models.Model):
++    pk = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Add some test data
++User.objects.create(name="User 1")
++User.objects.create(name="User 2")
++
++# Test the problematic query
++print("Testing the problematic Case() query...")
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("-_a").values("pk")
++    
++    print("Query successful!")
++    print("SQL:", str(result.query))
++    print("Results:", list(result))
++except Exception as e:
++    print("Error occurred:", type(e).__name__)
++    print("Error message:", str(e))
++    print("SQL:", str(result.query) if 'result' in locals() else "No query available")
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..9e1641aad0
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,63 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Case, When, Value, BooleanField
++from django.db.models.query_utils import Q
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define a simple User model
++class User(models.Model):
++    pk = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(User)
++
++# Add some test data
++User.objects.create(name="User 1")
++User.objects.create(name="User 2")
++
++# Test the problematic query
++print("Testing the problematic Case() query...")
++try:
++    result = User.objects.annotate(
++        _a=Case(
++            When(~Q(pk__in=[]), then=Value(True)),
++            default=Value(False),
++            output_field=BooleanField(),
++        )
++    ).order_by("-_a").values("pk", "_a")
++    
++    print("✓ Query successful!")
++    results = list(result)
++    print("Results:", results)
++    
++    # Verify all rows have _a=True (since ~Q(pk__in=[]) should always be true)
++    all_true = all(row['_a'] for row in results)
++    print("All rows annotated with True:", all_true)
++    
++except Exception as e:
++    print("✗ Error:", type(e).__name__, str(e))
+diff --git a/test_q_behavior.py b/test_q_behavior.py
+new file mode 100644
+index 0000000000..f411cb73a2
+--- /dev/null
++++ b/test_q_behavior.py
+@@ -0,0 +1,56 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.query_utils import Q
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define a simple User model
++class User(models.Model):
++    pk = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test Q object behavior
++print("Testing Q object behavior...")
++
++# Test Q(pk__in=[])
++q_empty_in = Q(pk__in=[])
++print("Q(pk__in=[]):", q_empty_in)
++print("Q(pk__in=[]) negated:", ~q_empty_in)
++
++# Let's see what happens when we compile these
++from django.db.models.sql import Query
++
++query = Query(User)
++where_empty_in = q_empty_in.clone()
++where_empty_in_negated = (~q_empty_in).clone()
++
++print("Empty IN where:", where_empty_in)
++print("Negated empty IN where:", where_empty_in_negated)
++
++# Try to see the SQL
++try:
++    print("Empty IN SQL:", where_empty_in.as_sql(query.get_connection(), query))
++    print("Negated empty IN SQL:", where_empty_in_negated.as_sql(query.get_connection(), query))
++except Exception as e:
++    print("Error compiling Q objects:", e)
+diff --git a/test_q_negation.py b/test_q_negation.py
+new file mode 100644
+index 0000000000..447ad54f11
+--- /dev/null
++++ b/test_q_negation.py
+@@ -0,0 +1,68 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.query_utils import Q
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define a simple User model
++class User(models.Model):
++    pk = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test the behavior of empty IN lookups
++print("Testing Q object behavior with empty IN...")
++
++# Test the original problematic case
++q_empty_in = Q(pk__in=[])
++q_negated_empty_in = ~Q(pk__in=[])
++
++print("Q(pk__in=[]):", q_empty_in)
++print("~Q(pk__in=[]):", q_negated_empty_in)
++
++# Let's see what the Where node looks like
++from django.db.models.sql.where import Where
++
++print("\nWhere nodes:")
++print("Empty IN Where node:", Where(q_empty_in))
++print("Negated empty IN Where node:", Where(q_negated_empty_in))
++
++# Test compilation
++from django.db.models.sql import Query
++from django.db.models.sql.compiler import SQLCompiler
++
++query = Query(User)
++compiler = SQLCompiler(query, query.get_connection(), query.get_use_url_fields())
++
++print("\nTesting compilation:")
++try:
++    empty_in_sql, empty_in_params = compiler.compile(q_empty_in)
++    print("Q(pk__in=[]) SQL:", empty_in_sql, "Params:", empty_in_params)
++except Exception as e:
++    print("Error compiling Q(pk__in=[]):", e)
++
++try:
++    negated_empty_in_sql, negated_empty_in_params = compiler.compile(q_negated_empty_in)
++    print("~Q(pk__in=[]) SQL:", negated_empty_in_sql, "Params:", negated_empty_in_params)
++except Exception as e:
++    print("Error compiling ~Q(pk__in=[]):", e)
+diff --git a/test_where_node.py b/test_where_node.py
+new file mode 100644
+index 0000000000..592b6ae1d3
+--- /dev/null
++++ b/test_where_node.py
+@@ -0,0 +1,71 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models.query_utils import Q
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++    django.setup()
++
++# Define a simple User model
++class User(models.Model):
++    pk = models.AutoField(primary_key=True)
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Test the behavior of empty IN lookups
++print("Testing WhereNode behavior with empty IN...")
++
++# Test the original problematic case
++q_empty_in = Q(pk__in=[])
++q_negated_empty_in = ~Q(pk__in=[])
++
++print("Q(pk__in=[]):", q_empty_in)
++print("~Q(pk__in=[]):", q_negated_empty_in)
++
++# Let's see what the Where node looks like
++from django.db.models.sql.where import WhereNode
++
++print("\nWhereNode children:")
++print("Empty IN WhereNode children:", list(q_empty_in.children))
++print("Negated empty IN WhereNode children:", list(q_negated_empty_in.children))
++
++# Test compilation
++from django.db.models.sql import Query
++from django.db import connection
++
++query = Query(User)
++
++print("\nTesting compilation:")
++try:
++    # Test empty IN compilation
++    empty_in_where = WhereNode(q_empty_in)
++    empty_in_sql, empty_in_params = empty_in_where.as_sql(connection, query)
++    print("Q(pk__in=[]) SQL:", empty_in_sql, "Params:", empty_in_params)
++except Exception as e:
++    print("Error compiling Q(pk__in=[]):", e)
++
++try:
++    # Test negated empty IN compilation
++    negated_empty_in_where = WhereNode(q_negated_empty_in)
++    negated_empty_in_sql, negated_empty_in_params = negated_empty_in_where.as_sql(connection, query)
++    print("~Q(pk__in=[]) SQL:", negated_empty_in_sql, "Params:", negated_empty_in_params)
++except Exception as e:
++    print("Error compiling ~Q(pk__in=[]):", e)

@@ -1,0 +1,896 @@
+diff --git a/check_contains_aggregate.py b/check_contains_aggregate.py
+new file mode 100644
+index 0000000000..f3703cb2af
+--- /dev/null
++++ b/check_contains_aggregate.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum
++from django.db.models.functions import Coalesce
++from django.db.models.sql.query import Query
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++# Test the issue
++base_query = Query(Book)
++sum_agg = Sum("id", default=0)
++print(f"Original Sum aggregate:")
++print(f"  is_summary: {sum_agg.is_summary}")
++print(f"  contains_aggregate: {sum_agg.contains_aggregate}")
++
++# Resolve the expression to simulate what happens during query processing
++resolved = sum_agg.resolve_expression(base_query, allow_joins=True, reuse=None, summarize=True, for_save=False)
++print(f"\nResolved aggregate:")
++print(f"  Type: {type(resolved)}")
++print(f"  is_summary: {getattr(resolved, 'is_summary', 'Not set')}")
++print(f"  contains_aggregate: {getattr(resolved, 'contains_aggregate', 'Not set')}")
++
++# Check what the Coalesce wrapper looks like
++if isinstance(resolved, Coalesce):
++    print(f"\nCoalesce wrapper:")
++    print(f"  args: {resolved.get_source_expressions()}")
++    print(f"  is_summary: {getattr(resolved, 'is_summary', 'Not set')}")
++    print(f"  contains_aggregate: {getattr(resolved, 'contains_aggregate', 'Not set')}")
++    
++    # Check the inner aggregate
++    inner_agg = resolved.get_source_expressions()[0]
++    print(f"\nInner aggregate:")
++    print(f"  Type: {type(inner_agg)}")
++    print(f"  is_summary: {getattr(inner_agg, 'is_summary', 'Not set')}")
++    print(f"  contains_aggregate: {getattr(inner_agg, 'contains_aggregate', 'Not set')}")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..b604a3b89e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,160 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the fix for the issue:
++aggregate() with 'default' after annotate() crashes.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum, Count, Avg, Max, Min
++from django.db.models.functions import Coalesce
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    pages = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++# Create test data
++Book.objects.create(title="Book 1", pages=100)
++Book.objects.create(title="Book 2", pages=200)
++Book.objects.create(title="Book 3", pages=150)
++
++print("=== Comprehensive Test Suite for Aggregate Default Fix ===")
++
++# Test 1: Original issue - annotate() + aggregate() with default
++print("\n1. Original issue - annotate() + aggregate() with default")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(Sum("pages", default=0))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'pages__sum': 450}, f"Expected 450, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 2: annotate() + aggregate() without default (should still work)
++print("\n2. annotate() + aggregate() without default")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(Sum("pages"))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'pages__sum': 450}, f"Expected 450, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 3: Empty result set with default
++print("\n3. Empty result set with default")
++try:
++    result = Book.objects.filter(pages__gt=1000).annotate(idx=F("id")).aggregate(Sum("pages", default=0))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'pages__sum': 0}, f"Expected 0, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 4: Multiple aggregates with defaults
++print("\n4. Multiple aggregates with defaults")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(
++        total_pages=Sum("pages", default=0),
++        avg_pages=Avg("pages", default=0),
++        max_pages=Max("pages", default=0),
++        min_pages=Min("pages", default=0)
++    )
++    print(f"✓ SUCCESS: {result}")
++    expected = {
++        'total_pages': 450,
++        'avg_pages': 150.0,
++        'max_pages': 200,
++        'min_pages': 100
++    }
++    for key, value in expected.items():
++        if abs(result[key] - value) > 0.001:  # Allow for floating point precision
++            print(f"✗ ERROR: Expected {key}={value}, got {result[key]}")
++            sys.exit(1)
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 5: Without annotations (normal case)
++print("\n5. Without annotations (normal case)")
++try:
++    result = Book.objects.aggregate(Sum("pages", default=0))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'pages__sum': 450}, f"Expected 450, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 6: Coalesce workaround (should still work)
++print("\n6. Coalesce workaround (should still work)")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(x=Coalesce(Sum("pages"), 0))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'x': 450}, f"Expected 450, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 7: Complex expressions with defaults
++print("\n7. Complex expressions with defaults")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(
++        complex_sum=Sum(F("pages") + F("id"), default=0)
++    )
++    print(f"✓ SUCCESS: {result}")
++    # 100+1 + 200+2 + 150+3 = 456
++    expected = 456
++    if result['complex_sum'] != expected:
++        print(f"✗ ERROR: Expected {expected}, got {result['complex_sum']}")
++        sys.exit(1)
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 8: Multiple annotations with aggregates with defaults
++print("\n8. Multiple annotations with aggregates with defaults")
++try:
++    result = Book.objects.annotate(
++        idx=F("id"),
++        doubled_pages=F("pages") * 2
++    ).aggregate(
++        total_pages=Sum("pages", default=0),
++        total_doubled=Sum("doubled_pages", default=0)
++    )
++    print(f"✓ SUCCESS: {result}")
++    expected = {'total_pages': 450, 'total_doubled': 900}
++    if result != expected:
++        print(f"✗ ERROR: Expected {expected}, got {result}")
++        sys.exit(1)
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++print("\n=== All tests passed! The fix is working correctly. ===")
+diff --git a/debug_detailed.py b/debug_detailed.py
+new file mode 100644
+index 0000000000..3b0714a40a
+--- /dev/null
++++ b/debug_detailed.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++Book.objects.create(title="Book 1")
++
++# Let's debug the query generation process
++qs = Book.objects.annotate(idx=F("id")).aggregate(Sum("id", default=0))
++print(f"Query: {qs.query}")
++print(f"Annotation select: {qs.query.annotation_select}")
++print(f"Annotation select mask: {qs.query.annotation_select_mask}")
++print(f"Select: {qs.query.select}")
++print(f"Default cols: {qs.query.default_cols}")
++
++# Let's manually trigger the aggregation to see the subquery creation
++from django.db.models.sql.query import Query
++from django.db.models.sql.subqueries import AggregateQuery
++
++inner_query = qs.query.clone()
++inner_query.subquery = True
++outer_query = AggregateQuery(Book, inner_query)
++
++print(f"Inner query annotation select: {inner_query.annotation_select}")
++print(f"Inner query select: {inner_query.select}")
++print(f"Inner query default cols: {inner_query.default_cols}")
++print(f"Inner query annotation select mask: {inner_query.annotation_select_mask}")
+diff --git a/debug_sql.py b/debug_sql.py
+new file mode 100644
+index 0000000000..4e219bfa8d
+--- /dev/null
++++ b/debug_sql.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++Book.objects.create(title="Book 1")
++
++# Enable SQL logging
++import logging
++logger = logging.getLogger('django.db.backends')
++logger.setLevel(logging.DEBUG)
++
++# Test the failing case with SQL logging
++print("=== Testing annotate() + aggregate() with default ===")
++try:
++    query = Book.objects.annotate(idx=F("id")).aggregate(Sum("id", default=0))
++    print(f"Result: {query}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/debug_subquery.py b/debug_subquery.py
+new file mode 100644
+index 0000000000..ce4ef95176
+--- /dev/null
++++ b/debug_subquery.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum
++from django.db.models.sql.query import Query
++from django.db.models.sql.subqueries import AggregateQuery
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++# Create a query without executing it to debug the subquery creation
++base_query = Query(Book)
++base_query.add_annotation(F("id"), 'idx', is_summary=False)
++base_query.add_annotation(Sum("id", default=0), 'id__sum', is_summary=True)
++
++print("=== Base query state ===")
++print(f"Annotation select: {base_query.annotation_select}")
++print(f"Select: {base_query.select}")
++print(f"Default cols: {base_query.default_cols}")
++print(f"Annotations: {base_query.annotations}")
++
++# Simulate the get_aggregation process
++added_aggregate_names = ['id__sum']
++existing_annotations = [
++    annotation for alias, annotation
++    in base_query.annotations.items()
++    if alias not in added_aggregate_names
++]
++
++print(f"\nExisting annotations: {existing_annotations}")
++print(f"Added aggregate names: {added_aggregate_names}")
++
++# This should trigger the subquery path
++if (isinstance(base_query.group_by, tuple) or base_query.is_sliced or existing_annotations or
++        base_query.distinct or base_query.combinator):
++    print("\n=== Using subquery path ===")
++    
++    inner_query = base_query.clone()
++    inner_query.subquery = True
++    outer_query = AggregateQuery(Book, inner_query)
++    
++    inner_query.select_for_update = False
++    inner_query.select_related = False
++    inner_query.set_annotation_mask(base_query.annotation_select)
++    
++    print(f"Inner query annotation select: {inner_query.annotation_select}")
++    print(f"Inner query select: {inner_query.select}")
++    print(f"Inner query default cols: {inner_query.default_cols}")
++    print(f"Inner query annotation select mask: {inner_query.annotation_select_mask}")
++    
++    # This is the critical part - moving aggregates from inner to outer query
++    relabels = {t: 'subquery' for t in inner_query.alias_map}
++    relabels[None] = 'subquery'
++    
++    col_cnt = 0
++    for alias, expression in list(inner_query.annotation_select.items()):
++        annotation_select_mask = inner_query.annotation_select_mask
++        print(f"\nProcessing annotation {alias}: {expression}")
++        print(f"Is summary: {expression.is_summary}")
++        print(f"Expression contains_aggregate: {getattr(expression, 'contains_aggregate', False)}")
++        
++        if expression.is_summary:
++            expression, col_cnt = inner_query.rewrite_cols(expression, col_cnt)
++            outer_query.annotations[alias] = expression.relabeled_clone(relabels)
++            del inner_query.annotations[alias]
++            annotation_select_mask.remove(alias)
++            print(f"Moved {alias} to outer query")
++        
++        # Make sure the annotation_select wont use cached results.
++        inner_query.set_annotation_mask(inner_query.annotation_select_mask)
++    
++    print(f"\nAfter processing:")
++    print(f"Inner query annotation select: {inner_query.annotation_select}")
++    print(f"Inner query select: {inner_query.select}")
++    print(f"Inner query default cols: {inner_query.default_cols}")
++    print(f"Inner query annotation select mask: {inner_query.annotation_select_mask}")
++    print(f"Outer query annotations: {outer_query.annotations}")
++    
++    # Check the problematic condition
++    if inner_query.select == () and not inner_query.default_cols and not inner_query.annotation_select_mask:
++        print("\n*** PROBLEM: Inner query has no fields selected! ***")
++        # This should add a field, but let's see what happens
++        inner_query.select = (Book._meta.pk.get_col(inner_query.get_initial_alias()),)
++        print(f"Added select field: {inner_query.select}")
++    
++    # Now let's see what SQL gets generated
++    try:
++        compiler = outer_query.get_compiler('default')
++        sql, params = compiler.as_sql()
++        print(f"\nGenerated SQL: {sql}")
++        print(f"Params: {params}")
++    except Exception as e:
++        print(f"\nSQL generation error: {e}")
+diff --git a/django/db/models/aggregates.py b/django/db/models/aggregates.py
+index 8c4eae7906..85594eac4e 100644
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -64,8 +64,9 @@ class Aggregate(Func):
+             return c
+         if hasattr(default, 'resolve_expression'):
+             default = default.resolve_expression(query, allow_joins, reuse, summarize)
+-        c.default = None  # Reset the default argument before wrapping.
+-        return Coalesce(c, default, output_field=c._output_field_or_none)
++        coalesce_expr = Coalesce(c, default, output_field=c._output_field_or_none)
++        coalesce_expr.is_summary = summarize
++        return coalesce_expr
+ 
+     @property
+     def default_alias(self):
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..75e67cc50d
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,72 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Now import Django models
++from django.db import models
++from django.db.models import F, Sum
++from django.db.models.functions import Coalesce
++
++# Create a simple Book model
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++# Insert some test data
++Book.objects.create(title="Book 1")
++Book.objects.create(title="Book 2")
++Book.objects.create(title="Book 3")
++
++print(f"Total books: {Book.objects.count()}")
++
++# Test case 1: annotate() + aggregate() without default (should work)
++print("\n=== Test 1: annotate() + aggregate() without default ===")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(Sum("id"))
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test case 2: annotate() + aggregate() with default (should fail)
++print("\n=== Test 2: annotate() + aggregate() with default ===")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(Sum("id", default=0))
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test case 3: annotate() + aggregate() with Coalesce (workaround)
++print("\n=== Test 3: annotate() + aggregate() with Coalesce ===")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(x=Coalesce(Sum("id"), 0))
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..bd927038d0
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum, Count, Avg, Max, Min
++from django.db.models.functions import Coalesce
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    pages = models.IntegerField(default=0)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++# Test case 1: Empty result set with default
++print("=== Test 1: Empty result set with default ===")
++try:
++    result = Book.objects.filter(pages__gt=1000).annotate(idx=F("id")).aggregate(Sum("pages", default=0))
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test case 2: Different aggregate functions with defaults
++print("\n=== Test 2: Different aggregate functions with defaults ===")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(
++        Sum("pages", default=0),
++        Count("id", default=0),
++        Avg("pages", default=0),
++        Max("pages", default=0),
++        Min("pages", default=0)
++    )
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test case 3: Multiple aggregates with defaults and aliases
++print("\n=== Test 3: Multiple aggregates with defaults and aliases ===")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(
++        total_pages=Sum("pages", default=0),
++        book_count=Count("id", default=0),
++        avg_pages=Avg("pages", default=0)
++    )
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test case 4: Without annotations (normal case)
++print("\n=== Test 4: Without annotations (normal case) ===")
++try:
++    result = Book.objects.aggregate(Sum("pages", default=0))
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test case 5: With data to ensure defaults work correctly
++print("\n=== Test 5: With data to ensure defaults work correctly ===")
++Book.objects.create(title="Book 1", pages=100)
++Book.objects.create(title="Book 2", pages=200)
++
++try:
++    result = Book.objects.filter(pages__gt=1000).annotate(idx=F("id")).aggregate(Sum("pages", default=0))
++    print(f"SUCCESS (empty result with default): {result}")
++    
++    result = Book.objects.annotate(idx=F("id")).aggregate(Sum("pages", default=0))
++    print(f"SUCCESS (with data): {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++# Test case 6: Complex expressions with defaults
++print("\n=== Test 6: Complex expressions with defaults ===")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(
++        complex_sum=Sum(F("pages") + F("id"), default=0)
++    )
++    print(f"SUCCESS: {result}")
++except Exception as e:
++    print(f"ERROR: {e}")
+diff --git a/test_existing_functionality.py b/test_existing_functionality.py
+new file mode 100644
+index 0000000000..cdd1537cfd
+--- /dev/null
++++ b/test_existing_functionality.py
+@@ -0,0 +1,125 @@
++#!/usr/bin/env python
++"""
++Test to ensure existing functionality still works after the fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum, Count, Avg, Max, Min
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    pages = models.IntegerField(default=0)
++    author = models.CharField(max_length=100, default="")
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++# Create test data
++Book.objects.create(title="Book 1", pages=100, author="Author A")
++Book.objects.create(title="Book 2", pages=200, author="Author A")
++Book.objects.create(title="Book 3", pages=150, author="Author B")
++
++print("=== Testing Existing Functionality ===")
++
++# Test 1: Aggregates without defaults (should still work)
++print("\n1. Aggregates without defaults")
++try:
++    result = Book.objects.aggregate(Sum("pages"), Count("id"), Avg("pages"))
++    print(f"✓ SUCCESS: {result}")
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 2: Aggregates with distinct
++print("\n2. Aggregates with distinct")
++try:
++    result = Book.objects.aggregate(Count("author", distinct=True))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'author__count': 2}, f"Expected 2 distinct authors, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 3: Aggregates with filter
++print("\n3. Aggregates with filter")
++try:
++    result = Book.objects.filter(author="Author A").aggregate(Sum("pages"))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'pages__sum': 300}, f"Expected 300, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 4: Annotate + aggregate without default
++print("\n4. Annotate + aggregate without default")
++try:
++    result = Book.objects.annotate(idx=F("id")).aggregate(Sum("pages"))
++    print(f"✓ SUCCESS: {result}")
++    assert result == {'pages__sum': 450}, f"Expected 450, got {result}"
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 5: Multiple annotations + multiple aggregates
++print("\n5. Multiple annotations + multiple aggregates")
++try:
++    result = Book.objects.annotate(
++        idx=F("id"),
++        doubled_pages=F("pages") * 2
++    ).aggregate(
++        total_pages=Sum("pages"),
++        total_doubled=Sum("doubled_pages"),
++        book_count=Count("id")
++    )
++    print(f"✓ SUCCESS: {result}")
++    expected = {'total_pages': 450, 'total_doubled': 900, 'book_count': 3}
++    if result != expected:
++        print(f"✗ ERROR: Expected {expected}, got {result}")
++        sys.exit(1)
++except Exception as e:
++    print(f"✗ ERROR: {e}")
++    sys.exit(1)
++
++# Test 6: Verify Count still doesn't allow default
++print("\n6. Verify Count still doesn't allow default")
++try:
++    result = Book.objects.aggregate(Count("id", default=0))
++    print(f"✗ ERROR: Count should not allow default parameter")
++    sys.exit(1)
++except TypeError as e:
++    if "does not allow default" in str(e):
++        print(f"✓ SUCCESS: Count correctly rejects default parameter")
++    else:
++        print(f"✗ ERROR: Unexpected error: {e}")
++        sys.exit(1)
++except Exception as e:
++    print(f"✗ ERROR: Unexpected error: {e}")
++    sys.exit(1)
++
++print("\n=== All existing functionality tests passed! ===")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..7754fb5d42
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++from django.db.models import F, Sum
++from django.db.models.functions import Coalesce
++from django.db.models.sql.query import Query
++
++class Book(models.Model):
++    id = models.AutoField(primary_key=True)
++    title = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test'
++
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Book)
++
++# Test the fix
++base_query = Query(Book)
++sum_agg = Sum("id", default=0)
++print(f"Original Sum aggregate:")
++print(f"  is_summary: {sum_agg.is_summary}")
++print(f"  contains_aggregate: {sum_agg.contains_aggregate}")
++
++# Resolve the expression to simulate what happens during query processing
++resolved = sum_agg.resolve_expression(base_query, allow_joins=True, reuse=None, summarize=True, for_save=False)
++print(f"\nResolved aggregate:")
++print(f"  Type: {type(resolved)}")
++print(f"  is_summary: {getattr(resolved, 'is_summary', 'Not set')}")
++print(f"  contains_aggregate: {getattr(resolved, 'contains_aggregate', 'Not set')}")
++
++# Check what the Coalesce wrapper looks like
++if isinstance(resolved, Coalesce):
++    print(f"\nCoalesce wrapper:")
++    print(f"  args: {resolved.get_source_expressions()}")
++    print(f"  is_summary: {getattr(resolved, 'is_summary', 'Not set')}")
++    print(f"  contains_aggregate: {getattr(resolved, 'contains_aggregate', 'Not set')}")
++    
++    # Check the inner aggregate
++    inner_agg = resolved.get_source_expressions()[0]
++    print(f"\nInner aggregate:")
++    print(f"  Type: {type(inner_agg)}")
++    print(f"  is_summary: {getattr(inner_agg, 'is_summary', 'Not set')}")
++    print(f"  contains_aggregate: {getattr(inner_agg, 'contains_aggregate', 'Not set')}")

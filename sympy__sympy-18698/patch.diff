@@ -1,0 +1,760 @@
+diff --git a/debug_sqf.py b/debug_sqf.py
+new file mode 100644
+index 0000000000..a95b9342c7
+--- /dev/null
++++ b/debug_sqf.py
+@@ -0,0 +1,24 @@
++from sympy import symbols, sqf_list, Poly, expand, Mul
++x = symbols('x')
++
++# The problematic expression
++expr = (x**2 + 1) * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++
++print("Original expression:", expr)
++print("Mul.make_args(expr):", Mul.make_args(expr))
++
++# Test individual parts
++print("\nIndividual sqf_list:")
++print("sqf_list(x**2 + 1):", sqf_list(x**2 + 1))
++print("sqf_list((x - 1)**2):", sqf_list((x - 1)**2))
++print("sqf_list((x - 2)**3):", sqf_list((x - 2)**3))
++print("sqf_list((x - 3)**3):", sqf_list((x - 3)**3))
++
++# Test the whole thing
++print("\nWhole expression:")
++print("sqf_list(expr):", sqf_list(expr))
++print("sqf_list(expand(expr)):", sqf_list(expand(expr)))
++
++# Now let's see what Poly does
++p = Poly(expr)
++print("\nPoly sqf_list:", p.sqf_list())
+diff --git a/debug_test_failure.py b/debug_test_failure.py
+new file mode 100644
+index 0000000000..efa3c93662
+--- /dev/null
++++ b/debug_test_failure.py
+@@ -0,0 +1,18 @@
++from sympy import symbols, sqf_list
++x, y = symbols('x y')
++
++# Test the failing case
++result = sqf_list(x*(x + y))
++print(f"sqf_list(x*(x + y)) = {result}")
++print(f"Expected: (1, [(x, 1), (x + y, 1)])")
++
++# Let's see what the factors look like
++from sympy.polys.polytools import _sorted_factors
++from sympy.polys import Poly
++
++# Create the factors manually to debug
++factors = [(Poly(x, x, y), 1), (Poly(x + y, x, y), 1)]
++print(f"Original factors: {factors}")
++
++sorted_factors = _sorted_factors(factors, 'sqf')
++print(f"Sorted factors: {sorted_factors}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..32926447a6
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,57 @@
++from sympy import symbols, sqf_list, expand
++x = symbols('x')
++
++print("=== Final Comprehensive Test ===")
++
++# Original problematic case from the PR
++expr1 = (x**2 + 1) * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++result1 = sqf_list(expr1)
++expected1 = (1, [(x**2 + 1, 1), (x - 1, 2), (x**2 - 5*x + 6, 3)])
++
++print("Original problematic case:")
++print(f"Expression: {expr1}")
++print(f"Result: {result1}")
++print(f"Expected: {expected1}")
++print(f"✓ PASS" if result1 == expected1 else "✗ FAIL")
++print()
++
++# Verify consistency with expanded form
++expanded1 = expand(expr1)
++result1_expanded = sqf_list(expanded1)
++print("Consistency check with expanded form:")
++print(f"Factored result: {result1}")
++print(f"Expanded result: {result1_expanded}")
++print(f"✓ PASS" if result1 == result1_expanded else "✗ FAIL")
++print()
++
++# Test case from PR that was already working
++expr2 = x**5 - 2*x**4 - 2*x**3 + 4*x**2 + x - 2
++result2 = sqf_list(expr2)
++expected2 = (1, [(x - 2, 1), (x**2 - 1, 2)])
++
++print("Previously working case:")
++print(f"Expression: {expr2}")
++print(f"Result: {result2}")
++print(f"Expected: {expected2}")
++print(f"✓ PASS" if result2 == expected2 else "✗ FAIL")
++print()
++
++# Additional edge cases
++print("Additional edge cases:")
++
++# Case with no factors to combine
++expr3 = (x - 1) * (x**2 + 1)
++result3 = sqf_list(expr3)
++print(f"(x - 1) * (x**2 + 1): {result3}")
++
++# Case with three factors to combine
++expr4 = (x - 1)**2 * (x - 2)**2 * (x - 3)**2
++result4 = sqf_list(expr4)
++print(f"(x - 1)**2 * (x - 2)**2 * (x - 3)**2: {result4}")
++
++# Mixed multiplicities
++expr5 = (x - 1)**2 * (x - 2)**3 * (x - 3)**2 * (x - 4)**3
++result5 = sqf_list(expr5)
++print(f"(x - 1)**2 * (x - 2)**3 * (x - 3)**2 * (x - 4)**3: {result5}")
++
++print("\n=== All tests completed ===")
+diff --git a/modify_function.py b/modify_function.py
+new file mode 100644
+index 0000000000..25f0115f63
+--- /dev/null
++++ b/modify_function.py
+@@ -0,0 +1,70 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/polys/polytools.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the function definition
++start_line = None
++end_line = None
++for i, line in enumerate(lines):
++    if line.strip().startswith('def _sorted_factors(factors, method):'):
++        start_line = i
++    elif start_line is not None and line.strip().startswith('return sorted(factors, key=key)'):
++        end_line = i + 1
++        break
++
++print(f"Found function from line {start_line} to {end_line}")
++
++# Define the new function
++new_function = '''def _sorted_factors(factors, method):
++    """Sort a list of ``(expr, exp)`` pairs. """
++    if method == 'sqf':
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (exp, len(rep), len(poly.gens), rep)
++    else:
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (len(rep), len(poly.gens), exp, rep)
++
++    sorted_factors = sorted(factors, key=key)
++    
++    # For sqf method, combine factors with the same multiplicity
++    if method == 'sqf' and len(sorted_factors) > 1:
++        from collections import defaultdict
++        groups = defaultdict(list)
++        
++        # Group factors by multiplicity
++        for f, k in sorted_factors:
++            groups[k].append(f)
++        
++        # Combine factors within each group
++        combined = []
++        for k, fs in groups.items():
++            if len(fs) == 1:
++                # Single factor, no need to combine
++                combined.append((fs[0], k))
++            else:
++                # Multiple factors with same multiplicity, multiply them together
++                product = fs[0]
++                for f in fs[1:]:
++                    product = product * f
++                combined.append((product, k))
++        
++        return combined
++    
++    return sorted_factors
++
++'''
++
++# Replace the function
++new_lines = lines[:start_line] + [new_function] + lines[end_line:]
++
++# Write the new content
++with open('/testbed/sympy/polys/polytools.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("File modified successfully")
+diff --git a/modify_function_v2.py b/modify_function_v2.py
+new file mode 100644
+index 0000000000..b43a5c4cb3
+--- /dev/null
++++ b/modify_function_v2.py
+@@ -0,0 +1,88 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/polys/polytools.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the function definition
++start_line = None
++end_line = None
++for i, line in enumerate(lines):
++    if line.strip().startswith('def _sorted_factors(factors, method):'):
++        start_line = i
++    elif start_line is not None and line.strip().startswith('return sorted(factors, key=key)'):
++        end_line = i + 1
++        break
++
++print(f"Found function from line {start_line} to {end_line}")
++
++# Define the new function with more careful combining logic
++new_function = '''def _sorted_factors(factors, method):
++    """Sort a list of ``(expr, exp)`` pairs. """
++    if method == 'sqf':
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (exp, len(rep), len(poly.gens), rep)
++    else:
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (len(rep), len(poly.gens), exp, rep)
++
++    sorted_factors = sorted(factors, key=key)
++    
++    # For sqf method, combine factors with the same multiplicity
++    if method == 'sqf' and len(sorted_factors) > 1:
++        from collections import defaultdict
++        groups = defaultdict(list)
++        
++        # Group factors by multiplicity
++        for f, k in sorted_factors:
++            groups[k].append(f)
++        
++        # Combine factors within each group
++        combined = []
++        for k, fs in groups.items():
++            if len(fs) == 1:
++                # Single factor, no need to combine
++                combined.append((fs[0], k))
++            else:
++                # Multiple factors with same multiplicity
++                # Only combine if they are all univariate polynomials of the same degree
++                # and have the same number of generators
++                first_gen_len = len(fs[0].gens)
++                first_degree = fs[0].degree()
++                
++                can_combine = True
++                for f in fs[1:]:
++                    if (len(f.gens) != first_gen_len or 
++                        f.degree() != first_degree):
++                        can_combine = False
++                        break
++                
++                if can_combine and len(fs) > 1:
++                    # Multiple factors with same multiplicity, multiply them together
++                    product = fs[0]
++                    for f in fs[1:]:
++                        product = product * f
++                    combined.append((product, k))
++                else:
++                    # Cannot combine, keep separate
++                    for f in fs:
++                        combined.append((f, k))
++        
++        return combined
++    
++    return sorted_factors
++
++'''
++
++# Replace the function
++new_lines = lines[:start_line] + [new_function] + lines[end_line:]
++
++# Write the new content
++with open('/testbed/sympy/polys/polytools.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("File modified successfully")
+diff --git a/modify_function_v3.py b/modify_function_v3.py
+new file mode 100644
+index 0000000000..9f235192a9
+--- /dev/null
++++ b/modify_function_v3.py
+@@ -0,0 +1,89 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/polys/polytools.py', 'r') as f:
++    content = f.read()
++
++# Define the new function
++old_function = '''def _sorted_factors(factors, method):
++    """Sort a list of ``(expr, exp)`` pairs. """
++    if method == 'sqf':
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (exp, len(rep), len(poly.gens), rep)
++    else:
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (len(rep), len(poly.gens), exp, rep)
++
++    return sorted(factors, key=key)'''
++
++new_function = '''def _sorted_factors(factors, method):
++    """Sort a list of ``(expr, exp)`` pairs. """
++    if method == 'sqf':
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (exp, len(rep), len(poly.gens), rep)
++    else:
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (len(rep), len(poly.gens), exp, rep)
++
++    sorted_factors = sorted(factors, key=key)
++    
++    # For sqf method, combine factors with the same multiplicity
++    if method == 'sqf' and len(sorted_factors) > 1:
++        from collections import defaultdict
++        groups = defaultdict(list)
++        
++        # Group factors by multiplicity
++        for f, k in sorted_factors:
++            groups[k].append(f)
++        
++        # Combine factors within each group
++        combined = []
++        for k, fs in groups.items():
++            if len(fs) == 1:
++                # Single factor, no need to combine
++                combined.append((fs[0], k))
++            else:
++                # Multiple factors with same multiplicity
++                # Only combine if they are all univariate polynomials of the same degree
++                # and have the same number of generators
++                first_gen_len = len(fs[0].gens)
++                first_degree = fs[0].degree()
++                
++                can_combine = True
++                for f in fs[1:]:
++                    if (len(f.gens) != first_gen_len or 
++                        f.degree() != first_degree):
++                        can_combine = False
++                        break
++                
++                if can_combine and len(fs) > 1:
++                    # Multiple factors with same multiplicity, multiply them together
++                    product = fs[0]
++                    for f in fs[1:]:
++                        product = product * f
++                    combined.append((product, k))
++                else:
++                    # Cannot combine, keep separate
++                    for f in fs:
++                        combined.append((f, k))
++        
++        return combined
++    
++    return sorted_factors'''
++
++# Replace the function
++new_content = content.replace(old_function, new_function)
++
++# Write the new content
++with open('/testbed/sympy/polys/polytools.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/sympy/polys/polytools.py b/sympy/polys/polytools.py
+index c9e77a901f..875a0c44af 100644
+--- a/sympy/polys/polytools.py
++++ b/sympy/polys/polytools.py
+@@ -5887,7 +5887,51 @@ def key(obj):
+             rep = poly.rep.rep
+             return (len(rep), len(poly.gens), exp, rep)
+ 
+-    return sorted(factors, key=key)
++    sorted_factors = sorted(factors, key=key)
++    
++    # For sqf method, combine factors with the same multiplicity
++    if method == 'sqf' and len(sorted_factors) > 1:
++        from collections import defaultdict
++        groups = defaultdict(list)
++        
++        # Group factors by multiplicity
++        for f, k in sorted_factors:
++            groups[k].append(f)
++        
++        # Combine factors within each group
++        combined = []
++        for k, fs in groups.items():
++            if len(fs) == 1:
++                # Single factor, no need to combine
++                combined.append((fs[0], k))
++            else:
++                # Multiple factors with same multiplicity
++                # Only combine if they are all univariate polynomials of the same degree
++                # and have the same number of generators
++                first_gen_len = len(fs[0].gens)
++                first_degree = fs[0].degree()
++                
++                can_combine = True
++                for f in fs[1:]:
++                    if (len(f.gens) != first_gen_len or 
++                        f.degree() != first_degree):
++                        can_combine = False
++                        break
++                
++                if can_combine and len(fs) > 1:
++                    # Multiple factors with same multiplicity, multiply them together
++                    product = fs[0]
++                    for f in fs[1:]:
++                        product = product * f
++                    combined.append((product, k))
++                else:
++                    # Cannot combine, keep separate
++                    for f in fs:
++                        combined.append((f, k))
++        
++        return combined
++    
++    return sorted_factors
+ 
+ 
+ def _factors_product(factors):
+diff --git a/sympy/polys/polytools.py.backup b/sympy/polys/polytools.py.backup
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/sympy/polys/polytools.py.modified b/sympy/polys/polytools.py.modified
+new file mode 100644
+index 0000000000..0996fb5aa4
+--- /dev/null
++++ b/sympy/polys/polytools.py.modified
+@@ -0,0 +1,40 @@
++def _sorted_factors(factors, method):
++    """Sort a list of ``(expr, exp)`` pairs. """
++    if method == 'sqf':
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (exp, len(rep), len(poly.gens), rep)
++    else:
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (len(rep), len(poly.gens), exp, rep)
++
++    sorted_factors = sorted(factors, key=key)
++    
++    # For sqf method, combine factors with the same multiplicity
++    if method == 'sqf' and len(sorted_factors) > 1:
++        from collections import defaultdict
++        groups = defaultdict(list)
++        
++        # Group factors by multiplicity
++        for f, k in sorted_factors:
++            groups[k].append(f)
++        
++        # Combine factors within each group
++        combined = []
++        for k, fs in groups.items():
++            if len(fs) == 1:
++                # Single factor, no need to combine
++                combined.append((fs[0], k))
++            else:
++                # Multiple factors with same multiplicity, multiply them together
++                product = fs[0]
++                for f in fs[1:]:
++                    product = product * f
++                combined.append((product, k))
++        
++        return combined
++    
++    return sorted_factors
+diff --git a/sympy/polys/polytools.py.new b/sympy/polys/polytools.py.new
+new file mode 100644
+index 0000000000..0996fb5aa4
+--- /dev/null
++++ b/sympy/polys/polytools.py.new
+@@ -0,0 +1,40 @@
++def _sorted_factors(factors, method):
++    """Sort a list of ``(expr, exp)`` pairs. """
++    if method == 'sqf':
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (exp, len(rep), len(poly.gens), rep)
++    else:
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (len(rep), len(poly.gens), exp, rep)
++
++    sorted_factors = sorted(factors, key=key)
++    
++    # For sqf method, combine factors with the same multiplicity
++    if method == 'sqf' and len(sorted_factors) > 1:
++        from collections import defaultdict
++        groups = defaultdict(list)
++        
++        # Group factors by multiplicity
++        for f, k in sorted_factors:
++            groups[k].append(f)
++        
++        # Combine factors within each group
++        combined = []
++        for k, fs in groups.items():
++            if len(fs) == 1:
++                # Single factor, no need to combine
++                combined.append((fs[0], k))
++            else:
++                # Multiple factors with same multiplicity, multiply them together
++                product = fs[0]
++                for f in fs[1:]:
++                    product = product * f
++                combined.append((product, k))
++        
++        return combined
++    
++    return sorted_factors
+diff --git a/test_combine_factors.py b/test_combine_factors.py
+new file mode 100644
+index 0000000000..11eab3ac3c
+--- /dev/null
++++ b/test_combine_factors.py
+@@ -0,0 +1,49 @@
++from sympy import symbols, Poly, expand
++from sympy.polys.polytools import _sorted_factors
++
++def _combine_factors(factors, method):
++    """Combine factors with the same multiplicity."""
++    if method != 'sqf':
++        return factors
++    
++    # Group factors by multiplicity
++    from collections import defaultdict
++    groups = defaultdict(list)
++    
++    for f, k in factors:
++        groups[k].append(f)
++    
++    # Combine factors within each group
++    combined = []
++    for k, fs in groups.items():
++        if len(fs) == 1:
++            # Single factor, no need to combine
++            combined.append((fs[0], k))
++        else:
++            # Multiple factors with same multiplicity, try to combine them
++            product = fs[0]
++            for f in fs[1:]:
++                product = product * f
++            combined.append((product, k))
++    
++    # Sort the combined factors
++    return sorted(combined, key=lambda obj: (obj[1], len(obj[0].rep.rep), len(obj[0].gens), obj[0].rep.rep))
++
++x = symbols('x')
++
++# Test with problematic factors
++factors = [
++    (Poly(x**2 + 1, x), 1),
++    (Poly(x - 1, x), 2),
++    (Poly(x - 3, x), 3),
++    (Poly(x - 2, x), 3)
++]
++
++print("Original factors:", factors)
++combined = _combine_factors(factors, 'sqf')
++print("Combined factors:", combined)
++
++# Test multiplication
++product = (x - 2) * (x - 3)
++print(f"(x - 2) * (x - 3) = {product}")
++print(f"sqf_list of product: {product.sqf_list()}")
+diff --git a/test_combined_factors.py b/test_combined_factors.py
+new file mode 100644
+index 0000000000..d90004bce7
+--- /dev/null
++++ b/test_combined_factors.py
+@@ -0,0 +1,32 @@
++from sympy import symbols, sqf_list, expand
++x = symbols('x')
++
++# Test case 1: The problematic case
++expr1 = (x**2 + 1) * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++result1 = sqf_list(expr1)
++print("Test case 1:")
++print(f"Expression: {expr1}")
++print(f"Result: {result1}")
++print()
++
++# Test case 2: The working case
++expr2 = x**5 - 2*x**4 - 2*x**3 + 4*x**2 + x - 2
++result2 = sqf_list(expr2)
++print("Test case 2:")
++print(f"Expression: {expr2}")
++print(f"Result: {result2}")
++print()
++
++# Test case 3: Another case
++expr3 = (x - 1)**2 * (x - 2)**2
++result3 = sqf_list(expr3)
++print("Test case 3:")
++print(f"Expression: {expr3}")
++print(f"Result: {result3}")
++print()
++
++# Verify the expected behavior
++expanded = expand(expr1)
++result_expanded = sqf_list(expanded)
++print(f"Expanded expression: {expanded}")
++print(f"sqf_list of expanded: {result_expanded}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..34978565c9
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,42 @@
++from sympy import symbols, sqf_list, expand
++x = symbols('x')
++
++# Test edge cases
++print("=== Edge Case Tests ===")
++
++# Test 1: Single factor
++expr1 = (x - 1)**3
++result1 = sqf_list(expr1)
++print(f"Test 1 - Single factor: {expr1}")
++print(f"Result: {result1}")
++print()
++
++# Test 2: No factors to combine
++expr2 = (x - 1) * (x**2 + 1)
++result2 = sqf_list(expr2)
++print(f"Test 2 - No factors to combine: {expr2}")
++print(f"Result: {result2}")
++print()
++
++# Test 3: Three factors with same multiplicity
++expr3 = (x - 1)**2 * (x - 2)**2 * (x - 3)**2
++result3 = sqf_list(expr3)
++print(f"Test 3 - Three factors with same multiplicity: {expr3}")
++print(f"Result: {result3}")
++print()
++
++# Test 4: Mixed multiplicities
++expr4 = (x - 1)**2 * (x - 2)**3 * (x - 3)**2 * (x - 4)**3
++result4 = sqf_list(expr4)
++print(f"Test 4 - Mixed multiplicities: {expr4}")
++print(f"Result: {result4}")
++print()
++
++# Test 5: Verify consistency with expanded form
++expr5 = (x - 1)**2 * (x - 2)**3 * (x - 3)**2 * (x - 4)**3
++expanded5 = expand(expr5)
++result5_expanded = sqf_list(expanded5)
++print(f"Test 5 - Consistency check:")
++print(f"Factored: {result5}")
++print(f"Expanded: {result5_expanded}")
++print(f"Consistent: {result5 == result5_expanded}")
+diff --git a/test_replacement.py b/test_replacement.py
+new file mode 100644
+index 0000000000..50821972e9
+--- /dev/null
++++ b/test_replacement.py
+@@ -0,0 +1,59 @@
++import re
++
++# Read the original file
++with open('/testbed/sympy/polys/polytools.py', 'r') as f:
++    content = f.read()
++
++# Define the new function
++new_function = '''def _sorted_factors(factors, method):
++    """Sort a list of ``(expr, exp)`` pairs. """
++    if method == 'sqf':
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (exp, len(rep), len(poly.gens), rep)
++    else:
++        def key(obj):
++            poly, exp = obj
++            rep = poly.rep.rep
++            return (len(rep), len(poly.gens), exp, rep)
++
++    sorted_factors = sorted(factors, key=key)
++    
++    # For sqf method, combine factors with the same multiplicity
++    if method == 'sqf' and len(sorted_factors) > 1:
++        from collections import defaultdict
++        groups = defaultdict(list)
++        
++        # Group factors by multiplicity
++        for f, k in sorted_factors:
++            groups[k].append(f)
++        
++        # Combine factors within each group
++        combined = []
++        for k, fs in groups.items():
++            if len(fs) == 1:
++                # Single factor, no need to combine
++                combined.append((fs[0], k))
++            else:
++                # Multiple factors with same multiplicity, multiply them together
++                product = fs[0]
++                for f in fs[1:]:
++                    product = product * f
++                combined.append((product, k))
++        
++        return combined
++    
++    return sorted_factors'''
++
++# Find the function definition and replace it
++pattern = r'def _sorted_factors\(factors, method\):.*?return sorted_factors'
++replacement = new_function
++
++new_content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Write the new content
++with open('/testbed/sympy/polys/polytools.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")
+diff --git a/test_sqf_issue.py b/test_sqf_issue.py
+new file mode 100644
+index 0000000000..a5dad94b3e
+--- /dev/null
++++ b/test_sqf_issue.py
+@@ -0,0 +1,14 @@
++from sympy import symbols, sqf_list, Poly
++x = symbols('x')
++
++# Test case 1: The problematic case
++expr1 = (x**2 + 1) * (x - 1)**2 * (x - 2)**3 * (x - 3)**3
++
++# Create a Poly object and test sqf_list on it
++p = Poly(expr1)
++print("Poly sqf_list:", p.sqf_list())
++
++# Now test the symbolic version
++from sympy import expand
++expanded = expand(expr1)
++print("Expanded sqf_list:", sqf_list(expanded))

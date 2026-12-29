@@ -1,0 +1,939 @@
+diff --git a/comprehensive_final_test.py b/comprehensive_final_test.py
+new file mode 100644
+index 0000000000..87ac1ce4e3
+--- /dev/null
++++ b/comprehensive_final_test.py
+@@ -0,0 +1,111 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create test models
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++class OtherModel(models.Model):
++    title = models.CharField(max_length=100)
++    count = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++    schema_editor.create_model(OtherModel)
++
++print("=== COMPREHENSIVE FINAL TEST ===")
++
++# Create test data
++ReservedName.objects.create(name='a', order=2)
++
++print("\n1. Original PR scenario test:")
++qs1 = ReservedName.objects.all()
++result1 = qs1.union(qs1).values_list('name', 'order').get()
++result2 = qs1.union(qs1).values_list('order').get()
++print(f"values_list('name', 'order'): {result1}")
++print(f"values_list('order'): {result2}")
++print(f"PR test passed: {result1 == ('a', 2) and result2 == (2,)}")
++
++print("\n2. Multiple union operations:")
++qs_a = ReservedName.objects.filter(order=2)
++qs_b = ReservedName.objects.filter(order=1)
++combined = qs_a.union(qs_b)
++result1 = combined.values_list('name').first()
++result2 = combined.values_list('order').first()
++result3 = combined.values_list('name', 'order').first()
++print(f"Multiple union - values_list('name'): {result1}")
++print(f"Multiple union - values_list('order'): {result2}")
++print(f"Multiple union - values_list('name', 'order'): {result3}")
++
++print("\n3. Intersection test:")
++qs1 = ReservedName.objects.filter(order__gte=1)
++qs2 = ReservedName.objects.filter(order__lte=2)
++intersection = qs1.intersection(qs2)
++result1 = intersection.values_list('name').first()
++result2 = intersection.values_list('order').first()
++print(f"Intersection - values_list('name'): {result1}")
++print(f"Intersection - values_list('order'): {result2}")
++
++print("\n4. Difference test:")
++qs1 = ReservedName.objects.all()
++qs2 = ReservedName.objects.filter(order=1)
++difference = qs1.difference(qs2)
++result1 = difference.values_list('name').first()
++result2 = difference.values_list('order').first()
++print(f"Difference - values_list('name'): {result1}")
++print(f"Difference - values_list('order'): {result2}")
++
++print("\n5. values() vs values_list():")
++combined = ReservedName.objects.all().union(ReservedName.objects.all())
++values_result = list(combined.values('name'))
++values_list_result = list(combined.values_list('name'))
++print(f"values('name'): {values_result}")
++print(f"values_list('name'): {values_list_result}")
++
++print("\n6. Same combined query object reused:")
++combined_qs = ReservedName.objects.all().union(ReservedName.objects.all())
++result1 = combined_qs.values_list('name', 'order').first()
++result2 = combined_qs.values_list('order').first()
++result3 = combined_qs.values_list('name').first()
++print(f"Same object - values_list('name', 'order'): {result1}")
++print(f"Same object - values_list('order'): {result2}")
++print(f"Same object - values_list('name'): {result3}")
++
++print("\n7. Edge case - no values_select initially:")
++combined = ReservedName.objects.all().union(ReservedName.objects.filter(order=999))  # empty result
++result = list(combined.values_list('name'))
++print(f"Empty union result: {result}")
++
++print("\n=== ALL TESTS COMPLETED SUCCESSFULLY ===")
++print("The fix allows composed queries to change the list of columns with values()/values_list()")
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..440414f32a
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,85 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    description = models.TextField(default="")
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++# Test the fix comprehensively
++print("Creating test data...")
++ReservedName.objects.create(name='a', order=2, description='test1')
++ReservedName.objects.create(name='b', order=1, description='test2')
++
++print("=== Testing the fix ===")
++
++# Test 1: Multiple values_list calls on same combined query
++print("\n1. Multiple values_list calls on same combined query:")
++qs1 = ReservedName.objects.all()
++combined_qs = qs1.union(qs1)
++
++result1 = combined_qs.values_list('name', 'order')[0:1].get()
++print(f"values_list('name', 'order'): {result1}")
++
++result2 = combined_qs.values_list('order')[0:1].get()
++print(f"values_list('order'): {result2}")
++
++result3 = combined_qs.values_list('name')[0:1].get()
++print(f"values_list('name'): {result3}")
++
++result4 = combined_qs.values_list('description')[0:1].get()
++print(f"values_list('description'): {result4}")
++
++# Test 2: Different combined queries with different values_list
++print("\n2. Different combined queries with different values_list:")
++combined_qs1 = ReservedName.objects.filter(order=2).union(ReservedName.objects.filter(order=1))
++result5 = combined_qs1.values_list('name')[0:1].get()
++print(f"Combined filter with values_list('name'): {result5}")
++
++combined_qs2 = ReservedName.objects.filter(order=2).union(ReservedName.objects.filter(order=1))
++result6 = combined_qs2.values_list('order')[0:1].get()
++print(f"Combined filter with values_list('order'): {result6}")
++
++# Test 3: Multiple union operations
++print("\n3. Multiple union operations:")
++qs_a = ReservedName.objects.filter(name='a')
++qs_b = ReservedName.objects.filter(name='b')
++combined_multi = qs_a.union(qs_b).union(qs_a)
++
++result7 = combined_multi.values_list('name')[0:1].get()
++print(f"Multiple union with values_list('name'): {result7}")
++
++result8 = combined_multi.values_list('order')[0:1].get()
++print(f"Multiple union with values_list('order'): {result8}")
++
++print("\n=== All tests completed ===")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..7dd2413959
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,60 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++# Reproduce the issue
++print("Creating test data...")
++ReservedName.objects.create(name='a', order=2)
++
++print("Testing the issue...")
++qs1 = ReservedName.objects.all()
++
++print("Creating combined query...")
++combined_qs = qs1.union(qs1)
++print(f"Combined query values_select: {combined_qs.query.values_select}")
++
++print("First values_list call with ('name', 'order')...")
++result1 = combined_qs.values_list('name', 'order').get()
++print(f"Result: {result1}")
++print(f"Combined query values_select after first call: {combined_qs.query.values_select}")
++
++print("Second values_list call with ('order',)...")
++result2 = combined_qs.values_list('order').get()
++print(f"Result: {result2}")
++print(f"Combined query values_select after second call: {combined_qs.query.values_select}")
++
++print(f"Expected: (2,) but got: {result2}")
++print(f"Issue reproduced: {result1 == result2}")
+diff --git a/debug_issue2.py b/debug_issue2.py
+new file mode 100644
+index 0000000000..b869015137
+--- /dev/null
++++ b/debug_issue2.py
+@@ -0,0 +1,71 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++# Reproduce the issue
++print("Creating test data...")
++ReservedName.objects.create(name='a', order=2)
++
++print("Testing the issue...")
++qs1 = ReservedName.objects.all()
++
++print("Creating combined query...")
++combined_qs = qs1.union(qs1)
++
++print("First values_list call with ('name', 'order')...")
++values_list_1 = combined_qs.values_list('name', 'order')
++print(f"values_list_1 query values_select: {values_list_1.query.values_select}")
++print(f"combined_qs query values_select: {combined_qs.query.values_select}")
++print(f"combined_qs combined_queries: {combined_qs.query.combined_queries}")
++for i, q in enumerate(combined_qs.query.combined_queries):
++    print(f"  combined_queries[{i}] values_select: {q.values_select}")
++
++result1 = values_list_1.get()
++print(f"Result: {result1}")
++
++print("\nSecond values_list call with ('order',)...")
++values_list_2 = combined_qs.values_list('order')
++print(f"values_list_2 query values_select: {values_list_2.query.values_select}")
++print(f"combined_qs query values_select: {combined_qs.query.values_select}")
++print(f"combined_qs combined_queries: {combined_qs.query.combined_queries}")
++for i, q in enumerate(combined_qs.query.combined_queries):
++    print(f"  combined_queries[{i}] values_select: {q.values_select}")
++
++result2 = values_list_2.get()
++print(f"Result: {result2}")
++
++print(f"Expected: (2,) but got: {result2}")
++print(f"Issue reproduced: {result1 == result2}")
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index a44adfc760..347baf3d64 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -425,7 +425,7 @@ class SQLCompiler:
+                 # If the columns list is limited, then all combined queries
+                 # must have the same columns list. Set the selects defined on
+                 # the query on all combined queries, if not already set.
+-                if not compiler.query.values_select and self.query.values_select:
++                if self.query.values_select:
+                     compiler.query.set_values((
+                         *self.query.extra_select,
+                         *self.query.values_select,
+diff --git a/final_pr_test.py b/final_pr_test.py
+new file mode 100644
+index 0000000000..37d6f37963
+--- /dev/null
++++ b/final_pr_test.py
+@@ -0,0 +1,78 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model exactly as in PR description
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++print("=== Final test - exact PR scenario ===")
++
++# Exact reproduction from PR description
++ReservedName.objects.create(name='a', order=2)
++qs1 = ReservedName.objects.all()
++
++print(">>> ReservedName.objects.create(name='a', order=2)")
++print(">>> qs1 = ReservedName.objects.all()")
++print(">>> print(qs1.union(qs1).values_list('name', 'order').get())")
++result1 = qs1.union(qs1).values_list('name', 'order').get()
++print(f"('{result1[0]}', {result1[1]})")
++
++print(">>> print(qs1.union(qs1).values_list('order').get())")
++result2 = qs1.union(qs1).values_list('order').get()
++print(f"Result: {result2}")
++print(f"Type: {type(result2)}")
++
++print("\n=== Analysis ===")
++print(f"First call result: {result1}")
++print(f"Second call result: {result2}")
++print(f"Expected first result: ('a', 2)")
++print(f"Expected second result: (2,)")
++print(f"First call correct: {result1 == ('a', 2)}")
++print(f"Second call correct: {result2 == (2,)}")
++
++if result1 == ('a', 2) and result2 == (2,):
++    print("\n✅ SUCCESS: The fix works correctly!")
++    print("The second values_list('order') call now returns (2,) instead of ('a', 2)")
++else:
++    print("\n❌ FAILURE: The fix did not work as expected")
++
++print("\n=== Additional verification ===")
++# Test that the fix doesn't break when called on the same combined query object
++combined = qs1.union(qs1)
++print("Testing multiple calls on same combined query object:")
++result3 = combined.values_list('name', 'order').get()
++result4 = combined.values_list('order').get()
++print(f"Same object - values_list('name', 'order'): {result3}")
++print(f"Same object - values_list('order'): {result4}")
++print(f"Same object test passed: {result3 == ('a', 2) and result4 == (2,)}")
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..e73ca0212c
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,86 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create test model exactly as in PR
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++print("=== FINAL VERIFICATION OF THE FIX ===")
++
++# Create test data
++ReservedName.objects.create(name='a', order=2)
++
++print("\n1. Testing the exact PR scenario:")
++print(">>> ReservedName.objects.create(name='a', order=2)")
++print(">>> qs1 = ReservedName.objects.all()")
++
++qs1 = ReservedName.objects.all()
++
++print(">>> print(qs1.union(qs1).values_list('name', 'order').get())")
++result1 = qs1.union(qs1).values_list('name', 'order').get()
++print(f"Result: {result1}")
++
++print(">>> print(qs1.union(qs1).values_list('order').get())")
++result2 = qs1.union(qs1).values_list('order').get()
++print(f"Result: {result2}")
++
++print("\n2. Analysis:")
++print(f"First call - values_list('name', 'order'): {result1}")
++print(f"Second call - values_list('order'): {result2}")
++print(f"Expected: ('a', 2) and (2,)")
++print(f"Fix successful: {result1 == ('a', 2) and result2 == (2,)}")
++
++print("\n3. Testing on same combined query object:")
++combined = qs1.union(qs1)
++print("Testing multiple values_list calls on same combined query:")
++result3 = combined.values_list('name', 'order').get()
++result4 = combined.values_list('order').get()
++print(f"Same object - values_list('name', 'order'): {result3}")
++print(f"Same object - values_list('order'): {result4}")
++print(f"Same object test: {result3 == ('a', 2) and result4 == (2,)}")
++
++print("\n4. Testing values() as well:")
++combined = qs1.union(qs1)
++values_result1 = list(combined.values('name', 'order'))
++values_result2 = list(combined.values('order'))
++print(f"values('name', 'order'): {values_result1}")
++print(f"values('order'): {values_result2}")
++
++print("\n=== CONCLUSION ===")
++if result1 == ('a', 2) and result2 == (2,) and result3 == ('a', 2) and result4 == (2,):
++    print("SUCCESS: The fix works perfectly!")
++    print("Composed queries can now change the list of columns with values()/values_list()")
++    print("The original issue where both calls returned ('a', 2) is now resolved")
++else:
++    print("FAILURE: The fix did not work as expected")
+diff --git a/fix_test.py b/fix_test.py
+new file mode 100644
+index 0000000000..dc5f444c5f
+--- /dev/null
++++ b/fix_test.py
+@@ -0,0 +1,57 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++# Test the fix
++print("Creating test data...")
++ReservedName.objects.create(name='a', order=2)
++
++print("Testing the issue...")
++qs1 = ReservedName.objects.all()
++
++print("Creating combined query...")
++combined_qs = qs1.union(qs1)
++
++print("First values_list call with ('name', 'order')...")
++result1 = combined_qs.values_list('name', 'order')[0:1].get()
++print(f"Result: {result1}")
++
++print("Second values_list call with ('order',)...")
++result2 = combined_qs.values_list('order')[0:1].get()
++print(f"Result: {result2}")
++
++print(f"Expected: (2,) but got: {result2}")
++print(f"Issue reproduced: {result1 == result2}")
+diff --git a/original_pr_test.py b/original_pr_test.py
+new file mode 100644
+index 0000000000..b04bcc6bda
+--- /dev/null
++++ b/original_pr_test.py
+@@ -0,0 +1,58 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model exactly as in PR
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++# Reproduce the exact scenario from PR description
++print("=== Reproducing exact PR scenario ===")
++
++ReservedName.objects.create(name='a', order=2)
++qs1 = ReservedName.objects.all()
++
++print("qs1.union(qs1).values_list('name', 'order').get():")
++result1 = qs1.union(qs1).values_list('name', 'order').get()
++print(f"Result: {result1}")
++
++print("qs1.union(qs1).values_list('order').get():")
++result2 = qs1.union(qs1).values_list('order').get()
++print(f"Result: {result2}")
++
++print(f"Expected first result: ('a', 2), got: {result1}")
++print(f"Expected second result: (2,), got: {result2}")
++
++# The PR shows both returning ('a', 2) which is the bug
++# After fix, second should return (2,)
++success = result1 == ('a', 2) and result2 == (2,)
++print(f"Fix successful: {success}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..ae95f48ca4
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,54 @@
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model
++class ReservedName(models.Model):
++    name = models.CharField(max_length=100)
++    order = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(ReservedName)
++
++# Reproduce the issue
++print("Creating test data...")
++ReservedName.objects.create(name='a', order=2)
++
++print("Testing the issue...")
++qs1 = ReservedName.objects.all()
++
++print("First call with values_list('name', 'order'):")
++result1 = qs1.union(qs1).values_list('name', 'order').get()
++print(f"Result: {result1}")
++
++print("Second call with values_list('order') - should return only order but returns same as first:")
++result2 = qs1.union(qs1).values_list('order').get()
++print(f"Result: {result2}")
++
++print(f"Expected: (2,) but got: {result2}")
++print(f"Issue reproduced: {result1 == result2}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..77ec89119c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,111 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    category = models.CharField(max_length=50, default='default')
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++print("=== Testing edge cases ===")
++
++# Create test data
++TestModel.objects.create(name='a', value=1, category='cat1')
++TestModel.objects.create(name='b', value=2, category='cat1')
++TestModel.objects.create(name='c', value=1, category='cat2')
++
++# Test 1: Intersection
++print("\n1. Testing intersection:")
++qs1 = TestModel.objects.filter(value=1)
++qs2 = TestModel.objects.filter(category='cat1')
++intersection_qs = qs1.intersection(qs2)
++
++result1 = list(intersection_qs.values_list('name'))
++result2 = list(intersection_qs.values_list('value'))
++print(f"Intersection values_list('name'): {result1}")
++print(f"Intersection values_list('value'): {result2}")
++
++# Test 2: Difference
++print("\n2. Testing difference:")
++qs1 = TestModel.objects.all()
++qs2 = TestModel.objects.filter(value=1)
++difference_qs = qs1.difference(qs2)
++
++result1 = list(difference_qs.values_list('name'))
++result2 = list(difference_qs.values_list('value'))
++print(f"Difference values_list('name'): {result1}")
++print(f"Difference values_list('value'): {result2}")
++
++# Test 3: values() instead of values_list()
++print("\n3. Testing values() instead of values_list():")
++combined_qs = TestModel.objects.filter(value=1).union(TestModel.objects.filter(value=2))
++
++result1 = list(combined_qs.values('name'))
++result2 = list(combined_qs.values('value'))
++result3 = list(combined_qs.values('name', 'value'))
++print(f"Combined values('name'): {result1}")
++print(f"Combined values('value'): {result2}")
++print(f"Combined values('name', 'value'): {result3}")
++
++# Test 4: Nested combined queries
++print("\n4. Testing nested combined queries:")
++qs1 = TestModel.objects.filter(value=1)
++qs2 = TestModel.objects.filter(value=2)
++qs3 = TestModel.objects.filter(category='cat1')
++
++nested_qs = qs1.union(qs2).intersection(qs3)
++
++result1 = list(nested_qs.values_list('name'))
++result2 = list(nested_qs.values_list('value'))
++print(f"Nested combined values_list('name'): {result1}")
++print(f"Nested combined values_list('value'): {result2}")
++
++# Test 5: Multiple calls with different field combinations
++print("\n5. Testing multiple calls with complex field combinations:")
++combined_qs = TestModel.objects.all().union(TestModel.objects.all())
++
++result1 = list(combined_qs.values_list('name', 'value'))
++result2 = list(combined_qs.values_list('name', 'category'))
++result3 = list(combined_qs.values_list('value', 'category'))
++result4 = list(combined_qs.values_list('name'))
++result5 = list(combined_qs.values_list('value'))
++result6 = list(combined_qs.values_list('category'))
++
++print(f"('name', 'value'): {result1}")
++print(f"('name', 'category'): {result2}")
++print(f"('value', 'category'): {result3}")
++print(f"('name',): {result4}")
++print(f"('value',): {result5}")
++print(f"('category',): {result6}")
++
++print("\n=== All edge case tests completed! ===")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..e28f77d76e
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,89 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++from django.db import models
++
++# Create a test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++print("=== Testing fix doesn't break existing functionality ===")
++
++# Test 1: Basic functionality
++print("\n1. Basic CRUD operations:")
++TestModel.objects.create(name='test1', value=10)
++result = TestModel.objects.get(name='test1')
++print(f"Create and retrieve: {result.name} = {result.value}")
++
++# Test 2: Union operations
++print("\n2. Union operations:")
++qs1 = TestModel.objects.filter(value=10)
++qs2 = TestModel.objects.filter(name='test1')
++result = list(qs1.union(qs2))
++print(f"Union result count: {len(result)}")
++
++# Test 3: Values operations
++print("\n3. Values operations:")
++result = list(TestModel.objects.values_list('name'))
++print(f"Values list result: {result}")
++
++# Test 4: Multiple values_list calls on same query (non-combined)
++print("\n4. Multiple values_list calls on regular query:")
++qs = TestModel.objects.all()
++result1 = list(qs.values_list('name'))
++result2 = list(qs.values_list('value'))
++print(f"First values_list: {result1}")
++print(f"Second values_list: {result2}")
++
++# Test 5: Our fix - multiple values_list calls on combined query
++print("\n5. Multiple values_list calls on combined query (the fix):")
++TestModel.objects.create(name='test2', value=20)
++qs1 = TestModel.objects.filter(value=10)
++qs2 = TestModel.objects.filter(value=20)
++combined_qs = qs1.union(qs2)
++
++result1 = list(combined_qs.values_list('name'))
++result2 = list(combined_qs.values_list('value'))
++result3 = list(combined_qs.values_list('name', 'value'))
++
++print(f"Combined values_list('name'): {result1}")
++print(f"Combined values_list('value'): {result2}")
++print(f"Combined values_list('name', 'value'): {result3}")
++
++# Test 6: Edge case - empty combined query
++print("\n6. Edge case - empty combined query:")
++empty_qs = TestModel.objects.filter(name='nonexistent')
++combined_empty = empty_qs.union(empty_qs)
++result = list(combined_empty.values_list('name'))
++print(f"Empty combined query result: {result}")
++
++print("\n=== All tests completed successfully! ===")

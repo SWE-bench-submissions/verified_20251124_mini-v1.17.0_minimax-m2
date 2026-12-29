@@ -1,0 +1,460 @@
+diff --git a/django/contrib/admin/helpers.py b/django/contrib/admin/helpers.py
+index dd154f72ee..35108cc359 100644
+--- a/django/contrib/admin/helpers.py
++++ b/django/contrib/admin/helpers.py
+@@ -209,7 +209,7 @@ class AdminReadonlyField:
+             remote_field.model._meta.model_name,
+         )
+         try:
+-            url = reverse(url_name, args=[quote(remote_obj.pk)])
++            url = reverse(url_name, args=[quote(remote_obj.pk)], current_app=self.model_admin.admin_site.name)
+             return format_html('<a href="{}">{}</a>', url, remote_obj)
+         except NoReverseMatch:
+             return str(remote_obj)
+diff --git a/test_admin_url_issue.py b/test_admin_url_issue.py
+new file mode 100644
+index 0000000000..be7c37b57c
+--- /dev/null
++++ b/test_admin_url_issue.py
+@@ -0,0 +1,151 @@
++"""
++Test script to reproduce the admin URL issue with custom admin sites.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='__main__',
++        USE_TZ=True,
++        MIDDLEWARE=[],
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.helpers import AdminReadonlyField
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=200)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create custom admin site
++class CustomAdminSite(admin.AdminSite):
++    name = 'custom-admin'
++
++custom_admin_site = CustomAdminSite()
++
++# Create model admins
++class AuthorAdmin(admin.ModelAdmin):
++    pass
++
++class BookAdmin(admin.ModelAdmin):
++    readonly_fields = ['author']
++    fields = ['title', 'author']
++
++# Register with custom admin site
++custom_admin_site.register(Author, AuthorAdmin)
++custom_admin_site.register(Book, BookAdmin)
++
++# Create mock objects
++class MockAuthor:
++    def __init__(self):
++        self.pk = 1
++        self.name = "Test Author"
++    
++    def __str__(self):
++        return self.name
++
++class MockBook:
++    def __init__(self):
++        self.pk = 1
++        self.title = "Test Book"
++
++# Create a minimal mock form
++class MockForm:
++    class Meta:
++        model = Book
++        fields = ['title', 'author']
++        labels = {}
++        help_texts = {}
++    
++    def __init__(self):
++        self.instance = MockBook()
++        self.fields = {}
++
++# Create model admin instance
++book_admin = BookAdmin(Book, custom_admin_site)
++
++# Create AdminReadonlyField for the author field
++form = MockForm()
++
++# Create the AdminReadonlyField instance by bypassing the constructor
++readonly_field = AdminReadonlyField.__new__(AdminReadonlyField)
++readonly_field.form = form
++readonly_field.model_admin = book_admin
++readonly_field.field = {
++    'name': 'author',
++    'label': 'Author',
++    'help_text': '',
++    'field': 'author',
++    'is_hidden': False,
++}
++readonly_field.is_first = False
++readonly_field.is_checkbox = False
++readonly_field.is_readonly = True
++readonly_field.empty_value_display = book_admin.get_empty_value_display()
++
++# Test the get_admin_url method
++print("Testing get_admin_url method...")
++print(f"Model admin admin site name: {book_admin.admin_site.name}")
++print(f"Custom admin site name: {custom_admin_site.name}")
++
++try:
++    # Get the author field from the Book model (not Author model)
++    author_field = Book._meta.get_field('author')
++    author_obj = MockAuthor()
++    
++    # Test with current implementation (should fail to reverse)
++    admin_url = readonly_field.get_admin_url(author_field, author_obj)
++    print(f"Generated URL: {admin_url}")
++    
++    # Check if the URL contains the custom admin site prefix
++    if '/custom-admin/' in admin_url:
++        print("✓ SUCCESS: URL contains custom admin site prefix")
++    elif '/admin/' in admin_url:
++        print("✗ FAILURE: URL contains default admin site prefix instead of custom")
++    else:
++        print("? UNKNOWN: URL doesn't contain expected admin prefixes")
++        
++except Exception as e:
++    print(f"Error generating admin URL: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nTest completed.")
++
++# Add URL patterns for testing
++from django.urls import path
++urlpatterns = [
++    path('admin/', admin.site.urls),
++    path('custom-admin/', custom_admin_site.urls),
++]
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..f5888557a8
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,164 @@
++"""
++Comprehensive test to verify the fix for admin URL generation.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        USE_TZ=True,
++        MIDDLEWARE=[],
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.helpers import AdminReadonlyField
++from django.urls import reverse, NoReverseMatch
++from django.contrib.admin.utils import quote
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=200)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create custom admin site
++class CustomAdminSite(admin.AdminSite):
++    name = 'custom-admin'
++
++custom_admin_site = CustomAdminSite()
++
++# Create model admins
++class AuthorAdmin(admin.ModelAdmin):
++    pass
++
++class BookAdmin(admin.ModelAdmin):
++    readonly_fields = ['author']
++    fields = ['title', 'author']
++
++# Register with custom admin site
++custom_admin_site.register(Author, AuthorAdmin)
++custom_admin_site.register(Book, BookAdmin)
++
++# Create mock objects
++class MockAuthor:
++    def __init__(self):
++        self.pk = 1
++        self.name = "Test Author"
++    
++    def __str__(self):
++        return self.name
++
++# Test the reverse function directly
++print("Testing reverse function with current_app parameter...")
++
++# Test 1: Without current_app (should use default admin)
++try:
++    url_name = 'admin:%s_%s_change' % (
++        Author._meta.app_label,
++        Author._meta.model_name,
++    )
++    url = reverse(url_name, args=[quote(1)])
++    print(f"Without current_app: {url}")
++except NoReverseMatch as e:
++    print(f"Without current_app: NoReverseMatch - {e}")
++
++# Test 2: With current_app for custom admin
++try:
++    url_name = 'admin:%s_%s_change' % (
++        Author._meta.app_label,
++        Author._meta.model_name,
++    )
++    url = reverse(url_name, args=[quote(1)], current_app=custom_admin_site.name)
++    print(f"With current_app '{custom_admin_site.name}': {url}")
++except NoReverseMatch as e:
++    print(f"With current_app: NoReverseMatch - {e}")
++
++# Test 3: Test the actual AdminReadonlyField method
++print("\nTesting AdminReadonlyField.get_admin_url method...")
++
++# Create a minimal mock form
++class MockForm:
++    class Meta:
++        model = Book
++        fields = ['title', 'author']
++        labels = {}
++        help_texts = {}
++    
++    def __init__(self):
++        self.instance = None
++        self.fields = {}
++
++# Create model admin instance
++book_admin = BookAdmin(Book, custom_admin_site)
++
++# Create AdminReadonlyField for the author field
++form = MockForm()
++
++# Create the AdminReadonlyField instance by bypassing the constructor
++readonly_field = AdminReadonlyField.__new__(AdminReadonlyField)
++readonly_field.form = form
++readonly_field.model_admin = book_admin
++readonly_field.field = {
++    'name': 'author',
++    'label': 'Author',
++    'help_text': '',
++    'field': 'author',
++    'is_hidden': False,
++}
++readonly_field.is_first = False
++readonly_field.is_checkbox = False
++readonly_field.is_readonly = True
++readonly_field.empty_value_display = book_admin.get_empty_value_display()
++
++try:
++    # Get the author field from the Book model
++    author_field = Book._meta.get_field('author')
++    author_obj = MockAuthor()
++    
++    # Test with current implementation
++    admin_url = readonly_field.get_admin_url(author_field, author_obj)
++    print(f"Generated URL: {admin_url}")
++    
++    # Check if the URL contains the custom admin site prefix
++    if '/custom-admin/' in admin_url:
++        print("✓ SUCCESS: URL contains custom admin site prefix")
++    elif '/admin/' in admin_url:
++        print("✗ FAILURE: URL contains default admin site prefix instead of custom")
++    else:
++        print("? UNKNOWN: URL doesn't contain expected admin prefixes")
++        
++except Exception as e:
++    print(f"Error generating admin URL: {e}")
++    import traceback
++    traceback.print_exc()
++
++print("\nTest completed.")
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 0000000000..85189a4325
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,101 @@
++"""
++Simple test to verify the fix for admin URL generation.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.admin',
++            'django.contrib.auth',
++            'django.contrib.contenttypes',
++            'django.contrib.sessions',
++        ],
++        SECRET_KEY='test-secret-key',
++        ROOT_URLCONF='test_urls',
++        USE_TZ=True,
++        MIDDLEWARE=[],
++    )
++
++django.setup()
++
++from django.db import models
++from django.contrib import admin
++from django.contrib.admin.helpers import AdminReadonlyField
++from django.urls import reverse, NoReverseMatch
++from django.contrib.admin.utils import quote
++
++# Create test models
++class Author(models.Model):
++    name = models.CharField(max_length=100)
++    
++    class Meta:
++        app_label = 'test_app'
++
++class Book(models.Model):
++    title = models.CharField(max_length=200)
++    author = models.ForeignKey(Author, on_delete=models.CASCADE)
++    
++    class Meta:
++        app_label = 'test_app'
++
++# Create custom admin site
++class CustomAdminSite(admin.AdminSite):
++    name = 'custom-admin'
++
++custom_admin_site = CustomAdminSite()
++
++# Create model admin
++class BookAdmin(admin.ModelAdmin):
++    readonly_fields = ['author']
++    fields = ['title', 'author']
++
++# Register with custom admin site
++custom_admin_site.register(Book, BookAdmin)
++
++# Create mock objects
++class MockAuthor:
++    def __init__(self):
++        self.pk = 1
++        self.name = "Test Author"
++    
++    def __str__(self):
++        return self.name
++
++# Test the reverse function directly
++print("Testing reverse function with current_app parameter...")
++
++# Test 1: Without current_app (should use default admin)
++try:
++    url_name = 'admin:%s_%s_change' % (
++        Author._meta.app_label,
++        Author._meta.model_name,
++    )
++    url = reverse(url_name, args=[quote(1)])
++    print(f"Without current_app: {url}")
++except NoReverseMatch as e:
++    print(f"Without current_app: NoReverseMatch - {e}")
++
++# Test 2: With current_app for custom admin
++try:
++    url_name = 'admin:%s_%s_change' % (
++        Author._meta.app_label,
++        Author._meta.model_name,
++    )
++    url = reverse(url_name, args=[quote(1)], current_app=custom_admin_site.name)
++    print(f"With current_app '{custom_admin_site.name}': {url}")
++except NoReverseMatch as e:
++    print(f"With current_app: NoReverseMatch - {e}")
++
++print("\nTest completed.")
+diff --git a/test_urls.py b/test_urls.py
+new file mode 100644
+index 0000000000..db07282dbd
+--- /dev/null
++++ b/test_urls.py
+@@ -0,0 +1,7 @@
++from django.urls import path, include
++from django.contrib import admin
++
++urlpatterns = [
++    path('admin/', admin.site.urls),
++    path('custom-admin/', admin.site.urls),
++]

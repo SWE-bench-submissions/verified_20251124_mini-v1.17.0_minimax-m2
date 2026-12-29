@@ -1,0 +1,592 @@
+diff --git a/debug_grouper.py b/debug_grouper.py
+new file mode 100644
+index 0000000000..8fa34d66c1
+--- /dev/null
++++ b/debug_grouper.py
+@@ -0,0 +1,39 @@
++import pickle
++from matplotlib.cbook import Grouper
++
++class TestObj:
++    def __init__(self, name):
++        self.name = name
++    def __repr__(self):
++        return f"TestObj({self.name})"
++    def __eq__(self, other):
++        return isinstance(other, TestObj) and self.name == other.name
++    def __hash__(self):
++        return hash(self.name)
++
++# Create objects
++obj_a = TestObj("A")
++obj_b = TestObj("B")
++obj_c = TestObj("C")
++
++# Create grouper and join objects
++grouper = Grouper()
++grouper.join(obj_a, obj_b)
++grouper.join(obj_c)
++
++print("Before pickling:")
++print(f"grouper.joined(obj_a, obj_b): {grouper.joined(obj_a, obj_b)}")
++print(f"grouper.joined(obj_a, obj_c): {grouper.joined(obj_a, obj_c)}")
++
++# Pickle and unpickle
++pickled_data = pickle.dumps(grouper)
++unpickled_grouper = pickle.loads(pickled_data)
++
++print("\nAfter unpickling:")
++print(f"unpickled_grouper.joined(obj_a, obj_b): {unpickled_grouper.joined(obj_a, obj_b)}")
++print(f"unpickled_grouper.joined(obj_a, obj_c): {unpickled_grouper.joined(obj_a, obj_c)}")
++
++# Let's check what's in the unpickled grouper
++print("\nChecking unpickled grouper contents:")
++for group in unpickled_grouper:
++    print(f"Group: {group}")
+diff --git a/debug_grouper2.py b/debug_grouper2.py
+new file mode 100644
+index 0000000000..41c358d968
+--- /dev/null
++++ b/debug_grouper2.py
+@@ -0,0 +1,46 @@
++import pickle
++import weakref
++from matplotlib.cbook import Grouper
++
++class TestObj:
++    def __init__(self, name):
++        self.name = name
++    def __repr__(self):
++        return f"TestObj({self.name})"
++    def __eq__(self, other):
++        return isinstance(other, TestObj) and self.name == other.name
++    def __hash__(self):
++        return hash(self.name)
++
++# Create objects
++obj_a = TestObj("A")
++obj_b = TestObj("B")
++obj_c = TestObj("C")
++
++# Create grouper and join objects
++grouper = Grouper()
++grouper.join(obj_a, obj_b)
++grouper.join(obj_c)
++
++print("Before pickling:")
++print(f"grouper._mapping: {grouper._mapping}")
++
++# Pickle and unpickle
++pickled_data = pickle.dumps(grouper)
++unpickled_grouper = pickle.loads(pickled_data)
++
++print("\nAfter unpickling:")
++print(f"unpickled_grouper._mapping: {unpickled_grouper._mapping}")
++
++# Let's check the state that was pickled
++state = grouper.__getstate__()
++print(f"\nPickled state: {state}")
++
++# Let's manually check if the objects are the same
++print(f"\nobj_a id: {id(obj_a)}")
++print(f"obj_b id: {id(obj_b)}")
++print(f"obj_c id: {id(obj_c)}")
++
++# Check what the unpickled grouper has
++for key, value in unpickled_grouper._mapping.items():
++    print(f"Key: {key()}, Value: {[ref() for ref in value]}")
+diff --git a/lib/matplotlib/cbook.py b/lib/matplotlib/cbook.py
+index c9699b2e21..8d42aa09d7 100644
+--- a/lib/matplotlib/cbook.py
++++ b/lib/matplotlib/cbook.py
+@@ -846,6 +846,26 @@ class Grouper:
+         siblings = self._mapping.get(weakref.ref(a), [weakref.ref(a)])
+         return [x() for x in siblings]
+ 
++    def __getstate__(self):
++        """Return state for pickling."""
++        # Convert weak references to actual objects for pickling
++        state = self.__dict__.copy()
++        state["_mapping"] = {
++            ref(): [obj_ref() for obj_ref in refs] 
++            for ref, refs in self._mapping.items() if ref() is not None
++        }
++        return state
++
++    def __setstate__(self, state):
++        """Restore state from pickling."""
++        # Convert objects back to weak references
++        mapping = state.pop("_mapping", {})
++        self.__dict__.update(state)
++        self._mapping = {
++            weakref.ref(obj): [weakref.ref(obj_ref) for obj_ref in refs] 
++            for obj, refs in mapping.items() if obj is not None
++        }
++
+ 
+ class GrouperView:
+     """Immutable view over a `.Grouper`."""
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..56d2c934a5
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++import matplotlib.pyplot as plt
++import pickle
++
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++time=[0,1,2,3,4]
++speed=[40000,4300,4500,4700,4800]
++acc=[10,11,12,13,14]
++ax1.plot(time,speed)
++ax1.set_ylabel('speed')
++ax2.plot(time,acc)
++ax2.set_ylabel('acc')
++
++print("Before align_labels()...")
++try:
++    pickle.dumps(fig)
++    print("Pickling successful before align_labels()")
++except Exception as e:
++    print(f"Pickling failed before align_labels(): {e}")
++
++fig.align_labels() ##pickling works after removing this line 
++
++print("After align_labels()...")
++try:
++    pickle.dumps(fig)
++    print("Pickling successful after align_labels()")
++except Exception as e:
++    print(f"Pickling failed after align_labels(): {e}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..fbadc2278e
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,127 @@
++import matplotlib.pyplot as plt
++import pickle
++import gc
++import sys
++
++def test_empty_figure_pickling():
++    """Test that an empty figure can be pickled."""
++    print("Testing empty figure pickling...")
++    
++    fig = plt.figure()
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        print("✓ Empty figure pickling successful")
++        plt.close(fig)
++        plt.close(unpickled_fig)
++        return True
++    except Exception as e:
++        print(f"✗ Empty figure pickling failed: {e}")
++        plt.close(fig)
++        return False
++
++def test_single_axes_figure():
++    """Test figure with single axes and aligned labels."""
++    print("Testing single axes figure...")
++    
++    fig, ax = plt.subplots()
++    ax.set_ylabel('Test Label')
++    
++    fig.align_labels()
++    
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        # Test that functionality is preserved
++        unpickled_fig.align_labels()
++        
++        print("✓ Single axes figure pickling successful")
++        plt.close(fig)
++        plt.close(unpickled_fig)
++        return True
++    except Exception as e:
++        print(f"✗ Single axes figure pickling failed: {e}")
++        plt.close(fig)
++        return False
++
++def test_multiple_subplots():
++    """Test complex subplot layout with aligned labels."""
++    print("Testing complex subplot layout...")
++    
++    fig, axs = plt.subplots(2, 2)
++    for i, ax in enumerate(axs.flat):
++        ax.set_ylabel(f'Y Label {i}')
++        ax.set_xlabel(f'X Label {i}')
++    
++    fig.align_labels()
++    
++    try:
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        # Test functionality
++        unpickled_fig.align_labels()
++        
++        print("✓ Complex subplot layout pickling successful")
++        plt.close(fig)
++        plt.close(unpickled_fig)
++        return True
++    except Exception as e:
++        print(f"✗ Complex subplot layout pickling failed: {e}")
++        plt.close(fig)
++        return False
++
++def test_memory_leak():
++    """Test for memory leaks after pickling."""
++    print("Testing for memory leaks...")
++    
++    # Force garbage collection
++    gc.collect()
++    
++    initial_objects = len(gc.get_objects())
++    
++    # Create and pickle many figures
++    for _ in range(10):
++        fig = plt.figure()
++        ax1 = fig.add_subplot(211)
++        ax2 = fig.add_subplot(212)
++        ax1.set_ylabel('Test')
++        ax2.set_ylabel('Test')
++        fig.align_labels()
++        
++        pickled_data = pickle.dumps(fig)
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        plt.close(fig)
++        plt.close(unpickled_fig)
++    
++    # Force garbage collection
++    gc.collect()
++    
++    final_objects = len(gc.get_objects())
++    leaked_objects = final_objects - initial_objects
++    
++    print(f"Initial objects: {initial_objects}")
++    print(f"Final objects: {final_objects}")
++    print(f"Leaked objects: {leaked_objects}")
++    
++    # Allow some tolerance for normal object creation
++    if leaked_objects < 1000:  # Arbitrary threshold
++        print("✓ No significant memory leaks detected")
++        return True
++    else:
++        print("✗ Potential memory leak detected")
++        return False
++
++if __name__ == "__main__":
++    success1 = test_empty_figure_pickling()
++    success2 = test_single_axes_figure()
++    success3 = test_multiple_subplots()
++    success4 = test_memory_leak()
++    
++    if success1 and success2 and success3 and success4:
++        print("\n🎉 All edge case tests passed!")
++    else:
++        print("\n❌ Some edge case tests failed!")
++        exit(1)
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..92ba9216f6
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,81 @@
++import matplotlib.pyplot as plt
++import pickle
++
++def test_original_issue():
++    """Test the exact issue from the bug report."""
++    print("Testing original issue from bug report...")
++    
++    fig = plt.figure()
++    ax1 = fig.add_subplot(211)
++    ax2 = fig.add_subplot(212)
++    time=[0,1,2,3,4]
++    speed=[40000,4300,4500,4700,4800]
++    acc=[10,11,12,13,14]
++    ax1.plot(time,speed)
++    ax1.set_ylabel('speed')
++    ax2.plot(time,acc)
++    ax2.set_ylabel('acc')
++
++    fig.align_labels() ## This should work now
++    
++    try:
++        pickle.dumps(fig)
++        print("✓ Original issue fixed - figure with aligned labels can be pickled")
++        plt.close(fig)
++        return True
++    except Exception as e:
++        print(f"✗ Original issue not fixed: {e}")
++        plt.close(fig)
++        return False
++
++def test_round_trip():
++    """Test pickling and unpickling round trip."""
++    print("Testing pickling round trip...")
++    
++    fig = plt.figure()
++    ax1 = fig.add_subplot(211)
++    ax2 = fig.add_subplot(212)
++    time=[0,1,2,3,4]
++    speed=[40000,4300,4500,4700,4800]
++    acc=[10,11,12,13,14]
++    ax1.plot(time,speed)
++    ax1.set_ylabel('speed')
++    ax2.plot(time,acc)
++    ax2.set_ylabel('acc')
++
++    fig.align_labels()
++    
++    try:
++        # Pickle
++        pickled_data = pickle.dumps(fig)
++        
++        # Unpickle
++        unpickled_fig = pickle.loads(pickled_data)
++        
++        # Test that unpickled figure works
++        unpickled_fig.align_labels()  # This should work
++        
++        # Verify structure
++        assert len(unpickled_fig.axes) == 2
++        assert unpickled_fig.axes[0].get_ylabel() == 'speed'
++        assert unpickled_fig.axes[1].get_ylabel() == 'acc'
++        
++        print("✓ Round trip test successful")
++        plt.close(fig)
++        plt.close(unpickled_fig)
++        return True
++    except Exception as e:
++        print(f"✗ Round trip test failed: {e}")
++        plt.close(fig)
++        return False
++
++if __name__ == "__main__":
++    success1 = test_original_issue()
++    success2 = test_round_trip()
++    
++    if success1 and success2:
++        print("\n🎉 All verification tests passed!")
++        print("The bug has been successfully fixed!")
++    else:
++        print("\n❌ Verification tests failed!")
++        exit(1)
+diff --git a/test_pickle_comprehensive.py b/test_pickle_comprehensive.py
+new file mode 100644
+index 0000000000..8e84234456
+--- /dev/null
++++ b/test_pickle_comprehensive.py
+@@ -0,0 +1,149 @@
++import matplotlib.pyplot as plt
++import pickle
++import numpy as np
++
++class TestObj:
++    def __init__(self, name):
++        self.name = name
++    def __repr__(self):
++        return f"TestObj({self.name})"
++    def __eq__(self, other):
++        return isinstance(other, TestObj) and self.name == other.name
++    def __hash__(self):
++        return hash(self.name)
++
++def test_figure_pickling():
++    """Test that figures with aligned labels can be pickled and unpickled."""
++    print("Testing comprehensive pickling...")
++    
++    # Create figure with aligned labels
++    fig = plt.figure()
++    ax1 = fig.add_subplot(211)
++    ax2 = fig.add_subplot(212)
++    time = [0, 1, 2, 3, 4]
++    speed = [40000, 4300, 4500, 4700, 4800]
++    acc = [10, 11, 12, 13, 14]
++    ax1.plot(time, speed)
++    ax1.set_ylabel('speed')
++    ax2.plot(time, acc)
++    ax2.set_ylabel('acc')
++    
++    # Align labels
++    fig.align_labels()
++    
++    # Test pickling
++    try:
++        pickled_data = pickle.dumps(fig)
++        print("✓ Pickling successful")
++    except Exception as e:
++        print(f"✗ Pickling failed: {e}")
++        return False
++    
++    # Test unpickling
++    try:
++        unpickled_fig = pickle.loads(pickled_data)
++        print("✓ Unpickling successful")
++    except Exception as e:
++        print(f"✗ Unpickling failed: {e}")
++        return False
++    
++    # Test that the unpickled figure has the same structure
++    try:
++        assert len(unpickled_fig.axes) == 2
++        assert unpickled_fig.axes[0].get_ylabel() == 'speed'
++        assert unpickled_fig.axes[1].get_ylabel() == 'acc'
++        print("✓ Figure structure preserved")
++    except Exception as e:
++        print(f"✗ Figure structure not preserved: {e}")
++        return False
++    
++    # Test that we can still call align_labels on unpickled figure
++    try:
++        unpickled_fig.align_labels()
++        print("✓ align_labels() works on unpickled figure")
++    except Exception as e:
++        print(f"✗ align_labels() failed on unpickled figure: {e}")
++        return False
++    
++    plt.close(fig)
++    plt.close(unpickled_fig)
++    return True
++
++def test_grouper_pickling():
++    """Test that Grouper objects can be pickled independently."""
++    from matplotlib.cbook import Grouper
++    
++    print("\nTesting Grouper pickling...")
++    
++    obj_a = TestObj("A")
++    obj_b = TestObj("B")
++    obj_c = TestObj("C")
++    
++    # Create grouper and join objects
++    grouper = Grouper()
++    grouper.join(obj_a, obj_b)
++    grouper.join(obj_c)
++    
++    # Test that grouper works before pickling
++    try:
++        assert grouper.joined(obj_a, obj_b)
++        assert not grouper.joined(obj_a, obj_c)
++        print("✓ Grouper functionality before pickling")
++    except Exception as e:
++        print(f"✗ Grouper functionality failed before pickling: {e}")
++        return False
++    
++    # Test pickling
++    try:
++        pickled_data = pickle.dumps(grouper)
++        print("✓ Grouper pickling successful")
++    except Exception as e:
++        print(f"✗ Grouper pickling failed: {e}")
++        return False
++    
++    # Test unpickling
++    try:
++        unpickled_grouper = pickle.loads(pickled_data)
++        print("✓ Grouper unpickling successful")
++    except Exception as e:
++        print(f"✗ Grouper unpickling failed: {e}")
++        return False
++    
++    # Test that grouper functionality is preserved
++    try:
++        assert unpickled_grouper.joined(obj_a, obj_b)
++        assert not unpickled_grouper.joined(obj_a, obj_c)
++        print("✓ Grouper functionality after unpickling")
++    except Exception as e:
++        print(f"✗ Grouper functionality not preserved after unpickling: {e}")
++        return False
++    
++    return True
++
++def test_empty_grouper_pickling():
++    """Test that empty Grouper objects can be pickled."""
++    from matplotlib.cbook import Grouper
++    
++    print("\nTesting empty Grouper pickling...")
++    
++    grouper = Grouper()
++    
++    try:
++        pickled_data = pickle.dumps(grouper)
++        unpickled_grouper = pickle.loads(pickled_data)
++        print("✓ Empty Grouper pickling successful")
++        return True
++    except Exception as e:
++        print(f"✗ Empty Grouper pickling failed: {e}")
++        return False
++
++if __name__ == "__main__":
++    success1 = test_figure_pickling()
++    success2 = test_grouper_pickling()
++    success3 = test_empty_grouper_pickling()
++    
++    if success1 and success2 and success3:
++        print("\n🎉 All tests passed!")
++    else:
++        print("\n❌ Some tests failed!")
++        exit(1)
+diff --git a/test_real_objects.py b/test_real_objects.py
+new file mode 100644
+index 0000000000..58a6684e2e
+--- /dev/null
++++ b/test_real_objects.py
+@@ -0,0 +1,48 @@
++import matplotlib.pyplot as plt
++import pickle
++
++# Create a figure with aligned labels
++fig = plt.figure()
++ax1 = fig.add_subplot(211)
++ax2 = fig.add_subplot(212)
++
++# Align labels
++fig.align_labels()
++
++print("Before pickling:")
++print(f"ax1 id: {id(ax1)}")
++print(f"ax2 id: {id(ax2)}")
++
++# Check the grouper contents before pickling
++grouper_x = fig._align_label_groups['x']
++grouper_y = fig._align_label_groups['y']
++
++print(f"X grouper mapping: {grouper_x._mapping}")
++print(f"Y grouper mapping: {grouper_y._mapping}")
++
++# Pickle and unpickle
++pickled_data = pickle.dumps(fig)
++unpickled_fig = pickle.loads(pickled_data)
++
++print("\nAfter unpickling:")
++print(f"unpickled_ax1 id: {id(unpickled_fig.axes[0])}")
++print(f"unpickled_ax2 id: {id(unpickled_fig.axes[1])}")
++
++# Check the grouper contents after unpickling
++unpickled_grouper_x = unpickled_fig._align_label_groups['x']
++unpickled_grouper_y = unpickled_fig._align_label_groups['y']
++
++print(f"Unpickled X grouper mapping: {unpickled_grouper_x._mapping}")
++print(f"Unpickled Y grouper mapping: {unpickled_grouper_y._mapping}")
++
++# Test if the functionality works
++print("\nTesting functionality:")
++try:
++    # This should work because we're using the unpickled figure's own axes
++    unpickled_fig.align_labels()
++    print("✓ align_labels() works on unpickled figure")
++except Exception as e:
++    print(f"✗ align_labels() failed: {e}")
++
++plt.close(fig)
++plt.close(unpickled_fig)

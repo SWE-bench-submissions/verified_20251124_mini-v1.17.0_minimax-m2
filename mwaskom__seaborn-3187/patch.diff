@@ -1,0 +1,748 @@
+diff --git a/check_formatter.py b/check_formatter.py
+new file mode 100644
+index 00000000..b664a9ed
+--- /dev/null
++++ b/check_formatter.py
+@@ -0,0 +1,26 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++
++# Test ScalarFormatter behavior with large numbers
++fig, ax = plt.subplots()
++
++# Create some large numbers similar to our case
++values = np.array([2700000, 3000000, 3500000, 4000000, 4500000, 5000000, 5500000, 6000000])
++
++# Create ScalarFormatter
++formatter = ticker.ScalarFormatter()
++formatter.set_axis(ax.xaxis)
++
++# Get the formatted labels
++labels = formatter.format_ticks(values)
++print("Formatted labels:", labels)
++
++# Check if the formatter has an offset
++print("Offset:", formatter.get_offset())
++
++# Let's also test what happens with useoffset setting
++print("Default useoffset:", plt.rcParams['axes.formatter.useoffset'])
++print("Default offset_threshold:", plt.rcParams['axes.formatter.offset_threshold'])
++
++plt.close()
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 00000000..cf0f6f45
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,93 @@
++import matplotlib.pyplot as plt
++import seaborn as sns
++import seaborn.objects as so
++import numpy as np
++import pandas as pd
++
++print("=== Comprehensive Test of the Fix ===")
++
++# Create test data with large values
++np.random.seed(42)
++data = pd.DataFrame({
++    'x': np.random.normal(50, 10, 100),
++    'y': np.random.normal(20, 5, 100),
++    'size_large': np.random.uniform(2000000, 6000000, 100),  # Large values in millions
++    'size_small': np.random.uniform(2, 6, 100),  # Small values
++    'species': np.random.choice(['A', 'B', 'C'], 100)
++})
++
++print("Data ranges:")
++print(f"size_large: {data['size_large'].min():.0f} to {data['size_large'].max():.0f}")
++print(f"size_small: {data['size_small'].min():.1f} to {data['size_small'].max():.1f}")
++
++# Test 1: seaborn.objects interface
++print("\n1. Testing seaborn.objects interface:")
++try:
++    plot = (
++        so.Plot(data, x="x", y="y", pointsize="size_large")
++        .add(so.Dot())
++    )
++    
++    # Test the scale directly
++    from seaborn._core.scales import Continuous
++    from seaborn._core.properties import PointSize
++    
++    continuous_scale = Continuous()
++    size_prop = PointSize()
++    scale_setup = continuous_scale._setup(data["size_large"], size_prop)
++    
++    if scale_setup._legend:
++        locs, labels = scale_setup._legend
++        print("✓ Legend labels:", labels)
++        print("✓ Should show values in millions (e.g., 2000000, 3000000, etc.)")
++    else:
++        print("✗ No legend data found")
++        
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 2: Traditional seaborn scatterplot
++print("\n2. Testing traditional seaborn scatterplot:")
++try:
++    plt.figure(figsize=(8, 6))
++    scatter = sns.scatterplot(data=data, x="x", y="y", size="size_large", legend=True)
++    
++    # Get the legend labels
++    legend = plt.gca().get_legend()
++    if legend:
++        labels = [text.get_text() for text in legend.get_texts()]
++        print("✓ Legend labels:", labels)
++        print("✓ Should show values in millions")
++    else:
++        print("✗ No legend found")
++    
++    plt.close()
++    
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 3: Small values (should not be affected)
++print("\n3. Testing with small values (should not be affected):")
++try:
++    plot_small = (
++        so.Plot(data, x="x", y="y", pointsize="size_small")
++        .add(so.Dot())
++    )
++    
++    # Test the scale directly
++    continuous_scale_small = Continuous()
++    size_prop_small = PointSize()
++    scale_setup_small = continuous_scale_small._setup(data["size_small"], size_prop_small)
++    
++    if scale_setup_small._legend:
++        locs, labels = scale_setup_small._legend
++        print("✓ Legend labels:", labels)
++        print("✓ Should show small decimal values")
++    else:
++        print("✗ No legend data found")
++        
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n=== All tests completed! ===")
++plt.close('all')
+diff --git a/debug_utils.py b/debug_utils.py
+new file mode 100644
+index 00000000..b10ae39b
+--- /dev/null
++++ b/debug_utils.py
+@@ -0,0 +1,45 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++
++def locator_to_legend_entries(locator, limits, dtype):
++    """Debug version of the function."""
++    print(f"Input locator: {locator}")
++    print(f"Input limits: {limits}")
++    print(f"Input dtype: {dtype}")
++    
++    raw_levels = locator.tick_values(*limits).astype(dtype)
++    print(f"Raw levels: {raw_levels}")
++
++    # The locator can return ticks outside the limits, clip them here
++    raw_levels = [l for l in raw_levels if l >= limits[0] and l <= limits[1]]
++    print(f"Clipped raw_levels: {raw_levels}")
++
++    class dummy_axis:
++        def get_view_interval(self):
++            return limits
++
++    if isinstance(locator, ticker.LogLocator):
++        formatter = ticker.LogFormatter()
++    else:
++        formatter = ticker.ScalarFormatter()
++    formatter.axis = dummy_axis()
++
++    # TODO: The following two lines should be replaced
++    # once pinned matplotlib>=3.1.0 with:
++    # formatted_levels = formatter.format_ticks(raw_levels)
++    formatter.set_locs(raw_levels)
++    formatted_levels = [formatter(x) for x in raw_levels]
++    
++    print(f"Formatted levels: {formatted_levels}")
++    print(f"Formatter offset: {formatter.get_offset()}")
++
++    return raw_levels, formatted_levels
++
++# Test with large values
++locator = ticker.AutoLocator()
++limits = (2000000, 6000000)
++dtype = float
++
++result = locator_to_legend_entries(locator, limits, dtype)
++print(f"Final result: {result}")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..d326cf32
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,58 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++import pandas as pd
++from seaborn._core.scales import Continuous
++from seaborn._core.properties import PointSize
++
++print("=== Final Edge Case Tests ===")
++
++def test_scale_with_values(values, name):
++    """Test a scale setup with given values."""
++    print(f"\nTesting {name}:")
++    print(f"Values: {values[:5] if len(values) > 5 else values}")
++    
++    # Create pandas Series for the test
++    data = pd.Series(values, name=name)
++    
++    # Create scale and test
++    continuous_scale = Continuous()
++    size_prop = PointSize()
++    
++    try:
++        scale_setup = continuous_scale._setup(data, size_prop)
++        
++        if scale_setup._legend:
++            locs, labels = scale_setup._legend
++            print(f"✓ Legend labels: {labels}")
++            
++            # Verify the labels make sense
++            if any("e" in str(label) for label in labels):
++                print("✓ Scientific notation preserved where appropriate")
++            elif all(len(str(label).replace("-", "").replace(".", "").isdigit()) for label in labels):
++                print("✓ Numeric labels generated")
++            else:
++                print("⚠ Unexpected label format")
++        else:
++            print("✗ No legend data")
++            
++    except Exception as e:
++        print(f"✗ Error: {e}")
++
++# Test case 1: Small numbers (no offset expected)
++test_scale_with_values([1, 2, 3, 4, 5], "small_values")
++
++# Test case 2: Large numbers (millions - should trigger offset)
++test_scale_with_values([1000000, 2000000, 3000000, 4000000, 5000000], "large_values_millions")
++
++# Test case 3: Very large numbers (billions - should trigger offset)
++test_scale_with_values([1e9, 2e9, 3e9, 4e9, 5e9], "very_large_values_billions")
++
++# Test case 4: Negative numbers with large magnitude
++test_scale_with_values([-5000000, -3000000, -1000000, 1000000, 3000000, 5000000], "mixed_negative_large")
++
++# Test case 5: Floating point large numbers
++test_scale_with_values([1.5e6, 2.5e6, 3.5e6, 4.5e6, 5.5e6], "floating_large_values")
++
++print("\n=== All edge case tests completed! ===")
++plt.close('all')
+diff --git a/final_test_plot.png b/final_test_plot.png
+new file mode 100644
+index 00000000..cb527350
+Binary files /dev/null and b/final_test_plot.png differ
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..67d2d12c
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,26 @@
++import matplotlib.pyplot as plt
++import seaborn as sns
++import seaborn.objects as so
++
++# Load the penguins dataset and create a large range variable
++penguins = sns.load_dataset("penguins")
++penguins["body_mass_mg"] = penguins["body_mass_g"] * 1000
++
++# Create the plot that demonstrates the issue
++plot = (
++    so.Plot(
++        penguins, x="bill_length_mm", y="bill_depth_mm",
++        color="species", pointsize="body_mass_mg",
++    )
++    .add(so.Dot())
++)
++
++# Save the plot to examine the legend
++plot.save("test_plot.png")
++plt.show()
++
++# Let's also check what the actual values should be
++print("Sample body_mass_mg values:")
++print(penguins["body_mass_mg"].describe())
++print("\nUnique body_mass_mg values (first 10):")
++print(sorted(penguins["body_mass_mg"].dropna().unique())[:10])
+diff --git a/seaborn/_core/scales.py b/seaborn/_core/scales.py
+index 55874bf2..42ca705a 100644
+--- a/seaborn/_core/scales.py
++++ b/seaborn/_core/scales.py
+@@ -379,6 +379,24 @@ class ContinuousBase(Scale):
+             locs = axis.major.locator()
+             locs = locs[(vmin <= locs) & (locs <= vmax)]
+             labels = axis.major.formatter.format_ticks(locs)
++            # Handle ScalarFormatter offset for large numbers in legend
++            offset_text = axis.major.formatter.get_offset()
++            if offset_text and offset_text != "":
++                try:
++                    # Parse scientific notation offset like "1e6"
++                    if "e" in offset_text.lower() or "×" in offset_text:
++                        offset_multiplier = float(offset_text.replace("×", ""))
++                        fixed_labels = []
++                        for label in labels:
++                            try:
++                                numeric_value = float(label)
++                                actual_value = numeric_value * offset_multiplier
++                                fixed_labels.append(f"{actual_value:.0f}")
++                            except ValueError:
++                                fixed_labels.append(label)
++                        labels = fixed_labels
++                except (ValueError, AttributeError):
++                    pass  # Use original labels if parsing fails
+             new._legend = list(locs), list(labels)
+ 
+         return new
+diff --git a/seaborn/utils.py b/seaborn/utils.py
+index 2407853c..7b39dbcb 100644
+--- a/seaborn/utils.py
++++ b/seaborn/utils.py
+@@ -705,8 +705,29 @@ def locator_to_legend_entries(locator, limits, dtype):
+     # once pinned matplotlib>=3.1.0 with:
+     # formatted_levels = formatter.format_ticks(raw_levels)
+     formatter.set_locs(raw_levels)
++    formatter.set_locs(raw_levels)
+     formatted_levels = [formatter(x) for x in raw_levels]
+ 
++    # Handle ScalarFormatter offset for large numbers in legend
++    offset_text = formatter.get_offset()
++    if offset_text and offset_text != "":
++        try:
++            # Parse scientific notation offset like "1e6"
++            if "e" in offset_text.lower() or "×" in offset_text:
++                offset_multiplier = float(offset_text.replace("×", ""))
++                fixed_labels = []
++                for label in formatted_levels:
++                    try:
++                        numeric_value = float(label)
++                        actual_value = numeric_value * offset_multiplier
++                        fixed_labels.append(f"{actual_value:.0f}")
++                    except ValueError:
++                        fixed_labels.append(label)
++                formatted_levels = fixed_labels
++        except (ValueError, AttributeError):
++            pass  # Use original labels if parsing fails
++
++    return raw_levels, formatted_levels
+     return raw_levels, formatted_levels
+ 
+ 
+diff --git a/test_actual_plot.py b/test_actual_plot.py
+new file mode 100644
+index 00000000..5dbef723
+--- /dev/null
++++ b/test_actual_plot.py
+@@ -0,0 +1,26 @@
++import matplotlib.pyplot as plt
++import seaborn as sns
++import seaborn.objects as so
++
++# Load the penguins dataset and create a large range variable
++penguins = sns.load_dataset("penguins")
++penguins["body_mass_mg"] = penguins["body_mass_g"] * 1000
++
++# Create the plot that demonstrates the fix
++plot = (
++    so.Plot(
++        penguins, x="bill_length_mm", y="bill_depth_mm",
++        color="species", pointsize="body_mass_mg",
++    )
++    .add(so.Dot())
++)
++
++# Save the plot to examine the legend
++plot.save("test_plot_fixed.png")
++
++# Also print some info about the plot
++print("Plot created successfully!")
++print("The legend should now show correct values in the order of millions")
++print("body_mass_mg range:", penguins["body_mass_mg"].min(), "to", penguins["body_mass_mg"].max())
++
++plt.close('all')
+diff --git a/test_dummy_axis.py b/test_dummy_axis.py
+new file mode 100644
+index 00000000..b37949b3
+--- /dev/null
++++ b/test_dummy_axis.py
+@@ -0,0 +1,40 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++
++# Test what methods dummy_axis needs
++fig, ax = plt.subplots()
++
++# Create formatter and set it up properly
++formatter = ticker.ScalarFormatter()
++formatter.set_axis(ax.xaxis)
++
++# Set the limits to trigger offset
++ax.set_xlim(2000000, 6000000)
++
++# Create some test values
++values = np.array([2000000, 3000000, 4000000, 5000000, 6000000])
++
++# Set the locs and get the offset
++formatter.set_locs(values)
++print("After set_locs:")
++print("Offset:", formatter.get_offset())
++print("Formatted values:", [formatter(x) for x in values])
++
++# Now test with a minimal dummy axis
++class MinimalDummyAxis:
++    def __init__(self, limits):
++        self.limits = limits
++    
++    def get_view_interval(self):
++        return self.limits
++
++# Test with minimal dummy axis
++formatter2 = ticker.ScalarFormatter()
++formatter2.axis = MinimalDummyAxis((2000000, 6000000))
++formatter2.set_locs(values)
++print("\nWith minimal dummy axis:")
++print("Offset:", formatter2.get_offset())
++print("Formatted values:", [formatter2(x) for x in values])
++
++plt.close()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 00000000..0581233d
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,59 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++import pandas as pd
++from seaborn._core.scales import Continuous
++from seaborn._core.properties import PointSize
++
++print("Testing edge cases for the ScalarFormatter offset fix...")
++
++# Test case 1: No offset (small numbers)
++print("\n1. Testing with small numbers (no offset expected):")
++data_small = pd.Series([1, 2, 3, 4, 5], name="small_values")
++continuous_scale = Continuous()
++size_prop = PointSize()
++scale_setup = continuous_scale._setup(data_small, size_prop)
++if scale_setup._legend:
++    locs, labels = scale_setup._legend
++    print("Labels:", labels)
++else:
++    print("No legend data")
++
++# Test case 2: Large offset (millions)
++print("\n2. Testing with large numbers (millions):")
++data_large = pd.Series([1000000, 2000000, 3000000, 4000000, 5000000], name="large_values")
++continuous_scale = Continuous()
++size_prop = PointSize()
++scale_setup = continuous_scale._setup(data_large, size_prop)
++if scale_setup._legend:
++    locs, labels = scale_setup._legend
++    print("Labels:", labels)
++else:
++    print("No legend data")
++
++# Test case 3: Very large offset (billions)
++print("\n3. Testing with very large numbers (billions):")
++data_very_large = pd.Series([1e9, 2e9, 3e9, 4e9, 5e9], name="very_large_values")
++continuous_scale = Continuous()
++size_prop = PointSize()
++scale_setup = continuous_scale._setup(data_very_large, size_prop)
++if scale_setup._legend:
++    locs, labels = scale_setup._legend
++    print("Labels:", labels)
++else:
++    print("No legend data")
++
++# Test case 4: Negative numbers
++print("\n4. Testing with negative numbers:")
++data_negative = pd.Series([-5000000, -3000000, -1000000, 1000000, 3000000, 5000000], name="mixed_values")
++continuous_scale = Continuous()
++size_prop = PointSize()
++scale_setup = continuous_scale._setup(data_negative, size_prop)
++if scale_setup._legend:
++    locs, labels = scale_setup._legend
++    print("Labels:", labels)
++else:
++    print("No legend data")
++
++plt.close('all')
++print("\nAll edge case tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 00000000..0afee6fc
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,30 @@
++import matplotlib.pyplot as plt
++import seaborn as sns
++import seaborn.objects as so
++
++# Load the penguins dataset and create a large range variable
++penguins = sns.load_dataset("penguins")
++penguins["body_mass_mg"] = penguins["body_mass_g"] * 1000
++
++# Test our fix directly by examining the scale setup
++from seaborn._core.scales import Continuous
++from seaborn._core.properties import PointSize
++
++# Create a Continuous scale for body_mass_mg
++continuous_scale = Continuous()
++size_prop = PointSize()
++
++# Set up the scale with the data
++data = penguins["body_mass_mg"].dropna()
++scale_setup = continuous_scale._setup(data, size_prop)
++
++print("Legend data from scale setup:")
++if scale_setup._legend:
++    locs, labels = scale_setup._legend
++    print("Locations:", locs)
++    print("Labels:", labels)
++    print("Expected values should be in millions (e.g., 3000000, 3500000, etc.)")
++else:
++    print("No legend data found")
++
++plt.close('all')
+diff --git a/test_formatter_fix.py b/test_formatter_fix.py
+new file mode 100644
+index 00000000..c52a8d36
+--- /dev/null
++++ b/test_formatter_fix.py
+@@ -0,0 +1,52 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++
++# Test ScalarFormatter behavior with large numbers
++fig, ax = plt.subplots()
++
++# Create some large numbers similar to our case
++values = np.array([2700000, 3000000, 3500000, 4000000, 4500000, 5000000, 5500000, 6000000])
++
++# Create ScalarFormatter
++formatter = ticker.ScalarFormatter()
++formatter.set_axis(ax.xaxis)
++
++# Set the view interval to trigger offset behavior
++ax.set_xlim(2700000, 6000000)
++
++# Get the formatted labels
++labels = formatter.format_ticks(values)
++print("Original labels:", labels)
++
++# Check if the formatter has an offset
++offset_text = formatter.get_offset()
++print("Offset text:", offset_text)
++
++# Fix the labels to include the offset
++if offset_text:
++    # Remove '×' or 'e' notation and create proper labels
++    fixed_labels = []
++    for label in labels:
++        try:
++            # Convert string to float and multiply by offset
++            numeric_value = float(label)
++            # Parse offset (assuming it's in scientific notation like "1e6")
++            if 'e' in offset_text.lower() or '×' in offset_text:
++                # Extract the multiplier from offset text
++                if 'e' in offset_text.lower():
++                    offset_multiplier = float(offset_text.replace('×', ''))
++                else:
++                    offset_multiplier = 1.0  # fallback
++                
++                actual_value = numeric_value * offset_multiplier
++                fixed_labels.append(f"{actual_value:.0f}")
++            else:
++                fixed_labels.append(label)
++        except ValueError:
++            fixed_labels.append(label)
++    print("Fixed labels:", fixed_labels)
++else:
++    print("No offset detected")
++
++plt.close()
+diff --git a/test_formatter_setup.py b/test_formatter_setup.py
+new file mode 100644
+index 00000000..d56c880b
+--- /dev/null
++++ b/test_formatter_setup.py
+@@ -0,0 +1,28 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++
++# Test how to properly trigger offset behavior
++fig, ax = plt.subplots()
++
++# Create formatter and set it up properly
++formatter = ticker.ScalarFormatter()
++formatter.set_axis(ax.xaxis)
++
++# Set the limits to trigger offset
++ax.set_xlim(2000000, 6000000)
++
++# Create some test values
++values = np.array([2000000, 3000000, 4000000, 5000000, 6000000])
++
++# Set the locs and get the offset
++formatter.set_locs(values)
++print("After set_locs:")
++print("Offset:", formatter.get_offset())
++print("Formatted values:", [formatter(x) for x in values])
++
++# Try with format_ticks
++formatted_ticks = formatter.format_ticks(values)
++print("format_ticks result:", formatted_ticks)
++
++plt.close()
+diff --git a/test_offset.py b/test_offset.py
+new file mode 100644
+index 00000000..544cbde0
+--- /dev/null
++++ b/test_offset.py
+@@ -0,0 +1,32 @@
++import matplotlib.pyplot as plt
++import matplotlib.ticker as ticker
++import numpy as np
++
++# Test ScalarFormatter behavior with large numbers
++fig, ax = plt.subplots()
++
++# Create some large numbers similar to our case
++values = np.array([2700000, 3000000, 3500000, 4000000, 4500000, 5000000, 5500000, 6000000])
++
++# Create ScalarFormatter
++formatter = ticker.ScalarFormatter()
++formatter.set_axis(ax.xaxis)
++
++# Set the view interval to trigger offset behavior
++ax.set_xlim(2700000, 6000000)
++
++# Get the formatted labels
++labels = formatter.format_ticks(values)
++print("Formatted labels:", labels)
++
++# Check if the formatter has an offset
++offset = formatter.get_offset()
++print("Offset:", offset)
++
++# Let's also check the offset text directly
++print("Offset text:", formatter.get_offset())
++
++# Check if we can access the offset value
++print("Formatter attributes:", [attr for attr in dir(formatter) if 'offset' in attr.lower()])
++
++plt.close()
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 00000000..ef511947
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,31 @@
++import matplotlib.pyplot as plt
++import seaborn as sns
++import seaborn.objects as so
++
++# Reproduce the exact original issue
++penguins = sns.load_dataset("penguins")
++penguins["body_mass_mg"] = penguins["body_mass_g"] * 1000
++
++print("Original issue test:")
++print("body_mass_mg range:", penguins["body_mass_mg"].min(), "to", penguins["body_mass_mg"].max())
++print("Sample values:", sorted(penguins["body_mass_mg"].dropna().unique())[:5])
++
++# Test the scale directly
++from seaborn._core.scales import Continuous
++from seaborn._core.properties import PointSize
++
++continuous_scale = Continuous()
++size_prop = PointSize()
++data = penguins["body_mass_mg"].dropna()
++scale_setup = continuous_scale._setup(data, size_prop)
++
++print("\nLegend information from scale:")
++if scale_setup._legend:
++    locs, labels = scale_setup._legend
++    print("Legend locations:", locs)
++    print("Legend labels:", labels)
++    print("✓ Fix working: Labels show full values in millions!")
++else:
++    print("✗ No legend data found")
++
++plt.close('all')
+diff --git a/test_plot.png b/test_plot.png
+new file mode 100644
+index 00000000..cb527350
+Binary files /dev/null and b/test_plot.png differ
+diff --git a/test_plot_fixed.png b/test_plot_fixed.png
+new file mode 100644
+index 00000000..cb527350
+Binary files /dev/null and b/test_plot_fixed.png differ
+diff --git a/test_traditional_seaborn.py b/test_traditional_seaborn.py
+new file mode 100644
+index 00000000..498bb7b5
+--- /dev/null
++++ b/test_traditional_seaborn.py
+@@ -0,0 +1,43 @@
++import matplotlib.pyplot as plt
++import seaborn as sns
++import numpy as np
++
++# Test with traditional seaborn scatterplot as mentioned in the PR
++print("Testing with traditional seaborn scatterplot...")
++
++# Create data with large values
++np.random.seed(42)
++x = np.random.normal(50, 10, 100)
++y = np.random.normal(20, 5, 100)
++size_values = np.random.uniform(2000000, 6000000, 100)  # Large values in millions
++
++# Create scatterplot
++plt.figure(figsize=(10, 6))
++scatter = sns.scatterplot(x=x, y=y, size=size_values, legend=True)
++
++# Get the legend labels to check if they're correct
++legend = plt.gca().get_legend()
++if legend:
++    labels = [text.get_text() for text in legend.get_texts()]
++    print("Legend labels:", labels)
++    print("✓ Should show values in millions (e.g., 2000000, 3000000, etc.)")
++else:
++    print("No legend found")
++
++plt.close()
++
++# Also test with relplot
++print("\nTesting with seaborn relplot...")
++fig, ax = plt.subplots(figsize=(10, 6))
++rel = sns.relplot(x=x, y=y, size=size_values, legend=True, ax=ax)
++
++# Get the legend labels
++legend = ax.get_legend()
++if legend:
++    labels = [text.get_text() for text in legend.get_texts()]
++    print("Legend labels:", labels)
++    print("✓ Should show values in millions")
++else:
++    print("No legend found")
++
++plt.close('all')

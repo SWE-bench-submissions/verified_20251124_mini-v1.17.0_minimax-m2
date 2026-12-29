@@ -1,0 +1,569 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..47cb19f58
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,90 @@
++import pandas as pd
++import numpy as np
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++from sklearn.preprocessing import StandardScaler
++
++print("=== Comprehensive Test for FeatureUnion with pandas output ===")
++
++# Test 1: Aggregating transformer (original issue)
++print("\n1. Testing aggregating transformer (original issue):")
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++class AggregatingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None):
++        return X["value"].groupby(X["date"]).sum()
++
++set_config(transform_output="pandas")
++try:
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    print(f"✓ Success! Result type: {type(result)}, shape: {result.shape}")
++    print(f"  Result index length: {len(result.index)}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 2: Non-aggregating transformer
++print("\n2. Testing non-aggregating transformer:")
++class NonAggregatingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None):
++        return X[["value"]]
++
++try:
++    result = make_union(NonAggregatingTransformer()).fit_transform(data)
++    print(f"✓ Success! Result type: {type(result)}, shape: {result.shape}")
++    print(f"  Result index length: {len(result.index)}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 3: Mixed transformers
++print("\n3. Testing mixed transformers (aggregating + non-aggregating):")
++try:
++    result = make_union(AggregatingTransformer(), NonAggregatingTransformer()).fit_transform(data)
++    print(f"✓ Success! Result type: {type(result)}, shape: {result.shape}")
++    print(f"  Result index length: {len(result.index)}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 4: Multiple aggregating transformers
++print("\n4. Testing multiple aggregating transformers:")
++class AnotherAggregatingTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None):
++        return X["value"].groupby(X["date"]).mean()
++
++try:
++    result = make_union(AggregatingTransformer(), AnotherAggregatingTransformer()).fit_transform(data)
++    print(f"✓ Success! Result type: {type(result)}, shape: {result.shape}")
++    print(f"  Result index length: {len(result.index)}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 5: Standard transformer (sklearn)
++print("\n5. Testing with StandardScaler:")
++try:
++    result = make_union(StandardScaler()).fit_transform(data[["value"]])
++    print(f"✓ Success! Result type: {type(result)}, shape: {result.shape}")
++    print(f"  Result index length: {len(result.index)}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++# Test 6: Default output (should still work)
++print("\n6. Testing default output (should still work):")
++set_config(transform_output="default")
++try:
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    print(f"✓ Success! Result type: {type(result)}, shape: {result.shape}")
++except Exception as e:
++    print(f"✗ Error: {e}")
++
++print("\n=== All tests completed ===")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 000000000..66da9d583
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,24 @@
++import pandas as pd
++from sklearn.utils._set_output import _wrap_in_pandas_container
++
++# Simulate what happens in the bug
++index_original = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index_original, data=[10] * len(index_original), columns=["value"])
++data["date"] = index_original.date
++
++# This is what the transformer returns - a Series with aggregated data
++transformer_output = data["value"].groupby(data["date"]).sum()
++print(f"Transformer output type: {type(transformer_output)}")
++print(f"Transformer output shape: {transformer_output.shape}")
++print(f"Transformer output index: {transformer_output.index}")
++
++# This is what _wrap_in_pandas_container tries to do
++try:
++    result = _wrap_in_pandas_container(
++        data_to_wrap=transformer_output,
++        index=index_original,  # This has 96 elements
++        columns=None
++    )
++    print(f"Success: {result.shape}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/debug_issue2.py b/debug_issue2.py
+new file mode 100644
+index 000000000..3126a856f
+--- /dev/null
++++ b/debug_issue2.py
+@@ -0,0 +1,39 @@
++import pandas as pd
++from sklearn.utils._set_output import _wrap_in_pandas_container
++
++# Simulate what happens in the bug
++index_original = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index_original, data=[10] * len(index_original), columns=["value"])
++data["date"] = index_original.date
++
++# This is what the transformer returns - a Series with aggregated data
++transformer_output = data["value"].groupby(data["date"]).sum()
++print(f"Transformer output type: {type(transformer_output)}")
++print(f"Transformer output shape: {transformer_output.shape}")
++print(f"Transformer output index: {transformer_output.index}")
++print(f"Original index length: {len(index_original)}")
++print(f"Transformer output length: {len(transformer_output)}")
++print(f"Lengths match: {len(index_original) == len(transformer_output)}")
++
++# This is what _wrap_in_pandas_container tries to do
++print("\nTrying to wrap with _wrap_in_pandas_container:")
++try:
++    result = _wrap_in_pandas_container(
++        data_to_wrap=transformer_output,
++        index=index_original,
++        columns=None
++    )
++    print(f"Success! Result shape: {result.shape}")
++    print(f"Result index: {result.index}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# What should happen: let the transformer output keep its own index
++print("\nWhat should happen - let output keep its index:")
++result2 = _wrap_in_pandas_container(
++    data_to_wrap=transformer_output,
++    index=None,  # Don't force the original index
++    columns=None
++)
++print(f"Result shape: {result2.shape}")
++print(f"Result index: {result2.index}")
+diff --git a/debug_issue3.py b/debug_issue3.py
+new file mode 100644
+index 000000000..724012f16
+--- /dev/null
++++ b/debug_issue3.py
+@@ -0,0 +1,34 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None):
++        result = X["value"].groupby(X["date"]).sum()
++        print(f"Transformer returns type: {type(result)}")
++        print(f"Transformer returns shape: {result.shape}")
++        print(f"Transformer returns index: {result.index}")
++        return result
++
++
++# Test with pandas output
++set_config(transform_output="pandas")
++print("Testing with pandas output:")
++try:
++    result = make_union(MyTransformer()).fit_transform(data)
++    print(f"Final result type: {type(result)}")
++    print(f"Final result shape: {result.shape}")
++    print(f"Final result index: {result.index}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/debug_transform.py b/debug_transform.py
+new file mode 100644
+index 000000000..61c196710
+--- /dev/null
++++ b/debug_transform.py
+@@ -0,0 +1,11 @@
++import pandas as pd
++
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++result = data["value"].groupby(data["date"]).sum()
++print(f"Type: {type(result)}")
++print(f"Shape: {result.shape}")
++print(f"Index: {result.index}")
++print(f"Data:\n{result}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..584855780
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,37 @@
++import pandas as pd
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++data["date"] = index.date
++
++
++class MyTransformer(BaseEstimator, TransformerMixin):
++    def fit(self, X: pd.DataFrame, y=None, **kwargs):
++        return self
++
++    def transform(self, X: pd.DataFrame, y=None):
++        return X["value"].groupby(X["date"]).sum()
++
++
++# This works.
++set_config(transform_output="default")
++print("Testing with default output:")
++result = make_union(MyTransformer()).fit_transform(data)
++print(f"Result type: {type(result)}")
++print(f"Result shape: {result.shape}")
++print(f"Result:\n{result}")
++print()
++
++# This does not work.
++set_config(transform_output="pandas")
++print("Testing with pandas output:")
++try:
++    result = make_union(MyTransformer()).fit_transform(data)
++    print(f"Result type: {type(result)}")
++    print(f"Result shape: {result.shape}")
++    print(f"Result:\n{result}")
++except Exception as e:
++    print(f"Error: {type(e).__name__}: {e}")
+diff --git a/sklearn/utils/_set_output.py b/sklearn/utils/_set_output.py
+index 335773c6a..7cddc2faf 100644
+--- a/sklearn/utils/_set_output.py
++++ b/sklearn/utils/_set_output.py
+@@ -55,10 +55,19 @@ def _wrap_in_pandas_container(
+     if isinstance(data_to_wrap, pd.DataFrame):
+         if columns is not None:
+             data_to_wrap.columns = columns
+-        if index is not None:
++        if index is not None and len(data_to_wrap) == len(index):
+             data_to_wrap.index = index
+         return data_to_wrap
+ 
++    # Handle Series case - preserve the Series' own index
++    if isinstance(data_to_wrap, pd.Series):
++        if index is not None and len(data_to_wrap) == len(index):
++            # Only use original index if lengths match
++            return pd.DataFrame(data_to_wrap, index=index, columns=columns)
++        else:
++            # Preserve Series' own index when lengths don't match
++            return pd.DataFrame(data_to_wrap, columns=columns)
++
+     return pd.DataFrame(data_to_wrap, index=index, columns=columns)
+ 
+ 
+diff --git a/sklearn/utils/tests/test_set_output_aggregating.py b/sklearn/utils/tests/test_set_output_aggregating.py
+new file mode 100644
+index 000000000..1270a2cd4
+--- /dev/null
++++ b/sklearn/utils/tests/test_set_output_aggregating.py
+@@ -0,0 +1,160 @@
++"""
++Test for aggregating transformers with pandas output.
++This module tests the fix for FeatureUnion not working when aggregating data
++and pandas transform output is selected.
++"""
++import pandas as pd
++import numpy as np
++import pytest
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++from sklearn.utils._set_output import _wrap_in_pandas_container
++
++
++class AggregatingTransformer(BaseEstimator, TransformerMixin):
++    """A transformer that aggregates data (returns fewer rows than input)."""
++    
++    def fit(self, X, y=None):
++        return self
++
++    def transform(self, X):
++        # Group by date and sum - returns aggregated data
++        if "date" in X.columns:
++            return X["value"].groupby(X["date"]).sum()
++        else:
++            # Simple aggregation for non-dated data
++            return pd.DataFrame({"sum": [X.sum().sum()]})
++
++
++class NonAggregatingTransformer(BaseEstimator, TransformerMixin):
++    """A transformer that preserves the number of input rows."""
++    
++    def fit(self, X, y=None):
++        return self
++
++    def transform(self, X):
++        return X[["value"]] * 2 if "value" in X.columns else X
++
++
++def test_wrap_in_pandas_container_with_aggregated_data():
++    """Test _wrap_in_pandas_container with data that has different length than original index."""
++    # Original input with 96 rows (4 days * 24 hours)
++    index_original = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index_original, data=[10] * len(index_original), columns=["value"])
++    data["date"] = index_original.date
++    
++    # Aggregated output with 4 rows (one per day)
++    transformer_output = data["value"].groupby(data["date"]).sum()
++    
++    # Test that _wrap_in_pandas_container doesn't crash
++    # when transformer output has different length than original index
++    result = _wrap_in_pandas_container(
++        data_to_wrap=transformer_output,
++        index=index_original,  # Length 96
++        columns=None
++    )
++    
++    # Result should preserve transformer's index (length 4), not original index
++    assert isinstance(result, pd.DataFrame)
++    assert len(result) == len(transformer_output)  # 4, not 96
++    assert result.index.equals(transformer_output.index)
++
++
++def test_wrap_in_pandas_container_with_matching_length():
++    """Test _wrap_in_pandas_container when transformer output has same length as original index."""
++    index_original = pd.date_range(start="2020-01-01", end="2020-01-02", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index_original, data=[10] * len(index_original), columns=["value"])
++    
++    # Non-aggregating output with same number of rows
++    transformer_output = data[["value"]] * 2
++    
++    # Test that _wrap_in_pandas_container uses original index when lengths match
++    result = _wrap_in_pandas_container(
++        data_to_wrap=transformer_output,
++        index=index_original,
++        columns=None
++    )
++    
++    # Result should use original index
++    assert isinstance(result, pd.DataFrame)
++    assert len(result) == len(index_original)  # 24
++    assert result.index.equals(index_original)  # Original index preserved
++
++
++def test_feature_union_aggregating_transformer_pandas_output():
++    """Test FeatureUnion with aggregating transformer and pandas output."""
++    # Create test data with hourly frequency over multiple days
++    index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    data["date"] = index.date
++    
++    # Test with pandas output
++    set_config(transform_output="pandas")
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    
++    # Should return a DataFrame with aggregated data
++    assert isinstance(result, pd.DataFrame)
++    assert result.shape == (4, 1)  # 4 days, 1 column
++    assert result.index.name == "date"
++    assert all(result["value"] == 240)  # 24 hours * 10 = 240 per day
++
++
++def test_feature_union_non_aggregating_transformer_pandas_output():
++    """Test FeatureUnion with non-aggregating transformer and pandas output."""
++    # Create test data
++    index = pd.date_range(start="2020-01-01", end="2020-01-02", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    
++    # Test with pandas output
++    set_config(transform_output="pandas")
++    result = make_union(NonAggregatingTransformer()).fit_transform(data)
++    
++    # Should return a DataFrame with same number of rows as input
++    assert isinstance(result, pd.DataFrame)
++    assert result.shape == (24, 1)  # 24 hours, 1 column
++    assert result.index.equals(data.index)  # Original index preserved
++    assert all(result["value"] == 20)  # 10 * 2 = 20
++
++
++def test_feature_union_mixed_transformers_pandas_output():
++    """Test FeatureUnion with mixed aggregating and non-aggregating transformers."""
++    # Create test data
++    index = pd.date_range(start="2020-01-01", end="2020-01-03", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    data["date"] = index.date
++    
++    # Test with pandas output
++    set_config(transform_output="pandas")
++    result = make_union(AggregatingTransformer(), NonAggregatingTransformer()).fit_transform(data)
++    
++    # Should return a DataFrame with mixed behavior
++    assert isinstance(result, pd.DataFrame)
++    assert result.shape[1] == 2  # 2 columns from the two transformers
++
++
++def test_feature_union_aggregating_transformer_default_output():
++    """Test that aggregating transformers still work with default output."""
++    # Create test data
++    index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    data["date"] = index.date
++    
++    # Test with default output
++    set_config(transform_output="default")
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    
++    # Should return a numpy array with aggregated data
++    assert isinstance(result, np.ndarray)
++    assert result.shape == (4,)  # 4 days
++    assert all(result == 240)  # 24 hours * 10 = 240 per day
++
++
++if __name__ == "__main__":
++    test_wrap_in_pandas_container_with_aggregated_data()
++    test_wrap_in_pandas_container_with_matching_length()
++    test_feature_union_aggregating_transformer_pandas_output()
++    test_feature_union_non_aggregating_transformer_pandas_output()
++    test_feature_union_mixed_transformers_pandas_output()
++    test_feature_union_aggregating_transformer_default_output()
++    print("All tests passed!")
+diff --git a/test_aggregating_transformer.py b/test_aggregating_transformer.py
+new file mode 100644
+index 000000000..424ef14a1
+--- /dev/null
++++ b/test_aggregating_transformer.py
+@@ -0,0 +1,101 @@
++"""
++Test for aggregating transformers with pandas output in FeatureUnion.
++This test ensures that transformers which aggregate data (return fewer rows
++than the input) work correctly with pandas output configuration.
++"""
++import pandas as pd
++import numpy as np
++from sklearn.base import BaseEstimator, TransformerMixin
++from sklearn import set_config
++from sklearn.pipeline import make_union
++
++
++def test_aggregating_transformer_with_pandas_output():
++    """Test that aggregating transformers work with pandas output."""
++    # Create test data with hourly frequency over multiple days
++    index = pd.date_range(start="2020-01-01", end="2020-01-05", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    data["date"] = index.date
++    
++    # Transformer that aggregates data (returns fewer rows)
++    class AggregatingTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X: pd.DataFrame, y=None, **kwargs):
++            return self
++
++        def transform(self, X: pd.DataFrame, y=None):
++            # Group by date and sum - returns 4 rows instead of 96
++            return X["value"].groupby(X["date"]).sum()
++    
++    # Test with pandas output
++    set_config(transform_output="pandas")
++    result = make_union(AggregatingTransformer()).fit_transform(data)
++    
++    # Should return a DataFrame with aggregated data
++    assert isinstance(result, pd.DataFrame)
++    assert result.shape == (4, 1)  # 4 days, 1 column
++    assert result.index.name == "date"
++    assert all(result["value"] == 240)  # 24 hours * 10 = 240 per day
++
++
++def test_non_aggregating_transformer_with_pandas_output():
++    """Test that non-aggregating transformers still work with pandas output."""
++    # Create test data
++    index = pd.date_range(start="2020-01-01", end="2020-01-02", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    
++    # Transformer that preserves row count
++    class NonAggregatingTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X: pd.DataFrame, y=None, **kwargs):
++            return self
++
++        def transform(self, X: pd.DataFrame, y=None):
++            return X[["value"]] * 2
++    
++    # Test with pandas output
++    set_config(transform_output="pandas")
++    result = make_union(NonAggregatingTransformer()).fit_transform(data)
++    
++    # Should return a DataFrame with same number of rows as input
++    assert isinstance(result, pd.DataFrame)
++    assert result.shape == (24, 1)  # 24 hours, 1 column
++    assert result.index.equals(data.index)  # Original index preserved
++    assert all(result["value"] == 20)  # 10 * 2 = 20
++
++
++def test_mixed_transformers_with_pandas_output():
++    """Test that mixing aggregating and non-aggregating transformers works."""
++    # Create test data
++    index = pd.date_range(start="2020-01-01", end="2020-01-03", inclusive="left", freq="H")
++    data = pd.DataFrame(index=index, data=[10] * len(index), columns=["value"])
++    data["date"] = index.date
++    
++    # Aggregating transformer
++    class AggregatingTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X: pd.DataFrame, y=None, **kwargs):
++            return self
++
++        def transform(self, X: pd.DataFrame, y=None):
++            return X["value"].groupby(X["date"]).sum()
++    
++    # Non-aggregating transformer
++    class NonAggregatingTransformer(BaseEstimator, TransformerMixin):
++        def fit(self, X: pd.DataFrame, y=None, **kwargs):
++            return self
++
++        def transform(self, X: pd.DataFrame, y=None):
++            return X[["value"]] * 2
++    
++    # Test with pandas output
++    set_config(transform_output="pandas")
++    result = make_union(AggregatingTransformer(), NonAggregatingTransformer()).fit_transform(data)
++    
++    # Should return a DataFrame with mixed behavior
++    assert isinstance(result, pd.DataFrame)
++    assert result.shape[1] == 2  # 2 columns from the two transformers
++
++
++if __name__ == "__main__":
++    test_aggregating_transformer_with_pandas_output()
++    test_non_aggregating_transformer_with_pandas_output()
++    test_mixed_transformers_with_pandas_output()
++    print("All tests passed!")

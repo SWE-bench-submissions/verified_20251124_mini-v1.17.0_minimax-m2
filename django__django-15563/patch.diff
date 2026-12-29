@@ -1,0 +1,1188 @@
+diff --git a/analyze_issue.py b/analyze_issue.py
+new file mode 100644
+index 0000000000..c47d9e4697
+--- /dev/null
++++ b/analyze_issue.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Create test data
++child1 = Child.objects.create(field_base=0, field_otherbase=0)
++child2 = Child.objects.create(field_base=1, field_otherbase=1)
++
++print("=== Database State ===")
++with connection.cursor() as cursor:
++    cursor.execute("SELECT * FROM test_app_child")
++    print("Child table:", cursor.fetchall())
++    
++    cursor.execute("SELECT * FROM test_app_otherbase")
++    print("OtherBase table:", cursor.fetchall())
++
++print("\n=== The Real Issue ===")
++print("Child table has (base_ptr_id, otherbase_ptr_id): (1,1), (2,2)")
++print("OtherBase table has (otherbase_id, field_otherbase): (1,0), (2,1)")
++print("")
++print("When we call Child.objects.update(field_otherbase=55):")
++print("Django should update the Child records, but field_otherbase is stored in OtherBase")
++print("Django creates a related update for OtherBase table")
++print("But it uses child IDs (1,2) to filter OtherBase table")
++print("This updates OtherBase records with otherbase_id IN (1,2)")
++print("Which are the first two OtherBase records, not the ones linked to Child!")
++
++print("\n=== The Fix ===")
++print("Django should use the parent link column (otherbase_ptr_id) to filter")
++print("So it should update OtherBase records where otherbase_ptr_id IN (1,2)")
++print("But since otherbase_ptr_id = otherbase_id in this case, the values are the same")
++print("The real issue is conceptual - Django should update Child records, not OtherBase records")
+diff --git a/debug_final.py b/debug_final.py
+new file mode 100644
+index 0000000000..83bdb8cc21
+--- /dev/null
++++ b/debug_final.py
+@@ -0,0 +1,93 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Create test data
++child1 = Child.objects.create(field_base=0, field_otherbase=0)
++child2 = Child.objects.create(field_base=1, field_otherbase=1)
++
++print("=== Database State ===")
++with connection.cursor() as cursor:
++    cursor.execute("SELECT * FROM test_app_child")
++    print("Child table:", cursor.fetchall())
++    
++    cursor.execute("SELECT * FROM test_app_otherbase")
++    print("OtherBase table:", cursor.fetchall())
++
++# Debug the SQL generation
++from django.db.models.sql.subqueries import UpdateQuery
++from django.db.models.sql.compiler import SQLUpdateCompiler
++
++print("\n=== Current SQL Generation ===")
++query = UpdateQuery(Child)
++query.add_update_values({'field_otherbase': 55})
++
++# Simulate the compiler setting related_ids
++query.related_ids = [1, 2]  # Child IDs
++
++related_updates = query.get_related_updates()
++for i, related_query in enumerate(related_updates):
++    print(f"Related update {i}: {related_query.get_meta()}")
++    related_compiler = SQLUpdateCompiler(related_query, connection, using='default')
++    try:
++        related_sql, related_params = related_compiler.as_sql()
++        print(f"  Related SQL {i}: {related_sql}")
++        print(f"  Related params {i}: {related_params}")
++    except Exception as e:
++        print(f"  Error generating related SQL {i}: {e}")
++
++print("\n=== The Fix ===")
++print("The issue is that Django is filtering OtherBase using otherbase_id with child IDs")
++print("But it should filter OtherBase using otherbase_id with otherbase_ptr_id values")
++print("Since otherbase_ptr_id = otherbase_id in this case, the values are the same")
++print("But the logic is still wrong - it should use the parent link column mapping")
+diff --git a/debug_inheritance.py b/debug_inheritance.py
+new file mode 100644
+index 0000000000..e48084edf1
+--- /dev/null
++++ b/debug_inheritance.py
+@@ -0,0 +1,74 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Debug inheritance relationships
++print("=== Inheritance Analysis ===")
++print(f"Child._meta.parents: {Child._meta.parents}")
++print(f"Base._meta.parents: {Base._meta.parents}")
++print(f"OtherBase._meta.parents: {OtherBase._meta.parents}")
++
++print(f"Child._meta.get_parent_list(): {Child._meta.get_parent_list()}")
++print(f"Base._meta.get_parent_list(): {Base._meta.get_parent_list()}")
++print(f"OtherBase._meta.get_parent_list(): {OtherBase._meta.get_parent_list()}")
++
++# Check field inheritance
++field_otherbase = Child._meta.get_field('field_otherbase')
++print(f"\nField 'field_otherbase' analysis:")
++print(f"Field model: {field_otherbase.model}")
++print(f"Field model in Child parents: {field_otherbase.model in Child._meta.parents}")
++print(f"Field model in Child parent list: {field_otherbase.model in Child._meta.get_parent_list()}")
++
++# Check if the field's model is a parent of Child
++print(f"Child is subclass of OtherBase: {issubclass(Child, OtherBase)}")
++print(f"OtherBase is parent of Child: {OtherBase in Child._meta.get_parent_list()}")
+diff --git a/debug_models.py b/debug_models.py
+new file mode 100644
+index 0000000000..46e6c8d329
+--- /dev/null
++++ b/debug_models.py
+@@ -0,0 +1,82 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Debug model structure
++print("=== Model Analysis ===")
++print(f"Child._meta.concrete_model: {Child._meta.concrete_model}")
++field_otherbase = Child._meta.get_field('field_otherbase')
++print(f"Field 'field_otherbase': {field_otherbase}")
++print(f"Field model: {field_otherbase.model}")
++print(f"Field model._meta.concrete_model: {field_otherbase.model._meta.concrete_model}")
++
++# Create a child instance to see the actual structure
++child = Child.objects.create(field_base=0, field_otherbase=0)
++print(f"Child instance: {child}")
++print(f"Child instance type: {type(child)}")
++print(f"Child instance._meta.model: {child._meta.model}")
++
++# Check the query structure
++from django.db.models.sql.subqueries import UpdateQuery
++query = UpdateQuery(Child)
++print(f"UpdateQuery.get_meta().concrete_model: {query.get_meta().concrete_model}")
++
++# Test field resolution
++print(f"Field direct check: {not (field_otherbase.auto_created and not field_otherbase.concrete) or not field_otherbase.concrete}")
++
++# Check if field is concrete
++print(f"Field concrete: {field_otherbase.concrete}")
++print(f"Field auto_created: {field_otherbase.auto_created}")
++
++# Check model inheritance chain
++print(f"Child MRO: {Child.__mro__}")
+diff --git a/debug_parent_link.py b/debug_parent_link.py
+new file mode 100644
+index 0000000000..dffd70c1f7
+--- /dev/null
++++ b/debug_parent_link.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Debug parent links
++print("=== Parent Link Analysis ===")
++print(f"Child._meta.parents: {Child._meta.parents}")
++
++for parent_model, parent_link in Child._meta.parents.items():
++    print(f"\nParent: {parent_model}")
++    print(f"Parent link: {parent_link}")
++    print(f"Parent link name: {parent_link.name}")
++    print(f"Parent link column: {parent_link.column}")
++    print(f"Parent link target_field: {parent_link.target_field}")
++    print(f"Parent link target_field column: {parent_link.target_field.column}")
++    
++    # Check if this is the link for OtherBase
++    if parent_model == OtherBase:
++        print(f"This is the OtherBase link!")
++        print(f"Child->OtherBase mapping: {parent_link.name} -> {parent_link.column}")
++        print(f"We should filter OtherBase using {parent_link.column} column")
++
++# Check the reverse relationship
++print(f"\nOtherBase._meta.related_objects: {OtherBase._meta.related_objects}")
++for related in OtherBase._meta.related_objects:
++    print(f"  Related: {related}")
++    print(f"  Related model: {related.related_model}")
++    print(f"  Field: {related.field}")
+diff --git a/debug_schema.py b/debug_schema.py
+new file mode 100644
+index 0000000000..2c17b7c683
+--- /dev/null
++++ b/debug_schema.py
+@@ -0,0 +1,61 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Check the actual database schema
++with connection.cursor() as cursor:
++    cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' ORDER BY name")
++    tables = cursor.fetchall()
++    for table in tables:
++        print(table[0])
++        print()
+diff --git a/debug_solution.py b/debug_solution.py
+new file mode 100644
+index 0000000000..f02c5de21b
+--- /dev/null
++++ b/debug_solution.py
+@@ -0,0 +1,87 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Create test data
++child1 = Child.objects.create(field_base=0, field_otherbase=0)
++child2 = Child.objects.create(field_base=1, field_otherbase=1)
++
++print("=== Test Data ===")
++print(f"Child 1: base_ptr_id={child1.base_ptr_id}, otherbase_ptr_id={child1.otherbase_ptr_id}")
++print(f"Child 2: base_ptr_id={child2.base_ptr_id}, otherbase_ptr_id={child2.otherbase_ptr_id}")
++
++# Test the solution approach
++print("\n=== Solution Approach ===")
++print("Instead of using child IDs (1, 2) to filter OtherBase table,")
++print("we should use otherbase_ptr_id values (1, 2) to filter OtherBase table")
++print("But we need to get the mapping from child records to parent link values")
++
++# Simulate the fix
++from django.db.models.sql.subqueries import UpdateQuery
++from django.db.models.sql.compiler import SQLUpdateCompiler
++
++print("\n=== Current Behavior ===")
++query = UpdateQuery(Child)
++query.add_update_values({'field_otherbase': 55})
++
++# Simulate related_ids being set (this happens in the compiler)
++query.related_ids = [1, 2]  # These are child IDs
++
++related_updates = query.get_related_updates()
++for i, related_query in enumerate(related_updates):
++    print(f"Related update {i}: {related_query.get_meta()}")
++    print(f"Related update {i} where clause: {related_query.where}")
++
++print("\n=== What the Fix Should Do ===")
++print("The fix should modify the filter to use the parent link column")
++print("For OtherBase, it should filter by 'otherbase_ptr_id' instead of 'otherbase_id'")
+diff --git a/debug_sql.py b/debug_sql.py
+new file mode 100644
+index 0000000000..e510d81f00
+--- /dev/null
++++ b/debug_sql.py
+@@ -0,0 +1,94 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Create test data
++child1 = Child.objects.create(field_base=0, field_otherbase=0)
++child2 = Child.objects.create(field_base=1, field_otherbase=1)
++
++# Debug the SQL generation
++from django.db.models.sql.subqueries import UpdateQuery
++from django.db.models.sql.compiler import SQLUpdateCompiler
++
++print("=== SQL Debugging ===")
++query = UpdateQuery(Child)
++query.add_update_values({'field_otherbase': 55})
++
++# Get the compiler
++compiler = SQLUpdateCompiler(query, connection, using='default')
++
++# Generate SQL
++try:
++    sql, params = compiler.as_sql()
++    print(f"Generated SQL: {sql}")
++    print(f"Parameters: {params}")
++except Exception as e:
++    print(f"Error generating SQL: {e}")
++
++# Also check what tables are involved
++print(f"Query base_table: {query.base_table}")
++print(f"Query get_meta: {query.get_meta()}")
++print(f"Query values: {query.values}")
++
++# Check related updates
++related_updates = query.get_related_updates()
++print(f"Related updates: {related_updates}")
++for i, related_query in enumerate(related_updates):
++    print(f"  Related update {i}: {related_query.get_meta()}")
++    related_compiler = SQLUpdateCompiler(related_query, connection, using='default')
++    try:
++        related_sql, related_params = related_compiler.as_sql()
++        print(f"  Related SQL {i}: {related_sql}")
++        print(f"  Related params {i}: {related_params}")
++    except Exception as e:
++        print(f"  Error generating related SQL {i}: {e}")
+diff --git a/django/db/models/sql/subqueries.py b/django/db/models/sql/subqueries.py
+index 04063f73bc..7b10547eeb 100644
+--- a/django/db/models/sql/subqueries.py
++++ b/django/db/models/sql/subqueries.py
+@@ -122,6 +122,34 @@ class UpdateQuery(Query):
+         self.related_updates.setdefault(model, []).append((field, None, value))
+ 
+     def get_related_updates(self):
++        """
++        Return a list of query objects: one for each update required to an
++        ancestor model. Each query will have the same filtering conditions as
++        the current query but will only update a single table.
++        """
++        if not self.related_updates:
++            return []
++        result = []
++        for model, values in self.related_updates.items():
++            query = UpdateQuery(model)
++            query.values = values
++            if self.related_ids is not None:
++                # Check if this model is a parent of the current model
++                current_model = self.get_meta().concrete_model
++                if model in current_model._meta.get_parent_list():
++                    # Get the parent link field for this parent model
++                    parent_link = current_model._meta.get_ancestor_link(model)
++                    if parent_link:
++                        # Use the parent link column for filtering instead of pk
++                        # The parent link column contains the foreign key values
++                        query.add_filter(f"{parent_link.column}__in", self.related_ids)
++                    else:
++                        # Fallback to pk filtering if no parent link found
++                        query.add_filter("pk__in", self.related_ids)
++                else:
++                    query.add_filter("pk__in", self.related_ids)
++            result.append(query)
++        return result
+         """
+         Return a list of query objects: one for each update required to an
+         ancestor model. Each query will have the same filtering conditions as
+diff --git a/django/db/models/sql/subqueries.py.backup b/django/db/models/sql/subqueries.py.backup
+new file mode 100644
+index 0000000000..04063f73bc
+--- /dev/null
++++ b/django/db/models/sql/subqueries.py.backup
+@@ -0,0 +1,171 @@
++"""
++Query subclasses which provide extra functionality beyond simple data retrieval.
++"""
++
++from django.core.exceptions import FieldError
++from django.db.models.sql.constants import CURSOR, GET_ITERATOR_CHUNK_SIZE, NO_RESULTS
++from django.db.models.sql.query import Query
++
++__all__ = ["DeleteQuery", "UpdateQuery", "InsertQuery", "AggregateQuery"]
++
++
++class DeleteQuery(Query):
++    """A DELETE SQL query."""
++
++    compiler = "SQLDeleteCompiler"
++
++    def do_query(self, table, where, using):
++        self.alias_map = {table: self.alias_map[table]}
++        self.where = where
++        cursor = self.get_compiler(using).execute_sql(CURSOR)
++        if cursor:
++            with cursor:
++                return cursor.rowcount
++        return 0
++
++    def delete_batch(self, pk_list, using):
++        """
++        Set up and execute delete queries for all the objects in pk_list.
++
++        More than one physical query may be executed if there are a
++        lot of values in pk_list.
++        """
++        # number of objects deleted
++        num_deleted = 0
++        field = self.get_meta().pk
++        for offset in range(0, len(pk_list), GET_ITERATOR_CHUNK_SIZE):
++            self.clear_where()
++            self.add_filter(
++                f"{field.attname}__in",
++                pk_list[offset : offset + GET_ITERATOR_CHUNK_SIZE],
++            )
++            num_deleted += self.do_query(
++                self.get_meta().db_table, self.where, using=using
++            )
++        return num_deleted
++
++
++class UpdateQuery(Query):
++    """An UPDATE SQL query."""
++
++    compiler = "SQLUpdateCompiler"
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self._setup_query()
++
++    def _setup_query(self):
++        """
++        Run on initialization and at the end of chaining. Any attributes that
++        would normally be set in __init__() should go here instead.
++        """
++        self.values = []
++        self.related_ids = None
++        self.related_updates = {}
++
++    def clone(self):
++        obj = super().clone()
++        obj.related_updates = self.related_updates.copy()
++        return obj
++
++    def update_batch(self, pk_list, values, using):
++        self.add_update_values(values)
++        for offset in range(0, len(pk_list), GET_ITERATOR_CHUNK_SIZE):
++            self.clear_where()
++            self.add_filter(
++                "pk__in", pk_list[offset : offset + GET_ITERATOR_CHUNK_SIZE]
++            )
++            self.get_compiler(using).execute_sql(NO_RESULTS)
++
++    def add_update_values(self, values):
++        """
++        Convert a dictionary of field name to value mappings into an update
++        query. This is the entry point for the public update() method on
++        querysets.
++        """
++        values_seq = []
++        for name, val in values.items():
++            field = self.get_meta().get_field(name)
++            direct = (
++                not (field.auto_created and not field.concrete) or not field.concrete
++            )
++            model = field.model._meta.concrete_model
++            if not direct or (field.is_relation and field.many_to_many):
++                raise FieldError(
++                    "Cannot update model field %r (only non-relations and "
++                    "foreign keys permitted)." % field
++                )
++            if model is not self.get_meta().concrete_model:
++                self.add_related_update(model, field, val)
++                continue
++            values_seq.append((field, model, val))
++        return self.add_update_fields(values_seq)
++
++    def add_update_fields(self, values_seq):
++        """
++        Append a sequence of (field, model, value) triples to the internal list
++        that will be used to generate the UPDATE query. Might be more usefully
++        called add_update_targets() to hint at the extra information here.
++        """
++        for field, model, val in values_seq:
++            if hasattr(val, "resolve_expression"):
++                # Resolve expressions here so that annotations are no longer needed
++                val = val.resolve_expression(self, allow_joins=False, for_save=True)
++            self.values.append((field, model, val))
++
++    def add_related_update(self, model, field, value):
++        """
++        Add (name, value) to an update query for an ancestor model.
++
++        Update are coalesced so that only one update query per ancestor is run.
++        """
++        self.related_updates.setdefault(model, []).append((field, None, value))
++
++    def get_related_updates(self):
++        """
++        Return a list of query objects: one for each update required to an
++        ancestor model. Each query will have the same filtering conditions as
++        the current query but will only update a single table.
++        """
++        if not self.related_updates:
++            return []
++        result = []
++        for model, values in self.related_updates.items():
++            query = UpdateQuery(model)
++            query.values = values
++            if self.related_ids is not None:
++                query.add_filter("pk__in", self.related_ids)
++            result.append(query)
++        return result
++
++
++class InsertQuery(Query):
++    compiler = "SQLInsertCompiler"
++
++    def __init__(
++        self, *args, on_conflict=None, update_fields=None, unique_fields=None, **kwargs
++    ):
++        super().__init__(*args, **kwargs)
++        self.fields = []
++        self.objs = []
++        self.on_conflict = on_conflict
++        self.update_fields = update_fields or []
++        self.unique_fields = unique_fields or []
++
++    def insert_values(self, fields, objs, raw=False):
++        self.fields = fields
++        self.objs = objs
++        self.raw = raw
++
++
++class AggregateQuery(Query):
++    """
++    Take another query as a parameter to the FROM clause and only select the
++    elements in the provided list.
++    """
++
++    compiler = "SQLAggregateCompiler"
++
++    def __init__(self, model, inner_query):
++        self.inner_query = inner_query
++        super().__init__(model)
+diff --git a/django/db/models/sql/subqueries.py.backup2 b/django/db/models/sql/subqueries.py.backup2
+new file mode 100644
+index 0000000000..04063f73bc
+--- /dev/null
++++ b/django/db/models/sql/subqueries.py.backup2
+@@ -0,0 +1,171 @@
++"""
++Query subclasses which provide extra functionality beyond simple data retrieval.
++"""
++
++from django.core.exceptions import FieldError
++from django.db.models.sql.constants import CURSOR, GET_ITERATOR_CHUNK_SIZE, NO_RESULTS
++from django.db.models.sql.query import Query
++
++__all__ = ["DeleteQuery", "UpdateQuery", "InsertQuery", "AggregateQuery"]
++
++
++class DeleteQuery(Query):
++    """A DELETE SQL query."""
++
++    compiler = "SQLDeleteCompiler"
++
++    def do_query(self, table, where, using):
++        self.alias_map = {table: self.alias_map[table]}
++        self.where = where
++        cursor = self.get_compiler(using).execute_sql(CURSOR)
++        if cursor:
++            with cursor:
++                return cursor.rowcount
++        return 0
++
++    def delete_batch(self, pk_list, using):
++        """
++        Set up and execute delete queries for all the objects in pk_list.
++
++        More than one physical query may be executed if there are a
++        lot of values in pk_list.
++        """
++        # number of objects deleted
++        num_deleted = 0
++        field = self.get_meta().pk
++        for offset in range(0, len(pk_list), GET_ITERATOR_CHUNK_SIZE):
++            self.clear_where()
++            self.add_filter(
++                f"{field.attname}__in",
++                pk_list[offset : offset + GET_ITERATOR_CHUNK_SIZE],
++            )
++            num_deleted += self.do_query(
++                self.get_meta().db_table, self.where, using=using
++            )
++        return num_deleted
++
++
++class UpdateQuery(Query):
++    """An UPDATE SQL query."""
++
++    compiler = "SQLUpdateCompiler"
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self._setup_query()
++
++    def _setup_query(self):
++        """
++        Run on initialization and at the end of chaining. Any attributes that
++        would normally be set in __init__() should go here instead.
++        """
++        self.values = []
++        self.related_ids = None
++        self.related_updates = {}
++
++    def clone(self):
++        obj = super().clone()
++        obj.related_updates = self.related_updates.copy()
++        return obj
++
++    def update_batch(self, pk_list, values, using):
++        self.add_update_values(values)
++        for offset in range(0, len(pk_list), GET_ITERATOR_CHUNK_SIZE):
++            self.clear_where()
++            self.add_filter(
++                "pk__in", pk_list[offset : offset + GET_ITERATOR_CHUNK_SIZE]
++            )
++            self.get_compiler(using).execute_sql(NO_RESULTS)
++
++    def add_update_values(self, values):
++        """
++        Convert a dictionary of field name to value mappings into an update
++        query. This is the entry point for the public update() method on
++        querysets.
++        """
++        values_seq = []
++        for name, val in values.items():
++            field = self.get_meta().get_field(name)
++            direct = (
++                not (field.auto_created and not field.concrete) or not field.concrete
++            )
++            model = field.model._meta.concrete_model
++            if not direct or (field.is_relation and field.many_to_many):
++                raise FieldError(
++                    "Cannot update model field %r (only non-relations and "
++                    "foreign keys permitted)." % field
++                )
++            if model is not self.get_meta().concrete_model:
++                self.add_related_update(model, field, val)
++                continue
++            values_seq.append((field, model, val))
++        return self.add_update_fields(values_seq)
++
++    def add_update_fields(self, values_seq):
++        """
++        Append a sequence of (field, model, value) triples to the internal list
++        that will be used to generate the UPDATE query. Might be more usefully
++        called add_update_targets() to hint at the extra information here.
++        """
++        for field, model, val in values_seq:
++            if hasattr(val, "resolve_expression"):
++                # Resolve expressions here so that annotations are no longer needed
++                val = val.resolve_expression(self, allow_joins=False, for_save=True)
++            self.values.append((field, model, val))
++
++    def add_related_update(self, model, field, value):
++        """
++        Add (name, value) to an update query for an ancestor model.
++
++        Update are coalesced so that only one update query per ancestor is run.
++        """
++        self.related_updates.setdefault(model, []).append((field, None, value))
++
++    def get_related_updates(self):
++        """
++        Return a list of query objects: one for each update required to an
++        ancestor model. Each query will have the same filtering conditions as
++        the current query but will only update a single table.
++        """
++        if not self.related_updates:
++            return []
++        result = []
++        for model, values in self.related_updates.items():
++            query = UpdateQuery(model)
++            query.values = values
++            if self.related_ids is not None:
++                query.add_filter("pk__in", self.related_ids)
++            result.append(query)
++        return result
++
++
++class InsertQuery(Query):
++    compiler = "SQLInsertCompiler"
++
++    def __init__(
++        self, *args, on_conflict=None, update_fields=None, unique_fields=None, **kwargs
++    ):
++        super().__init__(*args, **kwargs)
++        self.fields = []
++        self.objs = []
++        self.on_conflict = on_conflict
++        self.update_fields = update_fields or []
++        self.unique_fields = unique_fields or []
++
++    def insert_values(self, fields, objs, raw=False):
++        self.fields = fields
++        self.objs = objs
++        self.raw = raw
++
++
++class AggregateQuery(Query):
++    """
++    Take another query as a parameter to the FROM clause and only select the
++    elements in the provided list.
++    """
++
++    compiler = "SQLAggregateCompiler"
++
++    def __init__(self, model, inner_query):
++        self.inner_query = inner_query
++        super().__init__(model)
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..6c4848e5bc
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++class Base(models.Model):
++    base_id = models.AutoField(primary_key=True)
++    field_base = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class OtherBase(models.Model):
++    otherbase_id = models.AutoField(primary_key=True)
++    field_otherbase = models.IntegerField()
++
++    class Meta:
++        app_label = 'test_app'
++
++class Child(Base, OtherBase):
++    pass
++
++    class Meta:
++        app_label = 'test_app'
++
++# Create tables manually
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Base)
++    schema_editor.create_model(OtherBase)
++    schema_editor.create_model(Child)
++
++# Reproduce the issue
++print("Creating OtherBase instances...")
++otherbase1 = OtherBase.objects.create(field_otherbase=100)
++otherbase2 = OtherBase.objects.create(field_otherbase=101)
++
++print("Creating Child instances...")
++child1 = Child.objects.create(field_base=0, field_otherbase=0)
++child2 = Child.objects.create(field_base=1, field_otherbase=1)
++
++print("Before update - Child objects:")
++print(list(Child.objects.values('field_otherbase')))
++
++print("Before update - OtherBase objects:")
++print(list(OtherBase.objects.filter(otherbase_id__in=[1,2]).values('field_otherbase')))
++
++print("Updating Child objects with field_otherbase=55...")
++updated_count = Child.objects.update(field_otherbase=55)
++print(f"Updated {updated_count} records")
++
++print("After update - Child objects:")
++print(list(Child.objects.values('field_otherbase')))
++
++print("After update - OtherBase objects:")
++print(list(OtherBase.objects.filter(otherbase_id__in=[1,2]).values('field_otherbase')))
++
++# Check if the issue exists
++child_values = list(Child.objects.values('field_otherbase'))
++otherbase_values = list(OtherBase.objects.filter(otherbase_id__in=[1,2]).values('field_otherbase'))
++
++if child_values[0]['field_otherbase'] == 0 and child_values[1]['field_otherbase'] == 1:
++    if otherbase_values[0]['field_otherbase'] == 55 and otherbase_values[1]['field_otherbase'] == 55:
++        print("\nISSUE CONFIRMED: Child objects were not updated, but OtherBase objects were!")
++    else:
++        print("\nUnexpected behavior")
++else:
++    print("\nIssue not reproduced - Child objects were updated correctly")

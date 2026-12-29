@@ -1,0 +1,380 @@
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..c797ade87
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,29 @@
++"""Script to reproduce the IsolationForest feature names warning."""
++import warnings
++from sklearn.ensemble import IsolationForest
++import pandas as pd
++
++# Capture all warnings
++warnings.simplefilter('always')
++
++print("Testing with contamination=0.05:")
++X = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100]})
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    clf = IsolationForest(random_state=0, contamination=0.05).fit(X)
++    if w:
++        for warning in w:
++            print(f"WARNING: {warning.message}")
++    else:
++        print("SUCCESS: No warnings raised")
++    
++print("\nTesting with contamination='auto':")
++X = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100]})
++with warnings.catch_warnings(record=True) as w:
++    warnings.simplefilter("always")
++    clf = IsolationForest(random_state=0, contamination='auto').fit(X)
++    if w:
++        for warning in w:
++            print(f"WARNING: {warning.message}")
++    else:
++        print("SUCCESS: No warnings raised")
+diff --git a/sklearn/ensemble/_iforest.py b/sklearn/ensemble/_iforest.py
+index 4d6c1c3f0..45e4c56f6 100644
+--- a/sklearn/ensemble/_iforest.py
++++ b/sklearn/ensemble/_iforest.py
+@@ -288,6 +288,9 @@ class IsolationForest(OutlierMixin, BaseBagging):
+             Fitted estimator.
+         """
+         self._validate_params()
++        
++        # Store original X before validation to preserve feature names for offset computation
++        X_original = X
+         X = self._validate_data(X, accept_sparse=["csc"], dtype=tree_dtype)
+         if issparse(X):
+             # Pre-sort indices to avoid that each individual tree of the
+@@ -345,7 +348,7 @@ class IsolationForest(OutlierMixin, BaseBagging):
+             return self
+ 
+         # else, define offset_ wrt contamination parameter
+-        self.offset_ = np.percentile(self.score_samples(X), 100.0 * self.contamination)
++        self.offset_ = np.percentile(self.score_samples(X_original), 100.0 * self.contamination)
+ 
+         return self
+ 
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 000000000..8a3eea0e0
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,24 @@
++import re
++
++# Read the file
++with open('/testbed/sklearn/ensemble/_iforest.py', 'r') as f:
++    content = f.read()
++
++# Find the fit method and replace the problematic part
++pattern = r'(def fit\(self, X, y=None, sample_weight=None\):.*?self\._validate_params\(\)\s*)'
++replacement = r'\1\n        # Store original X before validation to preserve feature names for offset computation\n        X_original = X\n        '
++
++# Apply the replacement
++content = re.sub(pattern, replacement, content, flags=re.DOTALL)
++
++# Now replace the score_samples call to use the original X
++pattern2 = r'(self\.offset_ = np\.percentile\(self\.score_samples\(X\), 100\.0 \* self\.contamination\))'
++replacement2 = r'self.offset_ = np.percentile(self.score_samples(X_original), 100.0 * self.contamination)'
++
++content = re.sub(pattern2, replacement2, content, flags=re.DOTALL)
++
++# Write the modified content back
++with open('/testbed/sklearn/ensemble/_iforest.py', 'w') as f:
++    f.write(content)
++
++print("Applied fix to _iforest.py")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..d22878899
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,125 @@
++"""Test edge cases for the IsolationForest fix."""
++import warnings
++import numpy as np
++import pandas as pd
++from scipy.sparse import csc_matrix
++from sklearn.ensemble import IsolationForest
++
++def test_edge_cases():
++    """Test edge cases to ensure the fix is robust."""
++    
++    print("Testing edge cases for the IsolationForest fix...")
++    
++    # Test 1: Multiple features DataFrame
++    print("\nTest 1: Multiple features DataFrame")
++    X_multi = pd.DataFrame({
++        "feature1": [-1.1, 0.3, 0.5, 100, 0.4],
++        "feature2": [2.0, -2.0, 3.0, -3.0, 1.5],
++        "feature3": [0.1, 0.2, -0.1, -0.2, 0.05]
++    })
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        clf = IsolationForest(random_state=0, contamination=0.2).fit(X_multi)
++        
++        feature_name_warnings = [warning for warning in w 
++                               if "feature names" in str(warning.message)]
++        
++        if feature_name_warnings:
++            print(f"FAIL: Found feature name warnings: {[str(w.message) for w in feature_name_warnings]}")
++            return False
++        else:
++            print("PASS: No feature name warnings with multiple features")
++    
++    # Test 2: Sparse matrix (should still work)
++    print("\nTest 2: Sparse matrix")
++    X_sparse = csc_matrix([[-1.1], [0.3], [0.5], [100]])
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        clf = IsolationForest(random_state=0, contamination=0.05).fit(X_sparse)
++        
++        feature_name_warnings = [warning for warning in w 
++                               if "feature names" in str(warning.message)]
++        
++        if feature_name_warnings:
++            print(f"FAIL: Found feature name warnings: {[str(w.message) for w in feature_name_warnings]}")
++            return False
++        else:
++            print("PASS: No feature name warnings with sparse matrix")
++    
++    # Test 3: Different contamination values
++    print("\nTest 3: Different contamination values")
++    X_df = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100, 0.4, 0.2, -0.5, 50, 0.1, -0.2]})
++    
++    for contamination in [0.1, 0.25, 0.4, 0.49]:
++        with warnings.catch_warnings(record=True) as w:
++            warnings.simplefilter("always")
++            clf = IsolationForest(random_state=0, contamination=contamination).fit(X_df)
++            
++            feature_name_warnings = [warning for warning in w 
++                                   if "feature names" in str(warning.message)]
++            
++            if feature_name_warnings:
++                print(f"FAIL: Found feature name warnings for contamination={contamination}: {[str(w.message) for w in feature_name_warnings]}")
++                return False
++    
++    print("PASS: No feature name warnings for different contamination values")
++    
++    # Test 4: Original reproduction case from PR description
++    print("\nTest 4: Original reproduction case")
++    X = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100]})
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        clf = IsolationForest(random_state=0, contamination=0.05).fit(X)
++        
++        feature_name_warnings = [warning for warning in w 
++                               if "feature names" in str(warning.message)]
++        
++        if feature_name_warnings:
++            print(f"FAIL: Original reproduction case still fails: {[str(w.message) for w in feature_name_warnings]}")
++            return False
++        else:
++            print("PASS: Original reproduction case now works")
++    
++    # Test 5: Verify functionality is correct with different input types
++    print("\nTest 5: Verify functionality consistency")
++    
++    # Test with DataFrame
++    X_df = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100, 0.4, 0.2, -0.5, 50]})
++    clf_df = IsolationForest(random_state=42, contamination=0.25)
++    clf_df.fit(X_df)
++    scores_df = clf_df.score_samples(X_df)
++    offset_df = clf_df.offset_
++    
++    # Test with numpy array (same values)
++    X_arr = X_df.values
++    clf_arr = IsolationForest(random_state=42, contamination=0.25)
++    clf_arr.fit(X_arr)
++    scores_arr = clf_arr.score_samples(X_arr)
++    offset_arr = clf_arr.offset_
++    
++    # Results should be very similar (allowing for small floating point differences)
++    if np.allclose(scores_df, scores_arr, rtol=1e-10):
++        print("PASS: DataFrame and numpy array give same results")
++    else:
++        print(f"FAIL: DataFrame and numpy array give different results")
++        print(f"DataFrame scores: {scores_df}")
++        print(f"Array scores: {scores_arr}")
++        return False
++    
++    if np.isclose(offset_df, offset_arr):
++        print("PASS: DataFrame and numpy array give same offset")
++    else:
++        print(f"FAIL: DataFrame and numpy array give different offsets: {offset_df} vs {offset_arr}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_edge_cases()
++    if success:
++        print("\n🎉 All edge case tests passed! The fix is robust.")
++    else:
++        print("\n❌ Some edge case tests failed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..017ae9daa
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,100 @@
++"""Comprehensive test to verify the IsolationForest fix."""
++import warnings
++import numpy as np
++import pandas as pd
++from sklearn.ensemble import IsolationForest
++
++def test_fix():
++    """Test that the fix resolves the feature names warning."""
++    
++    # Test 1: DataFrame with contamination != 'auto' (the original issue)
++    print("Test 1: DataFrame with contamination=0.05")
++    X_df = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100]})
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        clf = IsolationForest(random_state=0, contamination=0.05).fit(X_df)
++        
++        # Filter out the deprecation warnings about is_sparse
++        feature_name_warnings = [warning for warning in w 
++                               if "feature names" in str(warning.message)]
++        
++        if feature_name_warnings:
++            print(f"FAIL: Found feature name warnings: {[str(w.message) for w in feature_name_warnings]}")
++            return False
++        else:
++            print("PASS: No feature name warnings")
++    
++    # Test 2: DataFrame with contamination='auto' (should work as before)
++    print("\nTest 2: DataFrame with contamination='auto'")
++    X_df = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100]})
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        clf = IsolationForest(random_state=0, contamination='auto').fit(X_df)
++        
++        # Filter out the deprecation warnings about is_sparse
++        feature_name_warnings = [warning for warning in w 
++                               if "feature names" in str(warning.message)]
++        
++        if feature_name_warnings:
++            print(f"FAIL: Found feature name warnings: {[str(w.message) for w in feature_name_warnings]}")
++            return False
++        else:
++            print("PASS: No feature name warnings")
++    
++    # Test 3: numpy array (should still work)
++    print("\nTest 3: numpy array with contamination=0.05")
++    X_arr = np.array([[-1.1], [0.3], [0.5], [100]])
++    
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        clf = IsolationForest(random_state=0, contamination=0.05).fit(X_arr)
++        
++        # Filter out the deprecation warnings about is_sparse
++        feature_name_warnings = [warning for warning in w 
++                               if "feature names" in str(warning.message)]
++        
++        if feature_name_warnings:
++            print(f"FAIL: Found feature name warnings: {[str(w.message) for w in feature_name_warnings]}")
++            return False
++        else:
++            print("PASS: No feature name warnings")
++    
++    # Test 4: Verify functionality is still correct
++    print("\nTest 4: Verify functionality is still correct")
++    X_df = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100, 0.4, 0.2, -0.5, 50]})
++    clf = IsolationForest(random_state=0, contamination=0.2)
++    
++    # Fit should work
++    clf.fit(X_df)
++    print("PASS: fit() works")
++    
++    # Predict should work
++    predictions = clf.predict(X_df)
++    print(f"PASS: predict() works, predictions shape: {predictions.shape}")
++    
++    # Score_samples should work
++    scores = clf.score_samples(X_df)
++    print(f"PASS: score_samples() works, scores shape: {scores.shape}")
++    
++    # Verify offset_ is set correctly
++    if hasattr(clf, 'offset_'):
++        print(f"PASS: offset_ is set: {clf.offset_}")
++    else:
++        print("FAIL: offset_ is not set")
++        return False
++    
++    # Test with contamination='auto' for comparison
++    clf_auto = IsolationForest(random_state=0, contamination='auto')
++    clf_auto.fit(X_df)
++    print(f"PASS: contamination='auto' offset_: {clf_auto.offset_}")
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_fix()
++    if success:
++        print("\n🎉 All tests passed! The fix is working correctly.")
++    else:
++        print("\n❌ Some tests failed!")
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 000000000..6d1329d62
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,49 @@
++"""Test the exact issue from the PR description."""
++import warnings
++import pandas as pd
++from sklearn.ensemble import IsolationForest
++
++def test_pr_issue():
++    """Test the exact issue described in the PR."""
++    
++    print("Testing the exact issue from PR description...")
++    
++    # This is the exact code from the PR description that was causing the warning
++    X = pd.DataFrame({"a": [-1.1, 0.3, 0.5, 100]})
++    
++    # Capture warnings
++    with warnings.catch_warnings(record=True) as w:
++        warnings.simplefilter("always")
++        
++        # This should NOT raise "X does not have valid feature names, but IsolationForest was fitted with feature names"
++        clf = IsolationForest(random_state=0, contamination=0.05).fit(X)
++        
++        # Check for the specific warning mentioned in the PR
++        feature_name_warnings = [warning for warning in w 
++                               if "X does not have valid feature names" in str(warning.message)]
++        
++        if feature_name_warnings:
++            print("FAIL: The PR issue still exists!")
++            for warning in feature_name_warnings:
++                print(f"  Warning: {warning.message}")
++            return False
++        else:
++            print("PASS: The PR issue is fixed - no feature name warnings!")
++            
++        # Verify the model works correctly
++        predictions = clf.predict(X)
++        scores = clf.score_samples(X)
++        
++        print(f"  Model fitted successfully")
++        print(f"  Predictions: {predictions}")
++        print(f"  Scores: {scores}")
++        print(f"  Offset: {clf.offset_}")
++        
++        return True
++
++if __name__ == "__main__":
++    success = test_pr_issue()
++    if success:
++        print("\n🎉 PR issue is fixed!")
++    else:
++        print("\n❌ PR issue still exists!")

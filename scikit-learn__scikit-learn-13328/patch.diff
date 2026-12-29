@@ -1,0 +1,456 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 000000000..49b03d25e
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,76 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++from scipy import sparse
++
++print("=== Comprehensive Test for HuberRegressor Fix ===\n")
++
++# Generate test data
++X, y, coef = make_regression(n_samples=100, n_features=3, noise=2.0, coef=True, random_state=42)
++
++print("1. Testing original float data:")
++try:
++    huber = HuberRegressor().fit(X, y)
++    print(f"   SUCCESS: Score = {huber.score(X, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n2. Testing boolean data:")
++X_bool = X > 0
++try:
++    huber = HuberRegressor().fit(X_bool, y)
++    print(f"   SUCCESS: Score = {huber.score(X_bool, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n3. Testing integer data:")
++X_int = (X * 10).astype(int)
++try:
++    huber = HuberRegressor().fit(X_int, y)
++    print(f"   SUCCESS: Score = {huber.score(X_int, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n4. Testing sparse boolean data:")
++X_sparse_bool = sparse.csr_matrix(X_bool)
++try:
++    huber = HuberRegressor().fit(X_sparse_bool, y)
++    print(f"   SUCCESS: Score = {huber.score(X_sparse_bool, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n5. Testing sparse float data:")
++X_sparse_float = sparse.csr_matrix(X)
++try:
++    huber = HuberRegressor().fit(X_sparse_float, y)
++    print(f"   SUCCESS: Score = {huber.score(X_sparse_float, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n6. Testing with sample weights:")
++try:
++    sample_weight = np.random.random(len(y))
++    huber = HuberRegressor().fit(X_bool, y, sample_weight=sample_weight)
++    print(f"   SUCCESS: Score = {huber.score(X_bool, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n7. Testing warm start:")
++try:
++    huber1 = HuberRegressor(warm_start=True, max_iter=10)
++    huber1.fit(X_bool, y)
++    
++    huber1.max_iter = 100
++    huber1.fit(X_bool, y)  # Should continue from previous fit
++    print(f"   SUCCESS: Score = {huber1.score(X_bool, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n8. Testing fit_intercept=False:")
++try:
++    huber = HuberRegressor(fit_intercept=False).fit(X_bool, y)
++    print(f"   SUCCESS: Score = {huber.score(X_bool, y):.4f}")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++print("\n=== All Tests Completed ===")
+diff --git a/modify_huber.py b/modify_huber.py
+new file mode 100644
+index 000000000..7d9beba7d
+--- /dev/null
++++ b/modify_huber.py
+@@ -0,0 +1,19 @@
++import re
++
++# Read the file
++with open('/testbed/sklearn/linear_model/huber.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the check_X_y line
++old_pattern = r'X, y = check_X_y\(\s*X, y, copy=False, accept_sparse=\[\'csr\'\], y_numeric=True\)'
++new_replacement = '''X, y = check_X_y(
++            X, y, copy=False, accept_sparse=["csr"], y_numeric=True,
++            dtype=float)'''
++
++content = re.sub(old_pattern, new_replacement, content)
++
++# Write back to file
++with open('/testbed/sklearn/linear_model/huber.py', 'w') as f:
++    f.write(content)
++
++print("File modified successfully")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..c76bbc548
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,36 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++
++# Random data
++X, y, coef = make_regression(n_samples=200, n_features=2, noise=4.0, coef=True, random_state=0)
++X_bool = X > 0
++X_bool_as_float = np.asarray(X_bool, dtype=float)
++
++print("Testing HuberRegressor with different data types:")
++print(f"X_bool dtype: {X_bool.dtype}")
++print(f"X_bool_as_float dtype: {X_bool_as_float.dtype}")
++
++# Works
++print("\n1. Testing with float data (should work):")
++try:
++    huber = HuberRegressor().fit(X_bool_as_float, y)
++    print("   SUCCESS: Float data works")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Fails
++print("\n2. Testing with bool data (should fail):")
++try:
++    huber = HuberRegressor().fit(X_bool, y)
++    print("   SUCCESS: Bool data works")
++except Exception as e:
++    print(f"   ERROR: {type(e).__name__}: {e}")
++
++# Also works
++print("\n3. Testing with original float data (should work):")
++try:
++    huber = HuberRegressor().fit(X, y)
++    print("   SUCCESS: Original float data works")
++except Exception as e:
++    print(f"   ERROR: {e}")
+diff --git a/sklearn/linear_model/huber.py b/sklearn/linear_model/huber.py
+index 65c686400..83fd8633a 100644
+--- a/sklearn/linear_model/huber.py
++++ b/sklearn/linear_model/huber.py
+@@ -251,7 +251,8 @@ class HuberRegressor(LinearModel, RegressorMixin, BaseEstimator):
+         self : object
+         """
+         X, y = check_X_y(
+-            X, y, copy=False, accept_sparse=['csr'], y_numeric=True)
++            X, y, copy=False, accept_sparse=["csr"], y_numeric=True,
++            dtype=float)
+         if sample_weight is not None:
+             sample_weight = np.array(sample_weight)
+             check_consistent_length(y, sample_weight)
+diff --git a/test_advanced_parameters.py b/test_advanced_parameters.py
+new file mode 100644
+index 000000000..ffb6548ac
+--- /dev/null
++++ b/test_advanced_parameters.py
+@@ -0,0 +1,80 @@
++import numpy as np
++from sklearn.linear_model import HuberRegressor
++from sklearn.datasets import make_regression
++
++print("=== Advanced Parameters Test ===\n")
++
++# Generate test data
++X, y, coef = make_regression(n_samples=100, n_features=3, noise=2.0, coef=True, random_state=42)
++X_bool = X > 0
++
++# Test 1: With sample weights
++print("1. Testing with sample weights:")
++try:
++    sample_weight = np.random.random(len(y))
++    huber = HuberRegressor().fit(X_bool, y, sample_weight=sample_weight)
++    print("   SUCCESS: Sample weights work")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 2: With different epsilon values
++print("\n2. Testing with different epsilon values:")
++epsilon_values = [1.1, 1.35, 2.0]
++for eps in epsilon_values:
++    try:
++        huber = HuberRegressor(epsilon=eps).fit(X_bool, y)
++        print(f"   SUCCESS: epsilon={eps} works")
++    except Exception as e:
++        print(f"   ERROR: epsilon={eps} failed: {e}")
++
++# Test 3: With different max_iter values
++print("\n3. Testing with different max_iter values:")
++max_iter_values = [50, 100, 200]
++for max_iter in max_iter_values:
++    try:
++        huber = HuberRegressor(max_iter=max_iter).fit(X_bool, y)
++        print(f"   SUCCESS: max_iter={max_iter} works")
++    except Exception as e:
++        print(f"   ERROR: max_iter={max_iter} failed: {e}")
++
++# Test 4: With different alpha values (regularization)
++print("\n4. Testing with different alpha values:")
++alpha_values = [0.0, 0.0001, 0.01]
++for alpha in alpha_values:
++    try:
++        huber = HuberRegressor(alpha=alpha).fit(X_bool, y)
++        print(f"   SUCCESS: alpha={alpha} works")
++    except Exception as e:
++        print(f"   ERROR: alpha={alpha} failed: {e}")
++
++# Test 5: With warm start
++print("\n5. Testing with warm start:")
++try:
++    huber1 = HuberRegressor(warm_start=True, max_iter=10)
++    huber1.fit(X_bool, y)
++    
++    huber1.max_iter = 100
++    huber1.fit(X_bool, y)
++    print("   SUCCESS: Warm start works")
++except Exception as e:
++    print(f"   ERROR: Warm start failed: {e}")
++
++# Test 6: With fit_intercept=False
++print("\n6. Testing with fit_intercept=False:")
++try:
++    huber = HuberRegressor(fit_intercept=False).fit(X_bool, y)
++    print("   SUCCESS: fit_intercept=False works")
++except Exception as e:
++    print(f"   ERROR: fit_intercept=False failed: {e}")
++
++# Test 7: With different tolerance values
++print("\n7. Testing with different tolerance values:")
++tol_values = [1e-3, 1e-5, 1e-7]
++for tol in tol_values:
++    try:
++        huber = HuberRegressor(tol=tol).fit(X_bool, y)
++        print(f"   SUCCESS: tol={tol} works")
++    except Exception as e:
++        print(f"   ERROR: tol={tol} failed: {e}")
++
++print("\n=== Advanced Parameters Test Complete ===")
+diff --git a/test_boolean_fix.py b/test_boolean_fix.py
+new file mode 100644
+index 000000000..826bb4d72
+--- /dev/null
++++ b/test_boolean_fix.py
+@@ -0,0 +1,55 @@
++import numpy as np
++from sklearn.datasets import make_regression
++from sklearn.linear_model import HuberRegressor
++from sklearn.utils.estimator_checks import check_estimator
++
++print("Testing HuberRegressor with boolean data...")
++
++# Test case from the original issue
++X, y, coef = make_regression(n_samples=200, n_features=2, noise=4.0, coef=True, random_state=0)
++X_bool = X > 0
++X_bool_as_float = np.asarray(X_bool, dtype=float)
++
++# Original issue case - this should now work
++try:
++    huber = HuberRegressor().fit(X_bool, y)
++    print("SUCCESS Original issue case works")
++    score = huber.score(X_bool, y)
++    print(f"  Score: {score:.4f}")
++except Exception as e:
++    print(f"ERROR Original issue case failed: {e}")
++
++# Compare with manually converted boolean data
++try:
++    huber_manual = HuberRegressor().fit(X_bool_as_float, y)
++    print("SUCCESS Manual conversion case works")
++    score_manual = huber_manual.score(X_bool_as_float, y)
++    print(f"  Score: {score_manual:.4f}")
++    
++    # Results should be approximately the same
++    if np.allclose(huber.coef_, huber_manual.coef_, rtol=1e-10):
++        print("SUCCESS Coefficients match between automatic and manual conversion")
++    else:
++        print("WARNING Coefficients differ slightly (this might be expected due to numerical precision)")
++        
++except Exception as e:
++    print(f"ERROR Manual conversion case failed: {e}")
++
++# Test with different boolean patterns
++print("\nTesting various boolean patterns...")
++bool_patterns = [
++    np.array([[True, False], [False, True], [True, True]]),
++    np.array([[False, False], [True, False], [False, True]]),
++    np.array([[True, True], [True, True], [False, False]]),
++]
++
++y_simple = np.array([1, 2, 3])
++
++for i, X_pattern in enumerate(bool_patterns):
++    try:
++        huber = HuberRegressor().fit(X_pattern, y_simple)
++        print(f"SUCCESS Boolean pattern {i+1} works")
++    except Exception as e:
++        print(f"ERROR Boolean pattern {i+1} failed: {e}")
++
++print("\nAll tests completed successfully!")
+diff --git a/test_check_xy.py b/test_check_xy.py
+new file mode 100644
+index 000000000..533da84cc
+--- /dev/null
++++ b/test_check_xy.py
+@@ -0,0 +1,11 @@
++import numpy as np
++from sklearn.utils import check_X_y
++
++# Test with boolean data
++X_bool = np.array([[True, False], [False, True], [True, True]])
++y = np.array([1, 0, 1])
++
++print(f"Original X_bool dtype: {X_bool.dtype}")
++X_checked, y_checked = check_X_y(X_bool, y, y_numeric=True)
++print(f"After check_X_y X dtype: {X_checked.dtype}")
++print(f"X_checked:\n{X_checked}")
+diff --git a/test_dtype_float.py b/test_dtype_float.py
+new file mode 100644
+index 000000000..3cc166aac
+--- /dev/null
++++ b/test_dtype_float.py
+@@ -0,0 +1,13 @@
++import numpy as np
++from sklearn.utils import check_X_y
++
++# Test with boolean data
++X_bool = np.array([[True, False], [False, True], [True, True]])
++y = np.array([1, 0, 1])
++
++print(f"Original X_bool dtype: {X_bool.dtype}")
++
++# Test with dtype=float
++X_checked, y_checked = check_X_y(X_bool, y, y_numeric=True, dtype=float)
++print(f"After check_X_y (dtype=float) X dtype: {X_checked.dtype}")
++print(f"X_checked:\n{X_checked}")
+diff --git a/test_dtype_numeric.py b/test_dtype_numeric.py
+new file mode 100644
+index 000000000..18bf1fce8
+--- /dev/null
++++ b/test_dtype_numeric.py
+@@ -0,0 +1,16 @@
++import numpy as np
++from sklearn.utils import check_X_y
++
++# Test with boolean data
++X_bool = np.array([[True, False], [False, True], [True, True]])
++y = np.array([1, 0, 1])
++
++print(f"Original X_bool dtype: {X_bool.dtype}")
++
++# Test without dtype parameter
++X_checked1, y_checked1 = check_X_y(X_bool, y, y_numeric=True)
++print(f"After check_X_y (no dtype) X dtype: {X_checked1.dtype}")
++
++# Test with dtype="numeric"
++X_checked2, y_checked2 = check_X_y(X_bool, y, y_numeric=True, dtype="numeric")
++print(f"After check_X_y (dtype='numeric') X dtype: {X_checked2.dtype}")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 000000000..8e65de650
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,60 @@
++import numpy as np
++from sklearn.linear_model import HuberRegressor
++from sklearn.datasets import make_regression
++
++print("=== Edge Cases Test ===\n")
++
++# Test 1: Ensure no unnecessary conversions for float data
++print("1. Testing that float64 data is not unnecessarily converted:")
++X_float64 = np.random.random((100, 3)).astype(np.float64)
++y = np.random.random(100)
++
++try:
++    huber = HuberRegressor().fit(X_float64, y)
++    print("   SUCCESS: Float64 data works")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 2: Test with float32 data
++print("\n2. Testing float32 data:")
++X_float32 = X_float64.astype(np.float32)
++try:
++    huber = HuberRegressor().fit(X_float32, y)
++    print("   SUCCESS: Float32 data works")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 3: Test with mixed boolean/float data
++print("\n3. Testing mixed boolean and float:")
++X_mixed = np.column_stack([X_float64[:, 0] > 0, X_float64[:, 1], X_float64[:, 2] > 0])
++try:
++    huber = HuberRegressor().fit(X_mixed, y)
++    print("   SUCCESS: Mixed boolean/float data works")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 4: Ensure boolean arrays are properly converted
++print("\n4. Testing boolean to float conversion:")
++X_bool = np.array([[True, False], [False, True], [True, True]]).reshape(3, 2)
++y_small = np.array([1.0, 2.0, 3.0])
++
++try:
++    huber = HuberRegressor().fit(X_bool, y_small)
++    coef = huber.coef_
++    print(f"   SUCCESS: Boolean conversion works, coef shape: {coef.shape}")
++    print(f"   Coefficients: {coef}")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++# Test 5: Test with binary classification-style data
++print("\n5. Testing binary classification-style boolean data:")
++X_binary = np.random.choice([True, False], size=(100, 5))
++y_binary = np.random.choice([0, 1], size=100)
++
++try:
++    huber = HuberRegressor().fit(X_binary, y_binary)
++    print("   SUCCESS: Binary boolean data works")
++except Exception as e:
++    print(f"   ERROR: {e}")
++
++print("\n=== Edge Cases Test Complete ===")
+diff --git a/test_linear_regression.py b/test_linear_regression.py
+new file mode 100644
+index 000000000..e9ce46a63
+--- /dev/null
++++ b/test_linear_regression.py
+@@ -0,0 +1,16 @@
++import numpy as np
++from sklearn.linear_model import LinearRegression
++
++# Test with boolean data
++X_bool = np.array([[True, False], [False, True], [True, True]])
++y = np.array([1, 0, 1])
++
++print(f"Testing LinearRegression with boolean data:")
++print(f"X_bool dtype: {X_bool.dtype}")
++
++try:
++    lr = LinearRegression().fit(X_bool, y)
++    print("SUCCESS: LinearRegression works with boolean data")
++    print(f"Coef: {lr.coef_}")
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")

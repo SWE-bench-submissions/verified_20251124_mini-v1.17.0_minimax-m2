@@ -1,0 +1,260 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 00000000..89b4ee25
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,37 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import requests
++
++print("=== Final Comprehensive Test ===")
++
++test_cases = [
++    ("Binary with non-ASCII (original issue)", lambda: requests.put("http://httpbin.org/put", data=u"ööö".encode("utf-8"))),
++    ("Simple binary", lambda: requests.put("http://httpbin.org/put", data=b"test")),
++    ("String data", lambda: requests.put("http://httpbin.org/put", data="test")),
++    ("Unicode string", lambda: requests.put("http://httpbin.org/put", data=u"test")),
++    ("Dict data", lambda: requests.put("http://httpbin.org/put", data={"key": "value"})),
++    ("List data", lambda: requests.put("http://httpbin.org/put", data=[("key", "value")])),
++    ("Empty binary", lambda: requests.put("http://httpbin.org/put", data=b"")),
++]
++
++all_passed = True
++for description, test_func in test_cases:
++    try:
++        result = test_func()
++        if result.status_code == 200:
++            print(f"✅ {description}: PASS")
++        else:
++            print(f"❌ {description}: FAIL (status {result.status_code})")
++            all_passed = False
++    except Exception as e:
++        print(f"❌ {description}: ERROR - {e}")
++        all_passed = False
++
++if all_passed:
++    print("\n🎉 All tests passed! The fix is working correctly.")
++else:
++    print("\n💥 Some tests failed.")
++    
++print("\n=== Test completed ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 00000000..4fc6a524
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,17 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import requests
++import traceback
++
++# Test the issue described
++try:
++    print("Testing binary payload with requests.put...")
++    result = requests.put("http://httpbin.org/put", data=u"ööö".encode("utf-8"))
++    print("SUCCESS: Request completed")
++    print("Status code:", result.status_code)
++except Exception as e:
++    print("ERROR:", str(e))
++    print("Traceback:")
++    traceback.print_exc()
+diff --git a/requests/models.py b/requests/models.py
+index 9c624d3c..970844a9 100644
+--- a/requests/models.py
++++ b/requests/models.py
+@@ -81,7 +81,7 @@ class RequestEncodingMixin(object):
+         """
+ 
+         if isinstance(data, (str, bytes)):
+-            return to_native_string(data)
++            return data if isinstance(data, bytes) else to_native_string(data)
+         elif hasattr(data, 'read'):
+             return data
+         elif hasattr(data, '__iter__'):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 00000000..7a87d06f
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import requests
++import traceback
++
++def test_case(description, test_func):
++    print(f"\n=== {description} ===")
++    try:
++        test_func()
++        print("SUCCESS")
++    except Exception as e:
++        print(f"ERROR: {str(e)}")
++        traceback.print_exc()
++
++def test_binary_payload():
++    """Test the original issue - binary payload with non-ASCII characters"""
++    result = requests.put("http://httpbin.org/put", data=u"ööö".encode("utf-8"))
++    assert result.status_code == 200
++
++def test_string_payload():
++    """Test that string payloads still work"""
++    result = requests.put("http://httpbin.org/put", data="simple string")
++    assert result.status_code == 200
++
++def test_dict_payload():
++    """Test that dict payloads still work"""
++    result = requests.put("http://httpbin.org/put", data={"key": "value"})
++    assert result.status_code == 200
++
++def test_binary_with_ascii():
++    """Test binary payload with only ASCII characters"""
++    result = requests.put("http://httpbin.org/put", data=b"hello world")
++    assert result.status_code == 200
++
++def test_empty_binary():
++    """Test empty binary payload"""
++    result = requests.put("http://httpbin.org/put", data=b"")
++    assert result.status_code == 200
++
++def test_unicode_string():
++    """Test unicode string payload"""
++    result = requests.put("http://httpbin.org/put", data=u"ööö")
++    assert result.status_code == 200
++
++# Run all tests
++test_case("Binary payload with non-ASCII characters", test_binary_payload)
++test_case("String payload", test_string_payload)
++test_case("Dict payload", test_dict_payload)
++test_case("Binary with ASCII", test_binary_with_ascii)
++test_case("Empty binary", test_empty_binary)
++test_case("Unicode string", test_unicode_string)
++
++print("\n=== All tests completed ===")
+diff --git a/test_encode_params.py b/test_encode_params.py
+new file mode 100644
+index 00000000..3d980f26
+--- /dev/null
++++ b/test_encode_params.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.models import PreparedRequest
++
++# Test the _encode_params method directly
++pr = PreparedRequest()
++
++print("Testing _encode_params method...")
++
++# Test with bytes (the original issue)
++result = pr._encode_params(b"test binary data")
++print("Bytes input:", type(result), "->", type(result))
++
++# Test with string
++result = pr._encode_params("test string")
++print("String input:", type(result), "->", type(result))
++
++# Test with unicode
++result = pr._encode_params(u"test unicode")
++print("Unicode input:", type(result), "->", type(result))
++
++# Test with dict
++result = pr._encode_params({"key": "value"})
++print("Dict input:", type(result), "->", type(result))
++
++# Test with list of tuples
++result = pr._encode_params([("key", "value")])
++print("List input:", type(result), "->", type(result))
++
++print("All _encode_params tests completed successfully!")
+diff --git a/test_existing_pattern.py b/test_existing_pattern.py
+new file mode 100644
+index 00000000..16ba49e1
+--- /dev/null
++++ b/test_existing_pattern.py
+@@ -0,0 +1,23 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import requests
++
++def test_existing_pattern():
++    """Test the existing pattern from test_requests.py"""
++    print("Testing existing pattern from test suite...")
++    
++    # Test the exact pattern used in existing tests
++    r = requests.post("http://httpbin.org/post", 
++                     data={'stuff': 'ëlïxr'.encode('utf-8')})
++    print("Status:", r.status_code)
++    
++    # Test with simple encoded string
++    r = requests.post("http://httpbin.org/post",
++                     data={'stuff': 'elixr'.encode('utf-8')})
++    print("Status:", r.status_code)
++    
++    print("Existing pattern tests passed!")
++
++test_existing_pattern()
+diff --git a/test_pr_exact.py b/test_pr_exact.py
+new file mode 100644
+index 00000000..fddf70bb
+--- /dev/null
++++ b/test_pr_exact.py
+@@ -0,0 +1,19 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++import requests
++
++# Test the exact code from the PR description
++print("Testing exact code from PR description...")
++
++try:
++    result = requests.put("http://httpbin.org/put", data=u"ööö".encode("utf-8"))
++    print("SUCCESS: Status code:", result.status_code)
++    print("Response content preview:", result.text[:100])
++except Exception as e:
++    print("ERROR:", str(e))
++    import traceback
++    traceback.print_exc()
++
++print("Test completed!")
+diff --git a/test_specific_issue.py b/test_specific_issue.py
+new file mode 100644
+index 00000000..e17d3488
+--- /dev/null
++++ b/test_specific_issue.py
+@@ -0,0 +1,22 @@
++#!/usr/bin/env python
++import sys
++sys.path.insert(0, '/testbed')
++
++from requests.models import PreparedRequest
++
++# Test the specific failing case
++pr = PreparedRequest()
++
++print("Testing the specific failing case...")
++
++# This was the failing case - binary data with non-ASCII characters
++binary_data = u"ööö".encode("utf-8")
++print(f"Input: {binary_data} (type: {type(binary_data)})")
++
++try:
++    result = pr._encode_params(binary_data)
++    print(f"SUCCESS: Output: {result} (type: {type(result)})")
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("Test completed!")

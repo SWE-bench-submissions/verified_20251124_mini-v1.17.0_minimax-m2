@@ -1,0 +1,238 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..da8ce9fd14
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,50 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.utils.html import json_script
++
++def test_json_script():
++    print("Testing json_script function...")
++    
++    # Test 1: No element_id provided
++    result1 = json_script({'key': 'value'})
++    print(f"Test 1 (no element_id): {result1}")
++    assert '<script type="application/json">' in result1
++    assert 'id="' not in result1
++    
++    # Test 2: element_id provided
++    result2 = json_script({'key': 'value'}, 'my_id')
++    print(f"Test 2 (with element_id): {result2}")
++    assert '<script id="my_id" type="application/json">' in result2
++    
++    # Test 3: None explicitly passed as element_id
++    result3 = json_script({'key': 'value'}, None)
++    print(f"Test 3 (element_id=None): {result3}")
++    assert '<script type="application/json">' in result3
++    assert 'id="' not in result3
++    
++    # Test 4: Empty string as element_id
++    result4 = json_script({'key': 'value'}, '')
++    print(f"Test 4 (element_id=''): {result4}")
++    assert '<script id="" type="application/json">' in result4
++    
++    # Test 5: Complex data structure
++    complex_data = {
++        'name': 'John',
++        'age': 30,
++        'items': ['a', 'b', 'c'],
++        'nested': {'x': 1, 'y': 2}
++    }
++    result5 = json_script(complex_data)
++    print(f"Test 5 (complex data): {result5[:50]}...")
++    assert '<script type="application/json">' in result5
++    
++    # Test 6: With special characters
++    result6 = json_script({'html': '<script>alert("test")</script>'}, 'test_id')
++    print(f"Test 6 (special chars): {result6}")
++    assert 'alert(' in result6  # Should be escaped but still present
++    
++    print("All tests passed!")
++
++if __name__ == "__main__":
++    test_json_script()
+diff --git a/django/template/defaultfilters.py b/django/template/defaultfilters.py
+index 5ccef38048..12f0d4caaa 100644
+--- a/django/template/defaultfilters.py
++++ b/django/template/defaultfilters.py
+@@ -83,7 +83,7 @@ def escapejs_filter(value):
+ 
+ 
+ @register.filter(is_safe=True)
+-def json_script(value, element_id):
++def json_script(value, element_id=None):
+     """
+     Output value JSON-encoded, wrapped in a <script type="application/json">
+     tag.
+diff --git a/django/utils/html.py b/django/utils/html.py
+index da1b5675ec..65c5442d8d 100644
+--- a/django/utils/html.py
++++ b/django/utils/html.py
+@@ -61,7 +61,7 @@ _json_script_escapes = {
+ }
+ 
+ 
+-def json_script(value, element_id):
++def json_script(value, element_id=None):
+     """
+     Escape all the HTML/XML special characters with their unicode escapes, so
+     value is safe to be output anywhere except for inside a tag attribute. Wrap
+@@ -69,10 +69,16 @@ def json_script(value, element_id):
+     """
+     from django.core.serializers.json import DjangoJSONEncoder
+     json_str = json.dumps(value, cls=DjangoJSONEncoder).translate(_json_script_escapes)
+-    return format_html(
+-        '<script id="{}" type="application/json">{}</script>',
+-        element_id, mark_safe(json_str)
+-    )
++    if element_id is not None:
++        return format_html(
++            '<script id="{}" type="application/json">{}</script>',
++            element_id, mark_safe(json_str)
++        )
++    else:
++        return format_html(
++            '<script type="application/json">{}</script>',
++            mark_safe(json_str)
++        )
+ 
+ 
+ def conditional_escape(text):
+diff --git a/run_test.py b/run_test.py
+new file mode 100644
+index 0000000000..ab3d4b374a
+--- /dev/null
++++ b/run_test.py
+@@ -0,0 +1,27 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    SECRET_KEY='test-secret-key',
++)
++
++django.setup()
++
++# Now run the tests
++import unittest
++from tests.utils_tests.test_html import TestUtilsHtml
++
++if __name__ == '__main__':
++    # Run just the json_script test
++    suite = unittest.TestSuite()
++    suite.addTest(TestUtilsHtml('test_json_script'))
++    runner = unittest.TextTestRunner(verbosity=2)
++    result = runner.run(suite)
+diff --git a/test_json_script.py b/test_json_script.py
+new file mode 100644
+index 0000000000..bcc670886c
+--- /dev/null
++++ b/test_json_script.py
+@@ -0,0 +1,20 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++from django.utils.html import json_script
++
++# Test current behavior - should require element_id
++try:
++    result1 = json_script({'key': 'value'})
++    print("SUCCESS: json_script without element_id worked")
++    print(f"Result: {result1}")
++except TypeError as e:
++    print(f"ERROR: json_script without element_id failed: {e}")
++
++# Test with element_id - should work
++try:
++    result2 = json_script({'key': 'value'}, 'my_id')
++    print("SUCCESS: json_script with element_id worked")
++    print(f"Result: {result2}")
++except Exception as e:
++    print(f"ERROR: json_script with element_id failed: {e}")
+diff --git a/test_template_filter.py b/test_template_filter.py
+new file mode 100644
+index 0000000000..36ed52adb3
+--- /dev/null
++++ b/test_template_filter.py
+@@ -0,0 +1,34 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++# Set up Django settings
++import os
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
++
++import django
++django.setup()
++
++from django.template import Template, Context
++
++def test_template_filter():
++    print("Testing json_script template filter...")
++    
++    # Test 1: Template filter without element_id
++    template1 = Template('{% load humanize %}{{ data|json_script }}')
++    context1 = Context({'data': {'key': 'value'}})
++    result1 = template1.render(context1)
++    print(f"Test 1 (no element_id): {result1}")
++    assert '<script type="application/json">' in result1
++    assert 'id="' not in result1
++    
++    # Test 2: Template filter with element_id
++    template2 = Template('{% load humanize %}{{ data|json_script:"my_id" }}')
++    context2 = Context({'data': {'key': 'value'}})
++    result2 = template2.render(context2)
++    print(f"Test 2 (with element_id): {result2}")
++    assert '<script id="my_id" type="application/json">' in result2
++    
++    print("Template filter tests passed!")
++
++if __name__ == "__main__":
++    test_template_filter()
+diff --git a/test_template_filter_simple.py b/test_template_filter_simple.py
+new file mode 100644
+index 0000000000..7c467cb6c8
+--- /dev/null
++++ b/test_template_filter_simple.py
+@@ -0,0 +1,30 @@
++import sys
++sys.path.insert(0, '/testbed')
++
++# Direct test of template filter function
++from django.template.defaultfilters import json_script
++
++def test_template_filter():
++    print("Testing json_script template filter function...")
++    
++    # Test 1: Template filter without element_id
++    result1 = json_script({'key': 'value'})
++    print(f"Test 1 (no element_id): {result1}")
++    assert '<script type="application/json">' in result1
++    assert 'id="' not in result1
++    
++    # Test 2: Template filter with element_id
++    result2 = json_script({'key': 'value'}, 'my_id')
++    print(f"Test 2 (with element_id): {result2}")
++    assert '<script id="my_id" type="application/json">' in result2
++    
++    # Test 3: None as element_id
++    result3 = json_script({'key': 'value'}, None)
++    print(f"Test 3 (element_id=None): {result3}")
++    assert '<script type="application/json">' in result3
++    assert 'id="' not in result3
++    
++    print("Template filter function tests passed!")
++
++if __name__ == "__main__":
++    test_template_filter()

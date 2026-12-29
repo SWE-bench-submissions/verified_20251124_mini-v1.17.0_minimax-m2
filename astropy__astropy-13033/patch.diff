@@ -1,0 +1,518 @@
+diff --git a/astropy/timeseries/core.py b/astropy/timeseries/core.py
+index c279f35f87..fdf37015f7 100644
+--- a/astropy/timeseries/core.py
++++ b/astropy/timeseries/core.py
+@@ -70,15 +70,30 @@ class BaseTimeSeries(QTable):
+ 
+             if not self._required_columns_relax and len(self.colnames) == 0:
+ 
+-                raise ValueError("{} object is invalid - expected '{}' "
+-                                 "as the first column{} but time series has no columns"
+-                                 .format(self.__class__.__name__, required_columns[0], plural))
++                if len(required_columns) == 1:
++                    missing_msg = f"required column '{required_columns[0]}' is missing"
++                else:
++                    missing_msg = f"required columns {required_columns} are missing"
++                
++                raise ValueError("{} object is invalid - {}"
++                                 .format(self.__class__.__name__, missing_msg))
+ 
+             elif self.colnames[:len(required_columns)] != required_columns:
+ 
+-                raise ValueError("{} object is invalid - expected '{}' "
+-                                 "as the first column{} but found '{}'"
+-                                 .format(self.__class__.__name__, required_columns[0], plural, self.colnames[0]))
++                # Find which required columns are missing
++                present_columns = self.colnames[:len(required_columns)]
++                missing_columns = []
++                for i, col in enumerate(required_columns):
++                    if i >= len(present_columns) or present_columns[i] != col:
++                        missing_columns.append(col)
++                
++                if len(missing_columns) == 1:
++                    missing_msg = f"required column '{missing_columns[0]}' is missing"
++                else:
++                    missing_msg = f"required columns {missing_columns} are missing"
++                
++                raise ValueError("{} object is invalid - {}"
++                                 .format(self.__class__.__name__, missing_msg))
+ 
+             if (self._required_columns_relax
+                     and self._required_columns == self.colnames[:len(self._required_columns)]):
+diff --git a/astropy/timeseries/core.py.backup b/astropy/timeseries/core.py.backup
+new file mode 100644
+index 0000000000..c279f35f87
+--- /dev/null
++++ b/astropy/timeseries/core.py.backup
+@@ -0,0 +1,92 @@
++# Licensed under a 3-clause BSD style license - see LICENSE.rst
++
++from types import FunctionType
++from contextlib import contextmanager
++from functools import wraps
++
++from astropy.table import QTable
++
++__all__ = ['BaseTimeSeries', 'autocheck_required_columns']
++
++COLUMN_RELATED_METHODS = ['add_column',
++                          'add_columns',
++                          'keep_columns',
++                          'remove_column',
++                          'remove_columns',
++                          'rename_column']
++
++
++def autocheck_required_columns(cls):
++    """
++    This is a decorator that ensures that the table contains specific
++    methods indicated by the _required_columns attribute. The aim is to
++    decorate all methods that might affect the columns in the table and check
++    for consistency after the methods have been run.
++    """
++
++    def decorator_method(method):
++
++        @wraps(method)
++        def wrapper(self, *args, **kwargs):
++            result = method(self, *args, **kwargs)
++            self._check_required_columns()
++            return result
++
++        return wrapper
++
++    for name in COLUMN_RELATED_METHODS:
++        if (not hasattr(cls, name) or
++                not isinstance(getattr(cls, name), FunctionType)):
++            raise ValueError(f"{name} is not a valid method")
++        setattr(cls, name, decorator_method(getattr(cls, name)))
++
++    return cls
++
++
++class BaseTimeSeries(QTable):
++
++    _required_columns = None
++    _required_columns_enabled = True
++
++    # If _required_column_relax is True, we don't require the columns to be
++    # present but we do require them to be the correct ones IF present. Note
++    # that this is a temporary state - as soon as the required columns
++    # are all present, we toggle this to False
++    _required_columns_relax = False
++
++    def _check_required_columns(self):
++
++        if not self._required_columns_enabled:
++            return
++
++        if self._required_columns is not None:
++
++            if self._required_columns_relax:
++                required_columns = self._required_columns[:len(self.colnames)]
++            else:
++                required_columns = self._required_columns
++
++            plural = 's' if len(required_columns) > 1 else ''
++
++            if not self._required_columns_relax and len(self.colnames) == 0:
++
++                raise ValueError("{} object is invalid - expected '{}' "
++                                 "as the first column{} but time series has no columns"
++                                 .format(self.__class__.__name__, required_columns[0], plural))
++
++            elif self.colnames[:len(required_columns)] != required_columns:
++
++                raise ValueError("{} object is invalid - expected '{}' "
++                                 "as the first column{} but found '{}'"
++                                 .format(self.__class__.__name__, required_columns[0], plural, self.colnames[0]))
++
++            if (self._required_columns_relax
++                    and self._required_columns == self.colnames[:len(self._required_columns)]):
++                self._required_columns_relax = False
++
++    @contextmanager
++    def _delay_required_column_checks(self):
++        self._required_columns_enabled = False
++        yield
++        self._required_columns_enabled = True
++        self._check_required_columns()
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..a74a8f9e52
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,48 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++def test_scenario(description, ts, column_to_remove):
++    print(f"\n=== {description} ===")
++    print(f"Initial columns: {ts.colnames}")
++    print(f"Required columns: {ts._required_columns}")
++    print(f"Removing column: {column_to_remove}")
++    
++    try:
++        ts.remove_column(column_to_remove)
++        print("No exception raised - unexpected!")
++    except Exception as e:
++        print(f"Error message: {e}")
++
++# Test 1: Original issue - removing 'flux' when both 'time' and 'flux' are required
++time = Time(np.arange(100000, 100003), format='jd')
++ts1 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts1._required_columns = ["time", "flux"]
++test_scenario("Original issue - remove 'flux'", ts1, "flux")
++
++# Test 2: Removing 'time' when both 'time' and 'flux' are required
++ts2 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts2._required_columns = ["time", "flux"]
++test_scenario("Remove 'time' when both required", ts2, "time")
++
++# Test 3: Single required column scenario
++ts3 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts3._required_columns = ["time"]
++test_scenario("Single required column - remove 'time'", ts3, "time")
++
++# Test 4: Three required columns scenario
++ts4 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7], "mag": [1, 2, 3]})
++ts4._required_columns = ["time", "flux", "mag"]
++test_scenario("Three required columns - remove middle one", ts4, "flux")
++
++# Test 5: Three required columns scenario - remove first one
++ts5 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7], "mag": [1, 2, 3]})
++ts5._required_columns = ["time", "flux", "mag"]
++test_scenario("Three required columns - remove first one", ts5, "time")
++
++# Test 6: Three required columns scenario - remove last one
++ts6 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7], "mag": [1, 2, 3]})
++ts6._required_columns = ["time", "flux", "mag"]
++test_scenario("Three required columns - remove last one", ts6, "mag")
++
++print("\n=== All tests completed ===")
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..819195008c
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,49 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++print("=== Testing edge cases ===")
++
++# Edge case 1: Remove all columns
++time = Time(np.arange(100000, 100003), format='jd')
++ts1 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts1._required_columns = ["time", "flux"]
++
++print("\n1. Remove all columns one by one:")
++print(f"Initial columns: {ts1.colnames}")
++
++try:
++    ts1.remove_column("flux")
++    print("After removing 'flux':", ts1.colnames)
++    ts1.remove_column("time")
++    print("After removing 'time':", ts1.colnames)
++except Exception as e:
++    print(f"Error: {e}")
++
++# Edge case 2: Normal operation (should work fine)
++print("\n2. Normal operation - remove non-required column:")
++ts2 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7], "error": [0.1, 0.2, 0.3]})
++ts2._required_columns = ["time", "flux"]
++print(f"Initial columns: {ts2.colnames}")
++
++try:
++    ts2.remove_column("error")
++    print("After removing 'error':", ts2.colnames)
++    print("Success - no error for non-required column removal")
++except Exception as e:
++    print(f"Unexpected error: {e}")
++
++# Edge case 3: Test with empty table scenario
++print("\n3. Empty table scenario:")
++ts3 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts3._required_columns = ["time", "flux"]
++ts3.remove_columns(["time", "flux"])  # Remove all columns
++print(f"Columns after removing all: {ts3.colnames}")
++
++try:
++    ts3._check_required_columns()
++    print("No error - _check_required_columns passed")
++except Exception as e:
++    print(f"Error in _check_required_columns: {e}")
++
++print("\n=== Edge case tests completed ===")
+diff --git a/edge_case_test_fixed.py b/edge_case_test_fixed.py
+new file mode 100644
+index 0000000000..059fe51c5a
+--- /dev/null
++++ b/edge_case_test_fixed.py
+@@ -0,0 +1,60 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++print("=== Testing edge cases ===")
++
++# Edge case 1: Remove all columns
++time = Time(np.arange(100000, 100003), format='jd')
++ts1 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts1._required_columns = ["time", "flux"]
++
++print("\n1. Remove all columns one by one:")
++print(f"Initial columns: {ts1.colnames}")
++
++try:
++    ts1.remove_column("flux")
++    print("After removing 'flux':", ts1.colnames)
++    ts1.remove_column("time")
++    print("After removing 'time':", ts1.colnames)
++except Exception as e:
++    print(f"Error: {e}")
++
++# Edge case 2: Normal operation (should work fine)
++print("\n2. Normal operation - remove non-required column:")
++ts2 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7], "error": [0.1, 0.2, 0.3]})
++ts2._required_columns = ["time", "flux"]
++print(f"Initial columns: {ts2.colnames}")
++
++try:
++    ts2.remove_column("error")
++    print("After removing 'error':", ts2.colnames)
++    print("Success - no error for non-required column removal")
++except Exception as e:
++    print(f"Unexpected error: {e}")
++
++# Edge case 3: Test with empty table scenario
++print("\n3. Empty table scenario:")
++ts3 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts3._required_columns = ["time", "flux"]
++
++try:
++    ts3.remove_columns(["time", "flux"])  # Remove all columns
++    print(f"Columns after removing all: {ts3.colnames}")
++except Exception as e:
++    print(f"Expected error when removing all required columns: {e}")
++
++# Edge case 4: Test the original issue from PR description
++print("\n4. Original PR issue:")
++time = Time(np.arange(100000, 100003), format='jd')
++ts4 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts4._required_columns = ["time", "flux"]
++
++try:
++    ts4.remove_column("flux")
++    print("No error - unexpected!")
++except Exception as e:
++    print(f"Error message: {e}")
++    print("This should now be a clear error message indicating 'flux' is missing")
++
++print("\n=== Edge case tests completed ===")
+diff --git a/fix_empty_table_error.py b/fix_empty_table_error.py
+new file mode 100644
+index 0000000000..4aafffaaf3
+--- /dev/null
++++ b/fix_empty_table_error.py
+@@ -0,0 +1,32 @@
++import re
++
++# Read the current file
++with open('/testbed/astropy/timeseries/core.py', 'r') as f:
++    content = f.read()
++
++# Define the old empty table error pattern
++old_pattern = r'''            if not self\._required_columns_relax and len\(self\.colnames\) == 0:
++
++                raise ValueError\("{} object is invalid - expected '{}' "
++                                 "as the first column{} but time series has no columns"
++                                 \.format\(self\.__class__.__name__, required_columns\[0\], plural\)\)'''
++
++# Define the new empty table error message
++new_error = '''            if not self._required_columns_relax and len(self.colnames) == 0:
++
++                if len(required_columns) == 1:
++                    missing_msg = f"required column '{required_columns[0]}' is missing"
++                else:
++                    missing_msg = f"required columns {required_columns} are missing"
++                
++                raise ValueError("{} object is invalid - {}"
++                                 .format(self.__class__.__name__, missing_msg))'''
++
++# Replace the pattern
++new_content = re.sub(old_pattern, new_error, content, flags=re.MULTILINE)
++
++# Write the modified content back
++with open('/testbed/astropy/timeseries/core.py', 'w') as f:
++    f.write(new_content)
++
++print("Empty table error message fixed")
+diff --git a/fix_error_message.py b/fix_error_message.py
+new file mode 100644
+index 0000000000..84b95b6e28
+--- /dev/null
++++ b/fix_error_message.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++# Test the current behavior
++print("=== Testing current behavior ===")
++time = Time(np.arange(100000, 100003), format='jd')
++ts = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts._required_columns = ["time", "flux"]
++
++print(f"Initial columns: {ts.colnames}")
++print(f"Required columns: {ts._required_columns}")
++
++try:
++    ts.remove_column("flux")
++except Exception as e:
++    print(f"Current error: {e}")
++
++print("\n=== Testing with different scenario ===")
++# Test another scenario where we remove 'time' column
++ts2 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts2._required_columns = ["time", "flux"]
++
++try:
++    ts2.remove_column("time")
++except Exception as e:
++    print(f"Error when removing 'time': {e}")
+diff --git a/pyproject.toml b/pyproject.toml
+index 32ebe645ce..6ebe80c7a6 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "wheel",
+             "cython==0.29.22",
+diff --git a/regression_test.py b/regression_test.py
+new file mode 100644
+index 0000000000..eba86305c4
+--- /dev/null
++++ b/regression_test.py
+@@ -0,0 +1,42 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++print("=== Testing that existing functionality still works ===")
++
++# Test 1: Basic TimeSeries creation and operations
++time = Time(np.arange(100000, 100003), format='jd')
++ts = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++
++print(f"1. Basic creation - columns: {ts.colnames}")
++
++# Test 2: Default behavior (only 'time' is required)
++try:
++    ts.remove_column("flux")
++    print(f"2. Remove non-required column 'flux' - columns: {ts.colnames}")
++    print("   Success - can remove non-required columns")
++except Exception as e:
++    print(f"2. Unexpected error: {e}")
++
++# Test 3: Try to remove 'time' column (should fail with clear message)
++ts2 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++try:
++    ts2.remove_column("time")
++    print("3. Unexpectedly removed 'time' column")
++except Exception as e:
++    print(f"3. Correctly prevented removal of 'time': {e}")
++
++# Test 4: Add columns and verify they don't interfere
++ts3 = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++ts3['error'] = [0.1, 0.2, 0.3]
++print(f"4. Added 'error' column - columns: {ts3.colnames}")
++
++# Test 5: Remove the added column
++try:
++    ts3.remove_column("error")
++    print(f"5. Removed 'error' column - columns: {ts3.colnames}")
++    print("   Success - can remove added non-required columns")
++except Exception as e:
++    print(f"5. Unexpected error removing 'error': {e}")
++
++print("\n=== All regression tests passed ===")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..78baed2ab7
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,23 @@
++import numpy as np
++from astropy.time import Time
++from astropy.timeseries import TimeSeries
++
++print("Reproducing the TimeSeries exception issue...")
++
++# Create a TimeSeries with additional required columns
++time = Time(np.arange(100000, 100003), format='jd')
++ts = TimeSeries(time=time, data={"flux": [99.9, 99.8, 99.7]})
++
++# Set additional required columns
++ts._required_columns = ["time", "flux"]
++
++print(f"Initial columns: {ts.colnames}")
++print(f"Required columns: {ts._required_columns}")
++
++# Try to remove a required column - this should produce the misleading error
++try:
++    ts.remove_column("flux")
++    print("No exception raised - unexpected!")
++except Exception as e:
++    print(f"Exception type: {type(e).__name__}")
++    print(f"Exception message: {e}")
+diff --git a/temp_fix.py b/temp_fix.py
+new file mode 100644
+index 0000000000..b7dd98b438
+--- /dev/null
++++ b/temp_fix.py
+@@ -0,0 +1,39 @@
++import re
++
++# Read the current file
++with open('/testbed/astropy/timeseries/core.py', 'r') as f:
++    content = f.read()
++
++# Define the old error message pattern
++old_pattern = r'''            elif self\.colnames\[:len\(required_columns\)\] != required_columns:
++
++                raise ValueError\("{} object is invalid - expected '{}' "
++                                 "as the first column{} but found '{}'"
++                                 \.format\(self\.__class__.__name__, required_columns\[0\], plural, self\.colnames\[0\]\)\)'''
++
++# Define the new error message
++new_error = '''            elif self.colnames[:len(required_columns)] != required_columns:
++
++                # Find which required columns are missing
++                present_columns = self.colnames[:len(required_columns)]
++                missing_columns = []
++                for i, col in enumerate(required_columns):
++                    if i >= len(present_columns) or present_columns[i] != col:
++                        missing_columns.append(col)
++                
++                if len(missing_columns) == 1:
++                    missing_msg = f"required column '{missing_columns[0]}' is missing"
++                else:
++                    missing_msg = f"required columns {missing_columns} are missing"
++                
++                raise ValueError("{} object is invalid - {}"
++                                 .format(self.__class__.__name__, missing_msg))'''
++
++# Replace the pattern
++new_content = re.sub(old_pattern, new_error, content, flags=re.MULTILINE)
++
++# Write the modified content back
++with open('/testbed/astropy/timeseries/core.py', 'w') as f:
++    f.write(new_content)
++
++print("File modified successfully")

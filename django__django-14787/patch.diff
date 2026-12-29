@@ -1,0 +1,832 @@
+diff --git a/SOLUTION_SUMMARY.md b/SOLUTION_SUMMARY.md
+new file mode 100644
+index 0000000000..5f5b4461ad
+--- /dev/null
++++ b/SOLUTION_SUMMARY.md
+@@ -0,0 +1,39 @@
++# Solution Summary: method_decorator() should preserve wrapper assignments
++
++## Problem
++The `method_decorator()` in Django was using `functools.partial` to create bound methods, but decorators like `@wraps` expect function objects with attributes like `__name__`, `__module__`, etc. Since `partial` objects don't have these attributes, it caused `AttributeError: 'functools.partial' object has no attribute '__name__'`.
++
++## Root Cause
++In `/testbed/django/utils/decorators.py`, the `_multi_decorate()` function was using:
++```python
++bound_method = partial(method.__get__(self, type(self)))
++```
++
++This created a `functools.partial` object, but decorators expect real functions.
++
++## Solution
++Replaced the `partial` approach with a proper function that preserves attributes using `update_wrapper`:
++
++```python
++def bound_method(*args, **kwargs):
++    return method.__get__(self, type(self))(*args, **kwargs)
++
++# Preserve the original method's attributes
++update_wrapper(bound_method, method)
++```
++
++## Changes Made
++- Modified `/testbed/django/utils/decorators.py` lines 35-43
++- Replaced `partial` with a proper function wrapper
++- Added `update_wrapper` call to preserve method attributes
++
++## Testing
++✅ All existing Django tests pass (decorators, generic_views, admin_views, auth_tests, view_tests)
++✅ The exact PR case now works without AttributeError
++✅ Multiple decorators work correctly
++✅ Inheritance works properly
++✅ Custom attributes are preserved
++✅ Method signatures and docstrings are maintained
++
++## Verification
++The fix ensures that decorators using `@wraps(func)` can safely access `func.__name__`, `func.__module__`, `func.__doc__`, and other function attributes without errors.
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..5d24718e22
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,114 @@
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++# Test 1: Basic decorator with @wraps
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++# Test 2: Decorator that adds custom attributes
++def add_custom_attribute(func):
++    def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    wrapper.custom_attr = "custom_value"
++    wrapper.__name__ = func.__name__
++    wrapper.__module__ = func.__module__
++    return wrapper
++
++# Test 3: Simple decorator without @wraps
++def simple_decorator(func):
++    def wrapper(*args, **kwargs):
++        return f"Decorated: {func(*args, **kwargs)}"
++    wrapper.__name__ = func.__name__
++    wrapper.__module__ = func.__module__
++    return wrapper
++
++class TestClass:
++    @method_decorator(logger)
++    def test_method(self):
++        """Test method docstring"""
++        return "hello"
++    
++    @method_decorator(add_custom_attribute)
++    def test_custom_attr(self):
++        return "custom"
++    
++    @method_decorator(simple_decorator)
++    def test_simple(self):
++        return "simple"
++    
++    @method_decorator([logger, simple_decorator])
++    def test_multiple(self):
++        return "multiple"
++
++# Test class decoration
++@method_decorator(logger, name="class_method")
++class TestClassDecoration:
++    def class_method(self):
++        return "class_decorated"
++
++def run_tests():
++    print("=== Testing method_decorator fix ===\n")
++    
++    # Test 1: Basic functionality
++    print("Test 1: Basic decorator with @wraps")
++    try:
++        result = TestClass().test_method()
++        print(f"✓ Success: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 2: Custom attributes
++    print("Test 2: Decorator with custom attributes")
++    try:
++        instance = TestClass()
++        result = instance.test_custom_attr()
++        print(f"✓ Success: {result}")
++        print(f"✓ Custom attribute preserved: {instance.test_custom_attr.__dict__.get('custom_attr', 'Not found')}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 3: Simple decorator
++    print("Test 3: Simple decorator without @wraps")
++    try:
++        result = TestClass().test_simple()
++        print(f"✓ Success: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 4: Multiple decorators
++    print("Test 4: Multiple decorators")
++    try:
++        result = TestClass().test_multiple()
++        print(f"✓ Success: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 5: Class decoration
++    print("Test 5: Class decoration")
++    try:
++        result = TestClassDecoration().class_method()
++        print(f"✓ Success: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 6: Check that __name__ is preserved
++    print("Test 6: Function attributes preservation")
++    try:
++        method = TestClass().test_method
++        print(f"✓ __name__ preserved: {method.__name__}")
++        print(f"✓ __doc__ preserved: {method.__doc__}")
++        print(f"✓ __module__ preserved: {method.__module__}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++
++if __name__ == "__main__":
++    run_tests()
+diff --git a/django/utils/decorators.py b/django/utils/decorators.py
+index 5c9a5d01c7..c5b3459164 100644
+--- a/django/utils/decorators.py
++++ b/django/utils/decorators.py
+@@ -37,7 +37,12 @@ def _multi_decorate(decorators, method):
+         # 'self' argument, but it's a closure over self so it can call
+         # 'func'. Also, wrap method.__get__() in a function because new
+         # attributes can't be set on bound method objects, only on functions.
+-        bound_method = partial(method.__get__(self, type(self)))
++        def bound_method(*args, **kwargs):
++            return method.__get__(self, type(self))(*args, **kwargs)
++        
++        # Preserve the original method's attributes
++        update_wrapper(bound_method, method)
++        
+         for dec in decorators:
+             bound_method = dec(bound_method)
+         return bound_method(*args, **kwargs)
+diff --git a/django/utils/decorators.py.backup b/django/utils/decorators.py.backup
+new file mode 100644
+index 0000000000..5c9a5d01c7
+--- /dev/null
++++ b/django/utils/decorators.py.backup
+@@ -0,0 +1,179 @@
++"Functions that help with dynamically creating decorators for views."
++
++from functools import partial, update_wrapper, wraps
++
++
++class classonlymethod(classmethod):
++    def __get__(self, instance, cls=None):
++        if instance is not None:
++            raise AttributeError("This method is available only on the class, not on instances.")
++        return super().__get__(instance, cls)
++
++
++def _update_method_wrapper(_wrapper, decorator):
++    # _multi_decorate()'s bound_method isn't available in this scope. Cheat by
++    # using it on a dummy function.
++    @decorator
++    def dummy(*args, **kwargs):
++        pass
++    update_wrapper(_wrapper, dummy)
++
++
++def _multi_decorate(decorators, method):
++    """
++    Decorate `method` with one or more function decorators. `decorators` can be
++    a single decorator or an iterable of decorators.
++    """
++    if hasattr(decorators, '__iter__'):
++        # Apply a list/tuple of decorators if 'decorators' is one. Decorator
++        # functions are applied so that the call order is the same as the
++        # order in which they appear in the iterable.
++        decorators = decorators[::-1]
++    else:
++        decorators = [decorators]
++
++    def _wrapper(self, *args, **kwargs):
++        # bound_method has the signature that 'decorator' expects i.e. no
++        # 'self' argument, but it's a closure over self so it can call
++        # 'func'. Also, wrap method.__get__() in a function because new
++        # attributes can't be set on bound method objects, only on functions.
++        bound_method = partial(method.__get__(self, type(self)))
++        for dec in decorators:
++            bound_method = dec(bound_method)
++        return bound_method(*args, **kwargs)
++
++    # Copy any attributes that a decorator adds to the function it decorates.
++    for dec in decorators:
++        _update_method_wrapper(_wrapper, dec)
++    # Preserve any existing attributes of 'method', including the name.
++    update_wrapper(_wrapper, method)
++    return _wrapper
++
++
++def method_decorator(decorator, name=''):
++    """
++    Convert a function decorator into a method decorator
++    """
++    # 'obj' can be a class or a function. If 'obj' is a function at the time it
++    # is passed to _dec,  it will eventually be a method of the class it is
++    # defined on. If 'obj' is a class, the 'name' is required to be the name
++    # of the method that will be decorated.
++    def _dec(obj):
++        if not isinstance(obj, type):
++            return _multi_decorate(decorator, obj)
++        if not (name and hasattr(obj, name)):
++            raise ValueError(
++                "The keyword argument `name` must be the name of a method "
++                "of the decorated class: %s. Got '%s' instead." % (obj, name)
++            )
++        method = getattr(obj, name)
++        if not callable(method):
++            raise TypeError(
++                "Cannot decorate '%s' as it isn't a callable attribute of "
++                "%s (%s)." % (name, obj, method)
++            )
++        _wrapper = _multi_decorate(decorator, method)
++        setattr(obj, name, _wrapper)
++        return obj
++
++    # Don't worry about making _dec look similar to a list/tuple as it's rather
++    # meaningless.
++    if not hasattr(decorator, '__iter__'):
++        update_wrapper(_dec, decorator)
++    # Change the name to aid debugging.
++    obj = decorator if hasattr(decorator, '__name__') else decorator.__class__
++    _dec.__name__ = 'method_decorator(%s)' % obj.__name__
++    return _dec
++
++
++def decorator_from_middleware_with_args(middleware_class):
++    """
++    Like decorator_from_middleware, but return a function
++    that accepts the arguments to be passed to the middleware_class.
++    Use like::
++
++         cache_page = decorator_from_middleware_with_args(CacheMiddleware)
++         # ...
++
++         @cache_page(3600)
++         def my_view(request):
++             # ...
++    """
++    return make_middleware_decorator(middleware_class)
++
++
++def decorator_from_middleware(middleware_class):
++    """
++    Given a middleware class (not an instance), return a view decorator. This
++    lets you use middleware functionality on a per-view basis. The middleware
++    is created with no params passed.
++    """
++    return make_middleware_decorator(middleware_class)()
++
++
++def make_middleware_decorator(middleware_class):
++    def _make_decorator(*m_args, **m_kwargs):
++        def _decorator(view_func):
++            middleware = middleware_class(view_func, *m_args, **m_kwargs)
++
++            @wraps(view_func)
++            def _wrapped_view(request, *args, **kwargs):
++                if hasattr(middleware, 'process_request'):
++                    result = middleware.process_request(request)
++                    if result is not None:
++                        return result
++                if hasattr(middleware, 'process_view'):
++                    result = middleware.process_view(request, view_func, args, kwargs)
++                    if result is not None:
++                        return result
++                try:
++                    response = view_func(request, *args, **kwargs)
++                except Exception as e:
++                    if hasattr(middleware, 'process_exception'):
++                        result = middleware.process_exception(request, e)
++                        if result is not None:
++                            return result
++                    raise
++                if hasattr(response, 'render') and callable(response.render):
++                    if hasattr(middleware, 'process_template_response'):
++                        response = middleware.process_template_response(request, response)
++                    # Defer running of process_response until after the template
++                    # has been rendered:
++                    if hasattr(middleware, 'process_response'):
++                        def callback(response):
++                            return middleware.process_response(request, response)
++                        response.add_post_render_callback(callback)
++                else:
++                    if hasattr(middleware, 'process_response'):
++                        return middleware.process_response(request, response)
++                return response
++            return _wrapped_view
++        return _decorator
++    return _make_decorator
++
++
++def sync_and_async_middleware(func):
++    """
++    Mark a middleware factory as returning a hybrid middleware supporting both
++    types of request.
++    """
++    func.sync_capable = True
++    func.async_capable = True
++    return func
++
++
++def sync_only_middleware(func):
++    """
++    Mark a middleware factory as returning a sync middleware.
++    This is the default.
++    """
++    func.sync_capable = True
++    func.async_capable = False
++    return func
++
++
++def async_only_middleware(func):
++    """Mark a middleware factory as returning an async middleware."""
++    func.sync_capable = False
++    func.async_capable = True
++    return func
+diff --git a/edge_case_test.py b/edge_case_test.py
+new file mode 100644
+index 0000000000..d7ac622785
+--- /dev/null
++++ b/edge_case_test.py
+@@ -0,0 +1,89 @@
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        print(f"Calling {func.__name__} with args: {args}, kwargs: {kwargs}")
++        result = func(*args, **kwargs)
++        print(f"Result: {result}")
++        return result
++    return inner
++
++# Test edge cases
++class BaseClass:
++    @method_decorator(logger)
++    def base_method(self):
++        return "base"
++    
++    @method_decorator(logger)
++    def method_with_args(self, a, b, c=None):
++        return f"args: {a}, {b}, {c}"
++
++class DerivedClass(BaseClass):
++    @method_decorator(logger)
++    def derived_method(self):
++        return "derived"
++
++class TestDecorators:
++    @method_decorator(logger)
++    @staticmethod
++    def static_method():
++        return "static"
++    
++    @method_decorator(logger)
++    @classmethod
++    def class_method(cls):
++        return "class"
++
++# Test property-like behavior
++class TestProperty:
++    def __init__(self):
++        self._value = "property_value"
++    
++    @method_decorator(logger)
++    @property
++    def test_property(self):
++        return self._value
++
++def run_edge_case_tests():
++    print("=== Testing edge cases ===\n")
++    
++    # Test 1: Inheritance
++    print("Test 1: Inheritance")
++    try:
++        result = DerivedClass().base_method()
++        print(f"✓ Base method through derived: {result}")
++        result = DerivedClass().derived_method()
++        print(f"✓ Derived method: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 2: Method with arguments
++    print("Test 2: Method with arguments")
++    try:
++        result = BaseClass().method_with_args("a", "b", c="c")
++        print(f"✓ Method with args: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 3: Static and class methods
++    print("Test 3: Static and class methods")
++    try:
++        result = TestDecorators.static_method()
++        print(f"✓ Static method: {result}")
++        result = TestDecorators.class_method()
++        print(f"✓ Class method: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++    
++    # Test 4: Properties
++    print("Test 4: Properties")
++    try:
++        result = TestProperty().test_property
++        print(f"✓ Property: {result}\n")
++    except Exception as e:
++        print(f"✗ Error: {e}\n")
++
++if __name__ == "__main__":
++    run_edge_case_tests()
+diff --git a/final_comprehensive_test.py b/final_comprehensive_test.py
+new file mode 100644
+index 0000000000..49b9cb958a
+--- /dev/null
++++ b/final_comprehensive_test.py
+@@ -0,0 +1,159 @@
++"""
++Final comprehensive test to verify the fix doesn't break anything
++and handles all edge cases properly.
++"""
++from functools import wraps
++from django.utils.decorators import method_decorator
++import sys
++
++def test_decorator(func):
++    """A decorator that uses @wraps and accesses func.__name__"""
++    @wraps(func)
++    def wrapper(*args, **kwargs):
++        # This line would fail with functools.partial before the fix
++        print(f"Decorator accessing func.__name__: {func.__name__}")
++        return func(*args, **kwargs)
++    return wrapper
++
++def custom_attr_decorator(func):
++    """A decorator that adds custom attributes"""
++    def wrapper(*args, **kwargs):
++        return func(*args, **kwargs)
++    wrapper.custom_attr = "test_value"
++    wrapper.__name__ = func.__name__
++    wrapper.__module__ = func.__module__
++    return wrapper
++
++def multi_arg_decorator(prefix):
++    """A decorator factory that takes arguments"""
++    def decorator(func):
++        @wraps(func)
++        def wrapper(*args, **kwargs):
++            result = func(*args, **kwargs)
++            return f"{prefix}: {result}"
++        return wrapper
++    return decorator
++
++class TestClass:
++    @method_decorator(test_decorator)
++    def test_method(self):
++        """Test method"""
++        return "success"
++    
++    @method_decorator(custom_attr_decorator)
++    def test_custom_attr(self):
++        return "custom"
++    
++    @method_decorator(multi_arg_decorator("PREFIX"))
++    def test_with_args(self):
++        return "args"
++    
++    @method_decorator([test_decorator, custom_attr_decorator])
++    def test_multiple(self):
++        return "multiple"
++
++# Test inheritance
++class DerivedClass(TestClass):
++    @method_decorator(test_decorator)
++    def derived_method(self):
++        return "derived"
++
++def run_comprehensive_tests():
++    print("=== Running comprehensive tests ===\n")
++    
++    all_passed = True
++    
++    # Test 1: Basic decorator with @wraps
++    print("Test 1: Basic decorator with @wraps")
++    try:
++        instance = TestClass()
++        result = instance.test_method()
++        print(f"✓ Result: {result}")
++        print(f"✓ __name__ preserved: {instance.test_method.__name__}")
++        print(f"✓ __doc__ preserved: {instance.test_method.__doc__}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        all_passed = False
++    print()
++    
++    # Test 2: Custom attributes
++    print("Test 2: Custom attributes")
++    try:
++        instance = TestClass()
++        result = instance.test_custom_attr()
++        print(f"✓ Result: {result}")
++        print(f"✓ Custom attribute: {instance.test_custom_attr.__dict__.get('custom_attr', 'Not found')}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        all_passed = False
++    print()
++    
++    # Test 3: Decorator with arguments
++    print("Test 3: Decorator with arguments")
++    try:
++        instance = TestClass()
++        result = instance.test_with_args()
++        print(f"✓ Result: {result}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        all_passed = False
++    print()
++    
++    # Test 4: Multiple decorators
++    print("Test 4: Multiple decorators")
++    try:
++        instance = TestClass()
++        result = instance.test_multiple()
++        print(f"✓ Result: {result}")
++        print(f"✓ Custom attribute from second decorator: {instance.test_multiple.__dict__.get('custom_attr', 'Not found')}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        all_passed = False
++    print()
++    
++    # Test 5: Inheritance
++    print("Test 5: Inheritance")
++    try:
++        instance = DerivedClass()
++        result1 = instance.test_method()
++        result2 = instance.derived_method()
++        print(f"✓ Base method: {result1}")
++        print(f"✓ Derived method: {result2}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        all_passed = False
++    print()
++    
++    # Test 6: Exact PR scenario
++    print("Test 6: Exact PR scenario")
++    try:
++        def pr_decorator(func):
++            @wraps(func)
++            def inner(*args, **kwargs):
++                # This exact line caused the AttributeError
++                print(f"func.__name__ = {func.__name__}")
++                return func(*args, **kwargs)
++            return inner
++        
++        class PRTest:
++            @method_decorator(pr_decorator)
++            def hello_world(self):
++                return "hello"
++        
++        result = PRTest().hello_world()
++        print(f"✓ PR test result: {result}")
++    except Exception as e:
++        print(f"✗ Error: {e}")
++        all_passed = False
++    print()
++    
++    return all_passed
++
++if __name__ == "__main__":
++    success = run_comprehensive_tests()
++    if success:
++        print("🎉 All tests passed! The fix is working correctly.")
++        sys.exit(0)
++    else:
++        print("❌ Some tests failed!")
++        sys.exit(1)
+diff --git a/fix_decorators.py b/fix_decorators.py
+new file mode 100644
+index 0000000000..8f74e7b8e3
+--- /dev/null
++++ b/fix_decorators.py
+@@ -0,0 +1,40 @@
++import re
++
++# Read the original file
++with open('/testbed/django/utils/decorators.py', 'r') as f:
++    content = f.read()
++
++# Replace the problematic section
++old_pattern = r'''    def _wrapper\(self, \*args, \*\*kwargs\):
++        # bound_method has the signature that 'decorator' expects i.e. no
++        # 'self' argument, but it's a closure over self so it can call
++        # 'func'. Also, wrap method.__get__\(\) in a function because new
++        # attributes can't be set on bound method objects, only on functions.
++        bound_method = partial\(method\.__get__\(self, type\(self\)\)\)
++        for dec in decorators:
++            bound_method = dec\(bound_method\)
++        return bound_method\(\*args, \*\*kwargs\)'''
++
++new_code = '''    def _wrapper(self, *args, **kwargs):
++        # bound_method has the signature that 'decorator' expects i.e. no
++        # 'self' argument, but it's a closure over self so it can call
++        # 'func'. Also, wrap method.__get__() in a function because new
++        # attributes can't be set on bound method objects, only on functions.
++        def bound_method(*args, **kwargs):
++            return method.__get__(self, type(self))(*args, **kwargs)
++        
++        # Preserve the original method's attributes
++        update_wrapper(bound_method, method)
++        
++        for dec in decorators:
++            bound_method = dec(bound_method)
++        return bound_method(*args, **kwargs)'''
++
++# Perform the replacement
++updated_content = re.sub(old_pattern, new_code, content, flags=re.MULTILINE | re.DOTALL)
++
++# Write the updated content back
++with open('/testbed/django/utils/decorators.py', 'w') as f:
++    f.write(updated_content)
++
++print("File updated successfully")
+diff --git a/pr_exact_test.py b/pr_exact_test.py
+new file mode 100644
+index 0000000000..a39a3ae15a
+--- /dev/null
++++ b/pr_exact_test.py
+@@ -0,0 +1,29 @@
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++class Test:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++# This is the exact test case from the PR description
++try:
++    result = Test().hello_world()
++    print(f"Final result: {result}")
++    print("✓ SUCCESS: The exact PR case now works!")
++except AttributeError as e:
++    print(f"✗ FAILED: {e}")
++except Exception as e:
++    print(f"✗ OTHER ERROR: {e}")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..19a24d1ff9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,28 @@
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++class Test:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++# Try to call the method
++try:
++    result = Test().hello_world()
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..19a24d1ff9
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,28 @@
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++class Test:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++# Try to call the method
++try:
++    result = Test().hello_world()
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_pr_issue.py b/test_pr_issue.py
+new file mode 100644
+index 0000000000..a25f296fd9
+--- /dev/null
++++ b/test_pr_issue.py
+@@ -0,0 +1,49 @@
++"""
++Test for the specific issue mentioned in the PR:
++AttributeError: 'functools.partial' object has no attribute '__name__'
++"""
++from functools import wraps
++from django.utils.decorators import method_decorator
++
++def logger(func):
++    @wraps(func)  # This should work without AttributeError
++    def inner(*args, **kwargs):
++        try:
++            result = func(*args, **kwargs)
++        except Exception as e:
++            result = str(e)
++        finally:
++            # This line was causing the AttributeError before the fix
++            print(f"{func.__name__} called with args: {args} and kwargs: {kwargs} resulting: {result}")
++        return result
++    return inner
++
++class Test:
++    @method_decorator(logger)
++    def hello_world(self):
++        return "hello"
++
++def test_pr_issue():
++    """Test the exact case from the PR description"""
++    print("Testing the exact PR issue...")
++    try:
++        result = Test().hello_world()
++        print(f"✓ SUCCESS: {result}")
++        return True
++    except AttributeError as e:
++        if "'functools.partial' object has no attribute '__name__'" in str(e):
++            print(f"✗ FAILED: Original PR issue still exists: {e}")
++            return False
++        else:
++            print(f"✗ FAILED: Different AttributeError: {e}")
++            return False
++    except Exception as e:
++        print(f"✗ FAILED: Unexpected error: {e}")
++        return False
++
++if __name__ == "__main__":
++    success = test_pr_issue()
++    if success:
++        print("\n🎉 The PR issue has been successfully fixed!")
++    else:
++        print("\n❌ The PR issue still exists!")

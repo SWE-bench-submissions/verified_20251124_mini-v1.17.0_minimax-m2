@@ -1,0 +1,688 @@
+diff --git a/debug_detailed.py b/debug_detailed.py
+new file mode 100644
+index 000000000..b67ecbb34
+--- /dev/null
++++ b/debug_detailed.py
+@@ -0,0 +1,57 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++# Create model with copy_X=False
++model = LassoLarsIC(copy_X=False)
++print(f"Model copy_X attribute: {model.copy_X}")
++
++# Make a copy of X to check if it gets modified
++X_copy = X.copy()
++
++print(f"X before fit: {X[0, 0]}")
++
++# Let's monkey patch to see what happens inside
++original_preprocess_data = None
++original_lars_path = None
++
++def debug_preprocess_data(X, y, fit_intercept, normalize, copy):
++    print(f"_preprocess_data called with copy={copy}")
++    result = original_preprocess_data(X, y, fit_intercept, normalize, copy)
++    print(f"X after _preprocess_data: {X[0, 0]}")
++    return result
++
++def debug_lars_path(X, y, Gram, copy_X, **kwargs):
++    print(f"lars_path called with copy_X={copy_X}")
++    print(f"X before lars_path: {X[0, 0]}")
++    result = original_lars_path(X, y, Gram=Gram, copy_X=copy_X, **kwargs)
++    print(f"X after lars_path: {X[0, 0]}")
++    return result
++
++# Monkey patch for debugging
++from sklearn.linear_model import base, least_angle
++original_preprocess_data = base._preprocess_data
++original_lars_path = least_angle.lars_path
++
++base._preprocess_data = debug_preprocess_data
++least_angle.lars_path = debug_lars_path
++
++# Fit the model
++model.fit(X, y)
++
++# Restore original functions
++base._preprocess_data = original_preprocess_data
++least_angle.lars_path = original_lars_path
++
++print(f"X after fit: {X[0, 0]}")
++
++# Check if X was modified
++if np.array_equal(X, X_copy):
++    print("SUCCESS: X was not modified (copy_X=False respected)")
++else:
++    print("FAIL: X was modified (copy_X=False NOT respected)")
++    print(f"Difference: {np.sum(np.abs(X - X_copy))}")
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 000000000..c48d72738
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,31 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++# Test the issue: copy_X=False in constructor should be respected
++print("Testing LassoLarsIC copy_X behavior...")
++
++# Create model with copy_X=False
++model = LassoLarsIC(copy_X=False)
++print(f"Model copy_X attribute: {model.copy_X}")
++
++# Make a copy of X to check if it gets modified
++X_copy = X.copy()
++
++print(f"X before fit: {X[0, 0]}")
++
++# Fit the model - this should NOT modify X if copy_X=False is respected
++model.fit(X, y)
++
++print(f"X after fit: {X[0, 0]}")
++
++# Check if X was modified
++if np.array_equal(X, X_copy):
++    print("SUCCESS: X was not modified (copy_X=False respected)")
++else:
++    print("FAIL: X was modified (copy_X=False NOT respected)")
++    print(f"Difference: {np.sum(np.abs(X - X_copy))}")
+diff --git a/demonstrate_fix.py b/demonstrate_fix.py
+new file mode 100644
+index 000000000..e538a7f06
+--- /dev/null
++++ b/demonstrate_fix.py
+@@ -0,0 +1,81 @@
++"""
++Demonstration of the LassoLarsIC copy_X fix.
++
++This script shows the before/after behavior to illustrate the fix.
++"""
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++def demonstrate_fix():
++    """Demonstrate that the copy_X issue has been fixed."""
++    
++    print("=" * 60)
++    print("LassoLarsIC copy_X Fix Demonstration")
++    print("=" * 60)
++    
++    # Create some sample data
++    np.random.seed(42)
++    X = np.random.randn(100, 5)
++    y = np.random.randn(100)
++    
++    print("\nPROBLEM (before fix):")
++    print("When user sets copy_X=False in constructor, it was silently ignored")
++    print("because fit() method had copy_X=True as default parameter.")
++    
++    print("\nSOLUTION (after fix):")
++    print("fit() method now uses copy_X=None as default and respects")
++    print("the instance's copy_X attribute when no explicit value is provided.")
++    
++    print("\n" + "-" * 40)
++    print("DEMONSTRATION:")
++    print("-" * 40)
++    
++    # Scenario 1: User wants copy_X=False and sets it in constructor
++    print("\nScenario 1: User sets copy_X=False in constructor")
++    print("Expected: X should be modified (copy_X=False respected)")
++    
++    model1 = LassoLarsIC(copy_X=False)
++    X_copy1 = X.copy()
++    model1.fit(X, y)  # No explicit copy_X parameter
++    
++    if np.array_equal(X, X_copy1):
++        print("FAIL: X was not modified (copy_X=False NOT respected)")
++    else:
++        print("SUCCESS: X was modified (copy_X=False respected)")
++    
++    # Scenario 2: User wants copy_X=True and sets it in constructor
++    print("\nScenario 2: User sets copy_X=True in constructor")
++    print("Expected: X should NOT be modified (copy_X=True respected)")
++    
++    model2 = LassoLarsIC(copy_X=True)
++    X_copy2 = X.copy()
++    model2.fit(X, y)  # No explicit copy_X parameter
++    
++    if np.array_equal(X, X_copy2):
++        print("SUCCESS: X was not modified (copy_X=True respected)")
++    else:
++        print("FAIL: X was modified (copy_X=True NOT respected)")
++    
++    # Scenario 3: User wants to override constructor setting with explicit parameter
++    print("\nScenario 3: User overrides constructor setting with explicit parameter")
++    print("Expected: Explicit parameter should override constructor setting")
++    
++    model3 = LassoLarsIC(copy_X=False)  # Constructor says False
++    X_copy3 = X.copy()
++    model3.fit(X, y, copy_X=True)  # But fit says True
++    
++    if np.array_equal(X, X_copy3):
++        print("SUCCESS: Explicit copy_X=True overrode constructor copy_X=False")
++    else:
++        print("FAIL: Explicit parameter did not override constructor setting")
++    
++    print("\n" + "=" * 60)
++    print("CONCLUSION:")
++    print("The fix allows users to:")
++    print("1. Set copy_X in constructor and have it respected")
++    print("2. Override constructor setting with explicit fit parameter")
++    print("3. Maintain backward compatibility with existing code")
++    print("=" * 60)
++
++if __name__ == "__main__":
++    demonstrate_fix()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..cf45dd4b2
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,38 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++# Test the issue: copy_X=False in constructor should be respected
++print("Testing LassoLarsIC copy_X behavior...")
++
++# Create model with copy_X=False
++model = LassoLarsIC(copy_X=False)
++print(f"Model copy_X attribute: {model.copy_X}")
++
++# Make a copy of X to check if it gets modified
++X_copy = X.copy()
++
++# Fit the model - this should NOT modify X if copy_X=False is respected
++model.fit(X, y)
++
++# Check if X was modified
++if np.array_equal(X, X_copy):
++    print("SUCCESS: X was not modified (copy_X=False respected)")
++else:
++    print("FAIL: X was modified (copy_X=False NOT respected)")
++
++# Now test with copy_X=True
++model_true = LassoLarsIC(copy_X=True)
++print(f"\nModel copy_X attribute: {model_true.copy_X}")
++
++X_copy2 = X.copy()
++model_true.fit(X, y)
++
++if np.array_equal(X, X_copy2):
++    print("SUCCESS: X was not modified (copy_X=True)")
++else:
++    print("FAIL: X was modified (copy_X=True)")
+diff --git a/sklearn/linear_model/least_angle.py b/sklearn/linear_model/least_angle.py
+index 03b34a0dc..b34fcfc98 100644
+--- a/sklearn/linear_model/least_angle.py
++++ b/sklearn/linear_model/least_angle.py
+@@ -1479,7 +1479,7 @@ class LassoLarsIC(LassoLars):
+         self.eps = eps
+         self.fit_path = True
+ 
+-    def fit(self, X, y, copy_X=True):
++    def fit(self, X, y, copy_X=None):
+         """Fit the model using X, y as training data.
+ 
+         Parameters
+@@ -1490,18 +1490,20 @@ class LassoLarsIC(LassoLars):
+         y : array-like, shape (n_samples,)
+             target values. Will be cast to X's dtype if necessary
+ 
+-        copy_X : boolean, optional, default True
++        copy_X : boolean, optional, default None
+             If ``True``, X will be copied; else, it may be overwritten.
+-
+-        Returns
++            If ``None`` (default), the instance's copy_X attribute will be used.
+         -------
++        Returns
+         self : object
+             returns an instance of self.
+         """
+         X, y = check_X_y(X, y, y_numeric=True)
+-
++        # Use instance copy_X if not explicitly provided
++        if copy_X is None:
++            copy_X = self.copy_X
+         X, y, Xmean, ymean, Xstd = LinearModel._preprocess_data(
+-            X, y, self.fit_intercept, self.normalize, self.copy_X)
++            X, y, self.fit_intercept, self.normalize, copy_X)
+         max_iter = self.max_iter
+ 
+         Gram = self.precompute
+diff --git a/test_backward_compatibility.py b/test_backward_compatibility.py
+new file mode 100644
+index 000000000..16b4bf1f5
+--- /dev/null
++++ b/test_backward_compatibility.py
+@@ -0,0 +1,50 @@
++"""
++Test backward compatibility of the LassoLarsIC copy_X fix.
++
++This test ensures that existing code that passes copy_X to fit() still works.
++"""
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++def test_backward_compatibility():
++    """Test that existing code patterns still work."""
++    
++    # Create some sample data
++    np.random.seed(42)
++    X = np.random.randn(100, 5)
++    y = np.random.randn(100)
++    
++    # Old pattern: pass copy_X=True to fit method (this was the only way to avoid copying)
++    print("Testing backward compatibility: old pattern with copy_X=True in fit")
++    model1 = LassoLarsIC()  # Uses default copy_X=True
++    X_copy1 = X.copy()
++    model1.fit(X, y, copy_X=True)  # Explicit copy_X=True in fit
++    
++    # Should work and not modify X
++    assert np.array_equal(X, X_copy1), "Backward compatibility broken: X was modified"
++    print("PASS: Backward compatibility maintained for copy_X=True in fit")
++    
++    # Old pattern: pass copy_X=False to fit method (explicit overwrites default)
++    print("\nTesting backward compatibility: old pattern with copy_X=False in fit")
++    model2 = LassoLarsIC()  # Uses default copy_X=True
++    X_copy2 = X.copy()
++    model2.fit(X, y, copy_X=False)  # Explicit copy_X=False in fit
++    
++    # Should work and modify X
++    assert not np.array_equal(X, X_copy2), "Backward compatibility broken: X was not modified"
++    print("PASS: Backward compatibility maintained for copy_X=False in fit")
++    
++    # New pattern: set copy_X=False in constructor and don't pass to fit
++    print("\nTesting new pattern: copy_X=False in constructor only")
++    model3 = LassoLarsIC(copy_X=False)
++    X_copy3 = X.copy()
++    model3.fit(X, y)  # No explicit copy_X parameter
++    
++    # Should work and modify X (respecting instance copy_X=False)
++    assert not np.array_equal(X, X_copy3), "New pattern broken: X was not modified"
++    print("PASS: New pattern works correctly")
++    
++    print("\nBackward compatibility test passed!")
++
++if __name__ == "__main__":
++    test_backward_compatibility()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..2c1f26508
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,51 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++print("Testing LassoLarsIC copy_X behavior comprehensively...")
++
++# Test 1: Instance copy_X=False, no parameter in fit
++print("\n=== Test 1: Instance copy_X=False, no parameter in fit ===")
++model1 = LassoLarsIC(copy_X=False)
++X_copy1 = X.copy()
++model1.fit(X, y)
++result1 = np.array_equal(X, X_copy1)
++print(f"X modified: {not result1} (Expected: True - should be modified when copy_X=False)")
++print(f"SUCCESS: {'PASS' if not result1 else 'UNEXPECTED PASS'}")
++
++# Test 2: Instance copy_X=True, no parameter in fit  
++print("\n=== Test 2: Instance copy_X=True, no parameter in fit ===")
++model2 = LassoLarsIC(copy_X=True)
++X_copy2 = X.copy()
++model2.fit(X, y)
++result2 = np.array_equal(X, X_copy2)
++print(f"X modified: {not result2} (Expected: False - should NOT be modified when copy_X=True)")
++print(f"SUCCESS: {'PASS' if result2 else 'UNEXPECTED FAIL'}")
++
++# Test 3: Instance copy_X=False, explicit copy_X=True in fit
++print("\n=== Test 3: Instance copy_X=False, explicit copy_X=True in fit ===")
++model3 = LassoLarsIC(copy_X=False)
++X_copy3 = X.copy()
++model3.fit(X, y, copy_X=True)
++result3 = np.array_equal(X, X_copy3)
++print(f"X modified: {not result3} (Expected: False - explicit copy_X=True should override)")
++print(f"SUCCESS: {'PASS' if result3 else 'UNEXPECTED FAIL'}")
++
++# Test 4: Instance copy_X=True, explicit copy_X=False in fit
++print("\n=== Test 4: Instance copy_X=True, explicit copy_X=False in fit ===")
++model4 = LassoLarsIC(copy_X=True)
++X_copy4 = X.copy()
++model4.fit(X, y, copy_X=False)
++result4 = np.array_equal(X, X_copy4)
++print(f"X modified: {not result4} (Expected: True - explicit copy_X=False should override)")
++print(f"SUCCESS: {'PASS' if not result4 else 'UNEXPECTED PASS'}")
++
++print("\n=== Summary ===")
++print("The fix allows:")
++print("1. Instance copy_X attribute to be respected when no explicit parameter is passed to fit")
++print("2. Explicit copy_X parameter in fit to override the instance attribute")
++print("3. Backward compatibility - existing code will continue to work")
+diff --git a/test_copy_x_fix.py b/test_copy_x_fix.py
+new file mode 100644
+index 000000000..87d6d9c0c
+--- /dev/null
++++ b/test_copy_x_fix.py
+@@ -0,0 +1,74 @@
++"""
++Test to verify that the LassoLarsIC copy_X issue is fixed.
++
++This test addresses the issue described in the PR:
++- LassoLarsIC accepted a copy_X parameter in __init__
++- But also had a copy_X parameter in fit() that defaulted to True
++- This meant that the instance copy_X setting was silently ignored
++
++The fix makes fit() use copy_X=None as default and only uses the instance
++copy_X attribute when no explicit value is provided.
++"""
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++def test_lasso_lars_ic_copy_x_behavior():
++    """Test that LassoLarsIC copy_X behaves correctly."""
++    
++    # Create some sample data
++    np.random.seed(42)
++    X = np.random.randn(100, 5)
++    y = np.random.randn(100)
++    
++    # Test 1: Instance copy_X=False should be respected when no explicit parameter in fit
++    print("Test 1: Instance copy_X=False respected")
++    model1 = LassoLarsIC(copy_X=False)
++    assert model1.copy_X == False
++    
++    X_copy = X.copy()
++    model1.fit(X, y)  # No explicit copy_X parameter
++    
++    # With copy_X=False, X should be modified during preprocessing (centering/normalization)
++    assert not np.array_equal(X, X_copy), "X should be modified when copy_X=False"
++    print("PASS: X was modified as expected when copy_X=False")
++    
++    # Test 2: Instance copy_X=True should be respected when no explicit parameter in fit
++    print("\nTest 2: Instance copy_X=True respected")
++    model2 = LassoLarsIC(copy_X=True)
++    assert model2.copy_X == True
++    
++    X_copy2 = X.copy()
++    model2.fit(X, y)  # No explicit copy_X parameter
++    
++    # With copy_X=True, X should not be modified
++    assert np.array_equal(X, X_copy2), "X should not be modified when copy_X=True"
++    print("PASS: X was not modified as expected when copy_X=True")
++    
++    # Test 3: Explicit copy_X=True in fit should override instance copy_X=False
++    print("\nTest 3: Explicit copy_X=True overrides instance copy_X=False")
++    model3 = LassoLarsIC(copy_X=False)
++    assert model3.copy_X == False
++    
++    X_copy3 = X.copy()
++    model3.fit(X, y, copy_X=True)  # Explicit copy_X=True
++    
++    # Explicit copy_X=True should override instance copy_X=False
++    assert np.array_equal(X, X_copy3), "X should not be modified when explicit copy_X=True"
++    print("PASS: Explicit copy_X=True overrode instance copy_X=False")
++    
++    # Test 4: Explicit copy_X=False in fit should override instance copy_X=True
++    print("\nTest 4: Explicit copy_X=False overrides instance copy_X=True")
++    model4 = LassoLarsIC(copy_X=True)
++    assert model4.copy_X == True
++    
++    X_copy4 = X.copy()
++    model4.fit(X, y, copy_X=False)  # Explicit copy_X=False
++    
++    # Explicit copy_X=False should override instance copy_X=True
++    assert not np.array_equal(X, X_copy4), "X should be modified when explicit copy_X=False"
++    print("PASS: Explicit copy_X=False overrode instance copy_X=True")
++    
++    print("\nAll tests passed! The copy_X issue has been fixed.")
++
++if __name__ == "__main__":
++    test_lasso_lars_ic_copy_x_behavior()
+diff --git a/test_debug_calls.py b/test_debug_calls.py
+new file mode 100644
+index 000000000..b1bb2cc1f
+--- /dev/null
++++ b/test_debug_calls.py
+@@ -0,0 +1,45 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++print("Debugging the actual function calls...")
++
++# Test the fix: check if instance copy_X is respected when no explicit parameter is passed
++model_false = LassoLarsIC(copy_X=False)
++
++# Let's add some debugging to see what values are being used
++def debug_fit(self, X, y, copy_X=None):
++    print(f"fit called with copy_X={copy_X}")
++    print(f"self.copy_X={self.copy_X}")
++    
++    # Use instance copy_X if not explicitly provided
++    if copy_X is None:
++        copy_X = self.copy_X
++        print(f"Using instance copy_X: {copy_X}")
++    else:
++        print(f"Using explicit copy_X: {copy_X}")
++    
++    # Call the original fit method logic
++    from sklearn.utils.validation import check_X_y
++    X, y = check_X_y(X, y, y_numeric=True)
++    
++    from sklearn.linear_model.base import LinearModel
++    print(f"Calling _preprocess_data with copy_X={copy_X}")
++    X, y, Xmean, ymean, Xstd = LinearModel._preprocess_data(
++        X, y, self.fit_intercept, self.normalize, copy_X)
++    
++    print(f"After _preprocess_data, X[0,0]={X[0,0]}")
++    
++    # Rest of the fit method would go here...
++    return model_false
++
++# Monkey patch the fit method
++import types
++model_false.fit = types.MethodType(debug_fit, model_false)
++
++print("=== Testing copy_X=False in constructor ===")
++result = model_false.fit(X, y)
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..78e3f8484
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,61 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++print("Testing LassoLarsIC copy_X fix...")
++
++# Test 1: copy_X=False in constructor should be respected
++print("\n=== Test 1: copy_X=False in constructor ===")
++model = LassoLarsIC(copy_X=False)
++print(f"Model copy_X attribute: {model.copy_X}")
++
++X_copy = X.copy()
++model.fit(X, y)  # No explicit copy_X parameter
++
++if np.array_equal(X, X_copy):
++    print("SUCCESS: X was not modified (copy_X=False respected)")
++else:
++    print("FAIL: X was modified (copy_X=False NOT respected)")
++
++# Test 2: copy_X=True in constructor should work
++print("\n=== Test 2: copy_X=True in constructor ===")
++model_true = LassoLarsIC(copy_X=True)
++print(f"Model copy_X attribute: {model_true.copy_X}")
++
++X_copy2 = X.copy()
++model_true.fit(X, y)  # No explicit copy_X parameter
++
++if np.array_equal(X, X_copy2):
++    print("SUCCESS: X was not modified (copy_X=True respected)")
++else:
++    print("FAIL: X was modified (copy_X=True NOT respected)")
++
++# Test 3: Explicit copy_X=True in fit should override copy_X=False in constructor
++print("\n=== Test 3: Explicit copy_X=True in fit overrides constructor ===")
++model_false = LassoLarsIC(copy_X=False)
++print(f"Model copy_X attribute: {model_false.copy_X}")
++
++X_copy3 = X.copy()
++model_false.fit(X, y, copy_X=True)  # Explicit copy_X=True
++
++if np.array_equal(X, X_copy3):
++    print("SUCCESS: X was not modified (explicit copy_X=True respected)")
++else:
++    print("FAIL: X was modified (explicit copy_X=True NOT respected)")
++
++# Test 4: Explicit copy_X=False in fit should override copy_X=True in constructor
++print("\n=== Test 4: Explicit copy_X=False in fit overrides constructor ===")
++model_true2 = LassoLarsIC(copy_X=True)
++print(f"Model copy_X attribute: {model_true2.copy_X}")
++
++X_copy4 = X.copy()
++model_true2.fit(X, y, copy_X=False)  # Explicit copy_X=False
++
++if np.array_equal(X, X_copy4):
++    print("SUCCESS: X was not modified (explicit copy_X=False respected)")
++else:
++    print("FAIL: X was modified (explicit copy_X=False NOT respected)")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 000000000..1225583cb
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,39 @@
++import numpy as np
++from sklearn.linear_model import LassoLarsIC
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++print("Verifying that the fix works correctly...")
++
++# Test the fix: check if instance copy_X is respected when no explicit parameter is passed
++model_false = LassoLarsIC(copy_X=False)
++model_true = LassoLarsIC(copy_X=True)
++
++# Let's add some debugging to see what values are being used
++original_preprocess_data = None
++
++def debug_preprocess_data(X, y, fit_intercept, normalize, copy):
++    print(f"_preprocess_data called with copy={copy}")
++    result = original_preprocess_data(X, y, fit_intercept, normalize, copy)
++    return result
++
++from sklearn.linear_model import base
++original_preprocess_data = base._preprocess_data
++base._preprocess_data = debug_preprocess_data
++
++print("\n=== Testing copy_X=False in constructor ===")
++model_false.fit(X, y)
++
++print("\n=== Testing copy_X=True in constructor ===") 
++model_true.fit(X, y)
++
++base._preprocess_data = original_preprocess_data
++
++print("\n=== Testing explicit copy_X=True in fit ===")
++model_false.fit(X, y, copy_X=True)
++
++print("\n=== Testing explicit copy_X=False in fit ===")
++model_true.fit(X, y, copy_X=False)
+diff --git a/test_lasso_behavior.py b/test_lasso_behavior.py
+new file mode 100644
+index 000000000..2f76ff956
+--- /dev/null
++++ b/test_lasso_behavior.py
+@@ -0,0 +1,23 @@
++import numpy as np
++from sklearn.linear_model import Lasso
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++print("Testing Lasso copy_X behavior to understand expected behavior...")
++
++# Test Lasso with copy_X=False
++lasso = Lasso(copy_X=False)
++X_copy = X.copy()
++lasso.fit(X, y)
++print(f"Lasso with copy_X=False: X modified = {not np.array_equal(X, X_copy)}")
++print(f"X[0,0] before: {X_copy[0,0]}, after: {X[0,0]}")
++
++# Test Lasso with copy_X=True
++lasso_true = Lasso(copy_X=True)
++X_copy2 = X.copy()
++lasso_true.fit(X, y)
++print(f"Lasso with copy_X=True: X modified = {not np.array_equal(X, X_copy2)}")
++print(f"X[0,0] before: {X_copy2[0,0]}, after: {X[0,0]}")
+diff --git a/test_other_models.py b/test_other_models.py
+new file mode 100644
+index 000000000..8a1a4cb55
+--- /dev/null
++++ b/test_other_models.py
+@@ -0,0 +1,27 @@
++import numpy as np
++from sklearn.linear_model import Lasso, Ridge, LinearRegression
++
++# Create some sample data
++np.random.seed(42)
++X = np.random.randn(100, 5)
++y = np.random.randn(100)
++
++print("Testing copy_X behavior in other linear models:")
++
++# Test Lasso
++lasso = Lasso(copy_X=False)
++X_copy = X.copy()
++lasso.fit(X, y)
++print(f"Lasso with copy_X=False: X modified = {not np.array_equal(X, X_copy)}")
++
++# Test Ridge
++ridge = Ridge(copy_X=False)
++X_copy = X.copy()
++ridge.fit(X, y)
++print(f"Ridge with copy_X=False: X modified = {not np.array_equal(X, X_copy)}")
++
++# Test LinearRegression
++lr = LinearRegression(copy_X=False)
++X_copy = X.copy()
++lr.fit(X, y)
++print(f"LinearRegression with copy_X=False: X modified = {not np.array_equal(X, X_copy)}")

@@ -1,0 +1,382 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index d157c291ef..fadac848d0 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -83,7 +83,7 @@ def model_to_dict(instance, fields=None, exclude=None):
+     for f in chain(opts.concrete_fields, opts.private_fields, opts.many_to_many):
+         if not getattr(f, 'editable', False):
+             continue
+-        if fields and f.name not in fields:
++        if fields is not None and f.name not in fields:
+             continue
+         if exclude and f.name in exclude:
+             continue
+@@ -431,7 +431,7 @@ class BaseModelForm(BaseForm):
+         for f in chain(opts.many_to_many, opts.private_fields):
+             if not hasattr(f, 'save_form_data'):
+                 continue
+-            if fields and f.name not in fields:
++            if fields is not None and f.name not in fields:
+                 continue
+             if exclude and f.name in exclude:
+                 continue
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..8d4f7d49fa
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python
++"""
++Comprehensive test script to verify the model_to_dict fix
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms.models import model_to_dict
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    age = models.IntegerField()
++    active = models.BooleanField(default=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table in the database
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create a test instance
++instance = TestModel(name="John", email="john@example.com", age=25, active=True)
++
++print("Comprehensive test of model_to_dict fix:")
++print("="*60)
++
++# Test 1: fields=None (should return all fields)
++result = model_to_dict(instance, fields=None)
++print(f"1. fields=None: {result}")
++assert len(result) == 5  # id, name, email, age, active
++assert 'name' in result and 'email' in result and 'age' in result and 'active' in result
++print("   PASSED")
++
++# Test 2: fields=[] (should return empty dict)
++result = model_to_dict(instance, fields=[])
++print(f"2. fields=[]: {result}")
++assert result == {}
++assert len(result) == 0
++print("   PASSED")
++
++# Test 3: fields=['name'] (should return only name)
++result = model_to_dict(instance, fields=['name'])
++print(f"3. fields=['name']: {result}")
++assert result == {'name': 'John'}
++assert len(result) == 1
++print("   PASSED")
++
++# Test 4: fields=['name', 'age'] (should return name and age)
++result = model_to_dict(instance, fields=['name', 'age'])
++print(f"4. fields=['name', 'age']: {result}")
++assert result == {'name': 'John', 'age': 25}
++assert len(result) == 2
++print("   PASSED")
++
++# Test 5: exclude=['email'] (should exclude email)
++result = model_to_dict(instance, exclude=['email'])
++print(f"5. exclude=['email']: {result}")
++assert 'email' not in result
++assert 'name' in result and 'age' in result and 'active' in result
++print("   PASSED")
++
++# Test 6: fields=['name'], exclude=['name'] (exclude takes precedence)
++result = model_to_dict(instance, fields=['name'], exclude=['name'])
++print(f"6. fields=['name'], exclude=['name']: {result}")
++assert result == {}
++assert len(result) == 0
++print("   PASSED")
++
++# Test 7: fields=[], exclude=['email'] (should still be empty)
++result = model_to_dict(instance, fields=[], exclude=['email'])
++print(f"7. fields=[], exclude=['email']: {result}")
++assert result == {}
++assert len(result) == 0
++print("   PASSED")
++
++# Test 8: fields=['nonexistent'] (should return empty)
++result = model_to_dict(instance, fields=['nonexistent'])
++print(f"8. fields=['nonexistent']: {result}")
++assert result == {}
++assert len(result) == 0
++print("   PASSED")
++
++# Test 9: Test with falsy values that are not None
++result = model_to_dict(instance, fields=[])
++print(f"9. Test falsy values: fields=[] -> {result}")
++assert result == {}
++print("   PASSED")
++
++print("\n" + "="*60)
++print("ALL TESTS PASSED! The fix works correctly.")
++print("="*60)
+diff --git a/test_exclude_edge_cases.py b/test_exclude_edge_cases.py
+new file mode 100644
+index 0000000000..38508d967c
+--- /dev/null
++++ b/test_exclude_edge_cases.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++"""
++Test edge cases with exclude parameter
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms.models import model_to_dict
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    age = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table in the database
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create a test instance
++instance = TestModel(name="John", email="john@example.com", age=25)
++
++print("Testing exclude parameter edge cases:")
++print("="*50)
++
++# Test 1: fields=[], exclude=['email'] - should still be empty
++result = model_to_dict(instance, fields=[], exclude=['email'])
++print(f"fields=[], exclude=['email']: {result}")
++assert result == {}
++print("SUCCESS: fields=[], exclude=['email'] returns empty dict")
++
++# Test 2: fields=None, exclude=[] - should return all fields
++result = model_to_dict(instance, fields=None, exclude=[])
++print(f"fields=None, exclude=[]: {len(result)} fields")
++assert len(result) > 0
++print("SUCCESS: fields=None, exclude=[] returns all fields")
++
++# Test 3: fields=[], exclude=[] - should return empty dict
++result = model_to_dict(instance, fields=[], exclude=[])
++print(f"fields=[], exclude=[]: {result}")
++assert result == {}
++print("SUCCESS: fields=[], exclude=[] returns empty dict")
++
++print("\nAll exclude edge case tests passed!")
+diff --git a/test_model_to_dict.py b/test_model_to_dict.py
+new file mode 100644
+index 0000000000..09c732b997
+--- /dev/null
++++ b/test_model_to_dict.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python
++"""
++Test script to reproduce the model_to_dict issue with empty fields list
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms.models import model_to_dict
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    age = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table in the database
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create a test instance
++instance = TestModel(name="John", email="john@example.com", age=25)
++
++print("Testing model_to_dict behavior:")
++print("="*50)
++
++# Test 1: fields=None (should return all fields)
++result_all = model_to_dict(instance, fields=None)
++print(f"fields=None: {result_all}")
++print(f"Number of fields: {len(result_all)}")
++
++# Test 2: fields=[] (should return empty dict, but currently returns all fields)
++result_empty = model_to_dict(instance, fields=[])
++print(f"fields=[]: {result_empty}")
++print(f"Number of fields: {len(result_empty)}")
++
++# Test 3: fields=['name'] (should return only name field)
++result_partial = model_to_dict(instance, fields=['name'])
++print(f"fields=['name']: {result_partial}")
++print(f"Number of fields: {len(result_partial)}")
++
++print("\nIssue demonstration:")
++print(f"Expected for fields=[]: {{}} (empty dict)")
++print(f"Actual for fields=[]: {result_empty}")
++print(f"Issue exists: {len(result_empty) > 0}")
+diff --git a/test_pr_fix.py b/test_pr_fix.py
+new file mode 100644
+index 0000000000..e9fe3faab5
+--- /dev/null
++++ b/test_pr_fix.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python
++"""
++Test to verify the specific PR fix for model_to_dict with empty fields list
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.forms.models import model_to_dict
++
++# Create a simple test model
++class TestModel(models.Model):
++    name = models.CharField(max_length=100)
++    email = models.EmailField()
++    age = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table in the database
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Create a test instance
++instance = TestModel(name="John", email="john@example.com", age=25)
++
++print("Testing the specific PR fix:")
++print("="*50)
++
++# This is the exact case mentioned in the PR description
++result = model_to_dict(instance, fields=[])
++print(f"model_to_dict(instance, fields=[]): {result}")
++
++# Verify the fix
++if result == {}:
++    print("SUCCESS: Empty fields list returns empty dict")
++else:
++    print("FAILURE: Empty fields list should return empty dict")
++    sys.exit(1)
++
++# Also test the original behavior still works
++result_all = model_to_dict(instance, fields=None)
++if len(result_all) > 0:
++    print("SUCCESS: fields=None still returns all fields")
++else:
++    print("FAILURE: fields=None should return all fields")
++    sys.exit(1)
++
++# Test partial fields still work
++result_partial = model_to_dict(instance, fields=['name'])
++if result_partial == {'name': 'John'}:
++    print("SUCCESS: Partial fields still work correctly")
++else:
++    print("FAILURE: Partial fields not working correctly")
++    sys.exit(1)
++
++print("\nAll tests passed! The PR fix is working correctly.")

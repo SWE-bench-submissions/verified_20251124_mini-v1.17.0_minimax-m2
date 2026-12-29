@@ -1,0 +1,360 @@
+diff --git a/lib/matplotlib/stackplot.py b/lib/matplotlib/stackplot.py
+index c580043eeb..35c2e22fb6 100644
+--- a/lib/matplotlib/stackplot.py
++++ b/lib/matplotlib/stackplot.py
+@@ -6,9 +6,10 @@ https://stackoverflow.com/q/2225995/
+ (https://stackoverflow.com/users/66549/doug)
+ """
+ 
++import itertools
+ import numpy as np
+ 
+-from matplotlib import _api
++from matplotlib import _api, colors as mcolors
+ 
+ __all__ = ['stackplot']
+ 
+@@ -69,9 +70,20 @@ def stackplot(axes, x, *args,
+     y = np.row_stack(args)
+ 
+     labels = iter(labels)
++    
++    # Handle colors parameter - resolve CN aliases to RGBA values
++    color_cycle = None
+     if colors is not None:
+-        axes.set_prop_cycle(color=colors)
+-
++        # Convert CN aliases to RGBA values to avoid issues with property cycler
++        try:
++            resolved_colors = mcolors.to_rgba_array(colors)
++            # Create a cycle from the resolved colors
++            color_cycle = itertools.cycle(resolved_colors)
++        except (ValueError, TypeError):
++            # If conversion fails, fall back to using property cycle
++            # This handles cases where colors contains None values
++            axes.set_prop_cycle(color=colors)
++    
+     # Assume data passed has not been 'stacked', so stack it here.
+     # We'll need a float buffer for the upcoming calculations.
+     stack = np.cumsum(y, axis=0, dtype=np.promote_types(y.dtype, np.float32))
+@@ -108,7 +120,10 @@ def stackplot(axes, x, *args,
+         stack += first_line
+ 
+     # Color between x = 0 and the first array.
+-    color = axes._get_lines.get_next_color()
++    if color_cycle is not None:
++        color = next(color_cycle)
++    else:
++        color = axes._get_lines.get_next_color()
+     coll = axes.fill_between(x, first_line, stack[0, :],
+                              facecolor=color, label=next(labels, None),
+                              **kwargs)
+@@ -117,7 +132,10 @@ def stackplot(axes, x, *args,
+ 
+     # Color between array i-1 and array i
+     for i in range(len(y) - 1):
+-        color = axes._get_lines.get_next_color()
++        if color_cycle is not None:
++            color = next(color_cycle)
++        else:
++            color = axes._get_lines.get_next_color()
+         r.append(axes.fill_between(x, stack[i, :], stack[i + 1, :],
+                                    facecolor=color, label=next(labels, None),
+                                    **kwargs))
+diff --git a/lib/matplotlib/stackplot.py.backup b/lib/matplotlib/stackplot.py.backup
+new file mode 100644
+index 0000000000..c580043eeb
+--- /dev/null
++++ b/lib/matplotlib/stackplot.py.backup
+@@ -0,0 +1,124 @@
++"""
++Stacked area plot for 1D arrays inspired by Douglas Y'barbo's stackoverflow
++answer:
++https://stackoverflow.com/q/2225995/
++
++(https://stackoverflow.com/users/66549/doug)
++"""
++
++import numpy as np
++
++from matplotlib import _api
++
++__all__ = ['stackplot']
++
++
++def stackplot(axes, x, *args,
++              labels=(), colors=None, baseline='zero',
++              **kwargs):
++    """
++    Draw a stacked area plot.
++
++    Parameters
++    ----------
++    x : (N,) array-like
++
++    y : (M, N) array-like
++        The data is assumed to be unstacked. Each of the following
++        calls is legal::
++
++            stackplot(x, y)           # where y has shape (M, N)
++            stackplot(x, y1, y2, y3)  # where y1, y2, y3, y4 have length N
++
++    baseline : {'zero', 'sym', 'wiggle', 'weighted_wiggle'}
++        Method used to calculate the baseline:
++
++        - ``'zero'``: Constant zero baseline, i.e. a simple stacked plot.
++        - ``'sym'``:  Symmetric around zero and is sometimes called
++          'ThemeRiver'.
++        - ``'wiggle'``: Minimizes the sum of the squared slopes.
++        - ``'weighted_wiggle'``: Does the same but weights to account for
++          size of each layer. It is also called 'Streamgraph'-layout. More
++          details can be found at http://leebyron.com/streamgraph/.
++
++    labels : list of str, optional
++        A sequence of labels to assign to each data series. If unspecified,
++        then no labels will be applied to artists.
++
++    colors : list of color, optional
++        A sequence of colors to be cycled through and used to color the stacked
++        areas. The sequence need not be exactly the same length as the number
++        of provided *y*, in which case the colors will repeat from the
++        beginning.
++
++        If not specified, the colors from the Axes property cycle will be used.
++
++    data : indexable object, optional
++        DATA_PARAMETER_PLACEHOLDER
++
++    **kwargs
++        All other keyword arguments are passed to `.Axes.fill_between`.
++
++    Returns
++    -------
++    list of `.PolyCollection`
++        A list of `.PolyCollection` instances, one for each element in the
++        stacked area plot.
++    """
++
++    y = np.row_stack(args)
++
++    labels = iter(labels)
++    if colors is not None:
++        axes.set_prop_cycle(color=colors)
++
++    # Assume data passed has not been 'stacked', so stack it here.
++    # We'll need a float buffer for the upcoming calculations.
++    stack = np.cumsum(y, axis=0, dtype=np.promote_types(y.dtype, np.float32))
++
++    _api.check_in_list(['zero', 'sym', 'wiggle', 'weighted_wiggle'],
++                       baseline=baseline)
++    if baseline == 'zero':
++        first_line = 0.
++
++    elif baseline == 'sym':
++        first_line = -np.sum(y, 0) * 0.5
++        stack += first_line[None, :]
++
++    elif baseline == 'wiggle':
++        m = y.shape[0]
++        first_line = (y * (m - 0.5 - np.arange(m)[:, None])).sum(0)
++        first_line /= -m
++        stack += first_line
++
++    elif baseline == 'weighted_wiggle':
++        total = np.sum(y, 0)
++        # multiply by 1/total (or zero) to avoid infinities in the division:
++        inv_total = np.zeros_like(total)
++        mask = total > 0
++        inv_total[mask] = 1.0 / total[mask]
++        increase = np.hstack((y[:, 0:1], np.diff(y)))
++        below_size = total - stack
++        below_size += 0.5 * y
++        move_up = below_size * inv_total
++        move_up[:, 0] = 0.5
++        center = (move_up - 0.5) * increase
++        center = np.cumsum(center.sum(0))
++        first_line = center - 0.5 * total
++        stack += first_line
++
++    # Color between x = 0 and the first array.
++    color = axes._get_lines.get_next_color()
++    coll = axes.fill_between(x, first_line, stack[0, :],
++                             facecolor=color, label=next(labels, None),
++                             **kwargs)
++    coll.sticky_edges.y[:] = [0]
++    r = [coll]
++
++    # Color between array i-1 and array i
++    for i in range(len(y) - 1):
++        color = axes._get_lines.get_next_color()
++        r.append(axes.fill_between(x, stack[i, :], stack[i + 1, :],
++                                   facecolor=color, label=next(labels, None),
++                                   **kwargs))
++    return r
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..c512f707fb
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,10 @@
++import matplotlib.pyplot as plt
++from matplotlib.patches import Rectangle
++import numpy
++
++my_data = numpy.array([[1, 1, 1], [1, 2, 3], [4, 3, 2]])
++fig, ax = plt.subplots()
++ax.plot([1, 3], [1, 3], color='C0')
++ax.add_patch(Rectangle(xy=(1.5, 1.5), width=0.5, height=0.5, facecolor='C1'))
++ax.stackplot([1, 2, 3], my_data, colors=['C2', 'C3', 'C4'])
++plt.show()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..ed8b7772d6
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,43 @@
++import matplotlib.pyplot as plt
++import numpy
++
++my_data = numpy.array([[1, 1, 1], [1, 2, 3], [4, 3, 2]])
++
++# Test edge case 1: More colors than data series
++print("Test: More colors than data series")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=['C0', 'C1', 'C2', 'C3', 'C4'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test edge case 2: Fewer colors than data series (should cycle)
++print("Test: Fewer colors than data series (cycling)")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=['C0', 'C1'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test edge case 3: Single color
++print("Test: Single color")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=['C0'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test edge case 4: Different baseline modes
++print("Test: Different baseline modes")
++for baseline in ['zero', 'sym', 'wiggle', 'weighted_wiggle']:
++    fig, ax = plt.subplots()
++    result = ax.stackplot([1, 2, 3], my_data, colors=['C0', 'C1', 'C2'], baseline=baseline)
++    print(f"Success with baseline='{baseline}'! Created {len(result)} stackplot elements")
++    plt.close()
++
++# Test edge case 5: With labels
++print("Test: With labels")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=['C0', 'C1', 'C2'], 
++                     labels=['Series 1', 'Series 2', 'Series 3'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++print("All edge case tests passed!")
+diff --git a/test_none_colors.py b/test_none_colors.py
+new file mode 100644
+index 0000000000..ef89ada8e2
+--- /dev/null
++++ b/test_none_colors.py
+@@ -0,0 +1,16 @@
++import matplotlib.pyplot as plt
++import numpy
++
++my_data = numpy.array([[1, 1, 1], [1, 2, 3], [4, 3, 2]])
++
++# Test edge case: Colors with None values (should fall back to property cycle)
++print("Test: Colors with None values")
++fig, ax = plt.subplots()
++try:
++    result = ax.stackplot([1, 2, 3], my_data, colors=[None, 'C1', 'C2'])
++    print(f"Success! Created {len(result)} stackplot elements")
++except Exception as e:
++    print(f"Error: {e}")
++plt.close()
++
++print("None colors test completed!")
+diff --git a/test_original_issue.py b/test_original_issue.py
+new file mode 100644
+index 0000000000..56b33f52cc
+--- /dev/null
++++ b/test_original_issue.py
+@@ -0,0 +1,14 @@
++import matplotlib.pyplot as plt
++from matplotlib.patches import Rectangle
++import numpy
++
++# This is the exact code from the original issue
++my_data = numpy.array([[1, 1, 1], [1, 2, 3], [4, 3, 2]])
++fig, ax = plt.subplots()
++ax.plot([1, 3], [1, 3], color='C0')
++ax.add_patch(Rectangle(xy=(1.5, 1.5), width=0.5, height=0.5, facecolor='C1'))
++ax.stackplot([1, 2, 3], my_data, colors=['C2', 'C3', 'C4'])
++plt.savefig('/testbed/test_output.png')  # Save instead of show for testing
++plt.close()
++
++print("Original issue test passed! No ValueError was raised.")
+diff --git a/test_output.png b/test_output.png
+new file mode 100644
+index 0000000000..355c240e90
+Binary files /dev/null and b/test_output.png differ
+diff --git a/test_stackplot_fix.py b/test_stackplot_fix.py
+new file mode 100644
+index 0000000000..8ad410b325
+--- /dev/null
++++ b/test_stackplot_fix.py
+@@ -0,0 +1,50 @@
++import matplotlib.pyplot as plt
++from matplotlib.patches import Rectangle
++import numpy
++
++# Test 1: Original issue - CN color aliases should work
++print("Test 1: CN color aliases")
++my_data = numpy.array([[1, 1, 1], [1, 2, 3], [4, 3, 2]])
++fig, ax = plt.subplots()
++ax.plot([1, 3], [1, 3], color='C0')
++ax.add_patch(Rectangle(xy=(1.5, 1.5), width=0.5, height=0.5, facecolor='C1'))
++result = ax.stackplot([1, 2, 3], my_data, colors=['C2', 'C3', 'C4'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test 2: Regular colors should still work
++print("Test 2: Regular colors")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=['red', 'green', 'blue'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test 3: Mixed CN aliases and regular colors
++print("Test 3: Mixed CN aliases and regular colors")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=['C0', 'red', 'C2'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test 4: No colors specified (should use default cycle)
++print("Test 4: No colors specified")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data)
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test 5: Hex colors
++print("Test 5: Hex colors")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=['#FF0000', '#00FF00', '#0000FF'])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++# Test 6: RGBA values
++print("Test 6: RGBA values")
++fig, ax = plt.subplots()
++result = ax.stackplot([1, 2, 3], my_data, colors=[(1, 0, 0, 1), (0, 1, 0, 1), (0, 0, 1, 1)])
++print(f"Success! Created {len(result)} stackplot elements")
++plt.close()
++
++print("All tests passed!")

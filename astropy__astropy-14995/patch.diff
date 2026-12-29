@@ -1,0 +1,367 @@
+diff --git a/analyze_bug.py b/analyze_bug.py
+new file mode 100644
+index 0000000000..7fbe104c9a
+--- /dev/null
++++ b/analyze_bug.py
+@@ -0,0 +1,38 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Create test data
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++# Let's trace through the failing case step by step
++print("=== FAILING CASE: nref_mask.multiply(1., handle_mask=np.bitwise_or) ===")
++self = nref_mask
++operand = NDDataRef(1.0)  # This will have mask=None
++handle_mask = np.bitwise_or
++
++print(f"self.mask is None: {self.mask is None}")
++print(f"operand.mask is None: {operand.mask is None}")
++print(f"handle_mask is None: {handle_mask is None}")
++
++print("\nCurrent buggy condition:")
++condition1 = self.mask is None and operand is not None and operand.mask is None
++condition2 = handle_mask is None
++print(f"  (self.mask is None and operand.mask is None): {condition1}")
++print(f"  handle_mask is None: {condition2}")
++print(f"  Overall: {condition1 or condition2}")
++
++print("\nWhat SHOULD happen:")
++print("  - self has mask, operand has no mask")
++print("  - Should return deepcopy of self.mask")
++print("  - But current logic goes to 'else' branch and calls handle_mask(self.mask, None)")
++
++print("\n=== WORKING CASE: nref_mask.multiply(nref_mask, handle_mask=np.bitwise_or) ===")
++self = nref_mask
++operand = nref_mask
++print(f"self.mask is None: {self.mask is None}")
++print(f"operand.mask is None: {operand.mask is None}")
++print("Both have masks, so handle_mask is called correctly")
+diff --git a/astropy/nddata/mixins/ndarithmetic.py b/astropy/nddata/mixins/ndarithmetic.py
+index 4153dfccb2..252322accc 100644
+--- a/astropy/nddata/mixins/ndarithmetic.py
++++ b/astropy/nddata/mixins/ndarithmetic.py
+@@ -513,14 +513,15 @@ class NDArithmeticMixin:
+             ``handle_mask`` must create (and copy) the returned mask.
+         """
+         # If only one mask is present we need not bother about any type checks
+-        if (
+-            self.mask is None and operand is not None and operand.mask is None
+-        ) or handle_mask is None:
++        if handle_mask is None:
++            return None
++        elif self.mask is None and operand is not None and operand.mask is None:
+             return None
+         elif self.mask is None and operand is not None:
+             # Make a copy so there is no reference in the result.
+             return deepcopy(operand.mask)
+-        elif operand is None:
++        elif self.mask is not None and (operand is None or operand.mask is None):
++            # Make a copy so there is no reference in the result.
+             return deepcopy(self.mask)
+         else:
+             # Now lets calculate the resulting mask (operation enforces copy)
+diff --git a/debug_mask_logic.py b/debug_mask_logic.py
+new file mode 100644
+index 0000000000..a0991be6fd
+--- /dev/null
++++ b/debug_mask_logic.py
+@@ -0,0 +1,33 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Create test data
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++# Let's debug the failing case step by step
++print("Debugging the failing case:")
++print("nref_mask has mask:", nref_mask.mask is not None)
++print("operand (1.0) has mask:", "operand.mask is None")
++
++# Simulate what happens in _arithmetic_mask
++self = nref_mask
++operand = NDDataRef(1.0)  # This will have mask=None
++handle_mask = np.bitwise_or
++
++print("\nChecking conditions:")
++print("self.mask is None:", self.mask is None)
++print("operand.mask is None:", operand.mask is None)
++print("handle_mask is None:", handle_mask is None)
++
++print("\nCurrent buggy condition:")
++condition1 = self.mask is None and operand is not None and operand.mask is None
++condition2 = handle_mask is None
++print("condition1 (self.mask is None and operand.mask is None):", condition1)
++print("condition2 (handle_mask is None):", condition2)
++print("Overall condition (condition1 OR condition2):", condition1 or condition2)
++
++print("\nThis shows the bug - the condition returns True when it shouldn't!")
+diff --git a/examine_current_logic.py b/examine_current_logic.py
+new file mode 100644
+index 0000000000..7858f5de1a
+--- /dev/null
++++ b/examine_current_logic.py
+@@ -0,0 +1,33 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Create test data
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++# Test the current logic
++print("=== Current _arithmetic_mask logic ===")
++print("Case 1: self has mask, operand has no mask")
++print("  self.mask is None:", nref_mask.mask is None)
++print("  operand.mask is None:", NDDataRef(1.0).mask is None)
++print("  Current logic goes to: else branch (calls handle_mask)")
++print("  This causes: np.bitwise_or(mask_array, None) -> ERROR")
++
++print("\nCase 2: self has no mask, operand has mask")
++print("  self.mask is None:", nref_nomask.mask is None)
++print("  operand.mask is None:", nref_mask.mask is None)
++print("  Current logic goes to: elif self.mask is None and operand is not None")
++print("  This correctly returns: deepcopy(operand.mask)")
++
++print("\nCase 3: both have masks")
++print("  self.mask is None:", nref_mask.mask is None)
++print("  operand.mask is None:", nref_mask.mask is None)
++print("  Current logic goes to: else branch (calls handle_mask)")
++print("  This correctly returns: handle_mask(mask1, mask2)")
++
++print("\n=== The Fix ===")
++print("We need to add a condition for: self has mask, operand has no mask")
++print("This should return: deepcopy(self.mask)")
+diff --git a/examine_fix.py b/examine_fix.py
+new file mode 100644
+index 0000000000..48770e3631
+--- /dev/null
++++ b/examine_fix.py
+@@ -0,0 +1,22 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Create test data
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++print("=== Current logic flow ===")
++print("Case: self has mask, operand has no mask")
++print("  self.mask is None:", nref_mask.mask is None)
++print("  operand.mask is None:", NDDataRef(1.0).mask is None)
++print("  Current condition 1 (both None):", nref_mask.mask is None and NDDataRef(1.0).mask is None)
++print("  Current condition 2 (self None):", nref_mask.mask is None)
++print("  Current condition 3 (operand None):", False)  # operand is not None
++print("  Falls through to else -> calls handle_mask(self.mask, None) -> ERROR")
++
++print("\n=== Proposed fix ===")
++print("Add condition: elif self.mask is not None and operand.mask is None:")
++print("  Should return: deepcopy(self.mask)")
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..d0d4371af4
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,63 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Create test data exactly as in the PR description
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++print("=== COMPREHENSIVE TEST OF MASK PROPAGATION FIX ===")
++print("Testing all cases from PR description...")
++
++# Test cases from the PR description
++test_cases = [
++    ("multiply no mask by constant (no mask * no mask)", 
++     lambda: nref_nomask.multiply(1., handle_mask=np.bitwise_or).mask),
++    
++    ("multiply no mask by itself (no mask * no mask)", 
++     lambda: nref_nomask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask),
++    
++    ("multiply mask by constant (mask * no mask)", 
++     lambda: nref_mask.multiply(1., handle_mask=np.bitwise_or).mask),
++    
++    ("multiply mask by itself (mask * mask)", 
++     lambda: nref_mask.multiply(nref_mask, handle_mask=np.bitwise_or).mask),
++    
++    ("multiply mask by no mask (mask * no mask)", 
++     lambda: nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask),
++    
++    ("multiply no mask by mask (no mask * mask)", 
++     lambda: nref_nomask.multiply(nref_mask, handle_mask=np.bitwise_or).mask),
++]
++
++all_passed = True
++for i, (description, test_func) in enumerate(test_cases, 1):
++    print(f"\n{i}. {description}")
++    try:
++        result = test_func()
++        print(f"   ✓ SUCCESS: {result}")
++    except Exception as e:
++        print(f"   ✗ ERROR: {e}")
++        all_passed = False
++
++print(f"\n=== SUMMARY ===")
++if all_passed:
++    print("✓ ALL TESTS PASSED! The fix is working correctly.")
++else:
++    print("✗ Some tests failed.")
++
++# Additional verification: check that masks are properly copied
++print(f"\n=== VERIFICATION: MASK COPIES ===")
++original_mask = nref_mask.mask.copy()
++result1 = nref_mask.multiply(1., handle_mask=np.bitwise_or)
++result2 = nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_or)
++
++print(f"Original mask: {original_mask}")
++print(f"Result 1 (mask * constant): {result1.mask}")
++print(f"Result 2 (mask * no mask): {result2.mask}")
++print(f"Original mask unchanged: {np.array_equal(original_mask, nref_mask.mask)}")
++print(f"Result 1 is copy: {not np.shares_memory(original_mask, result1.mask)}")
++print(f"Result 2 is copy: {not np.shares_memory(original_mask, result2.mask)}")
++
+diff --git a/pyproject.toml b/pyproject.toml
+index 15bb49f22b..dc9c3c5f37 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["setuptools",
++requires = ["setuptools==68.0.0",
+             "setuptools_scm>=6.2",
+             "cython==0.29.34",
+             "oldest-supported-numpy",
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..b05ceffcb3
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,48 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Create test data
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++print("Testing NDDataRef mask propagation issue...")
++
++# Test cases from the issue description
++print("\n1. multiply no mask by constant (no mask * no mask)")
++try:
++    result = nref_nomask.multiply(1., handle_mask=np.bitwise_or).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n2. multiply no mask by itself (no mask * no mask)")
++try:
++    result = nref_nomask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n3. multiply mask by constant (mask * no mask)")
++try:
++    result = nref_mask.multiply(1., handle_mask=np.bitwise_or).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n4. multiply mask by itself (mask * mask)")
++try:
++    result = nref_mask.multiply(nref_mask, handle_mask=np.bitwise_or).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\n5. multiply mask by no mask (mask * no mask)")
++try:
++    result = nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_or).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..2f1051b6ba
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,53 @@
++import numpy as np
++from astropy.nddata import NDDataRef
++
++# Create test data
++array = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
++mask = np.array([[0, 1, 64], [8, 0, 1], [2, 1, 0]])
++
++nref_nomask = NDDataRef(array)
++nref_mask = NDDataRef(array, mask=mask)
++
++print("Testing additional edge cases...")
++
++# Test reverse order (no mask * mask)
++print("\n1. multiply no mask by mask (no mask * mask)")
++try:
++    result = nref_nomask.multiply(nref_mask, handle_mask=np.bitwise_or).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with None operand
++print("\n2. multiply mask by None")
++try:
++    result = nref_mask.multiply(None, handle_mask=np.bitwise_or).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with different mask handlers
++print("\n3. multiply mask by no mask with np.bitwise_and")
++try:
++    result = nref_mask.multiply(nref_nomask, handle_mask=np.bitwise_and).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with 'first_found' handler
++print("\n4. multiply mask by no mask with 'first_found'")
++try:
++    result = nref_mask.multiply(nref_nomask, handle_mask='first_found').mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test with None handler
++print("\n5. multiply mask by no mask with None")
++try:
++    result = nref_mask.multiply(nref_nomask, handle_mask=None).mask
++    print(f"Success: {result}")
++except Exception as e:
++    print(f"Error: {e}")
++
++print("\nAll edge cases completed!")

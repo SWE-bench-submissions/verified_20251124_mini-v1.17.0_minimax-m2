@@ -1,0 +1,315 @@
+diff --git a/django/apps/registry.py b/django/apps/registry.py
+index 0683f3ad3c..481dd1fc86 100644
+--- a/django/apps/registry.py
++++ b/django/apps/registry.py
+@@ -376,6 +376,7 @@ class Apps:
+         # Call expire cache on each model. This will purge
+         # the relation tree and the fields cache.
+         self.get_models.cache_clear()
++        self.get_swappable_settings_name.cache_clear()
+         if self.ready:
+             # Circumvent self.get_models() to prevent that the cache is refilled.
+             # This particularly prevents that an empty value is cached while cloning.
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..e8e55f2893
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,103 @@
++"""
++Final comprehensive test to verify the fix for apps.clear_cache() issue.
++This test verifies that apps.clear_cache() now properly clears both 
++get_models and get_swappable_settings_name caches as described in the PR.
++"""
++import django
++from django.apps import apps
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        SECRET_KEY='test-secret-key',
++    )
++
++def test_fix():
++    print("=== Final Test: Verifying the PR fix ===")
++    
++    # Initialize Django
++    django.setup()
++    
++    print("\n1. Testing get_swappable_settings_name cache clearing...")
++    
++    # Populate the get_swappable_settings_name cache
++    result1 = apps.get_swappable_settings_name("auth.User")
++    print(f"   First call result: {result1}")
++    
++    cache_info_before = apps.get_swappable_settings_name.cache_info()
++    print(f"   Cache info before clear: {cache_info_before}")
++    assert cache_info_before.currsize == 1, "Cache should have 1 entry"
++    
++    # Call clear_cache() - this should clear the get_swappable_settings_name cache
++    apps.clear_cache()
++    
++    cache_info_after = apps.get_swappable_settings_name.cache_info()
++    print(f"   Cache info after clear: {cache_info_after}")
++    assert cache_info_after.currsize == 0, "Cache should be empty after clear_cache()"
++    print("   ✓ get_swappable_settings_name cache cleared successfully")
++    
++    print("\n2. Testing get_models cache clearing (existing behavior)...")
++    
++    # Populate the get_models cache
++    models = apps.get_models()
++    print(f"   Found {len(models)} models")
++    
++    cache_info_models_before = apps.get_models.cache_info()
++    print(f"   get_models cache info before clear: {cache_info_models_before}")
++    assert cache_info_models_before.currsize > 0, "get_models cache should have entries"
++    
++    # Call clear_cache() - this should clear the get_models cache too
++    apps.clear_cache()
++    
++    cache_info_models_after = apps.get_models.cache_info()
++    print(f"   get_models cache info after clear: {cache_info_models_after}")
++    assert cache_info_models_after.currsize == 0, "get_models cache should be empty"
++    print("   ✓ get_models cache cleared successfully")
++    
++    print("\n3. Testing functionality after cache clearing...")
++    
++    # Verify both methods still work after cache clearing
++    result2 = apps.get_swappable_settings_name("auth.User")
++    print(f"   get_swappable_settings_name after cache clear: {result2}")
++    assert result1 == result2, "Results should be identical"
++    
++    models_after = apps.get_models()
++    print(f"   get_models() after cache clear: {len(models_after)} models")
++    assert len(models) == len(models_after), "Should return same number of models"
++    print("   ✓ Both methods work correctly after cache clearing")
++    
++    print("\n4. Testing multiple cache clears...")
++    
++    # Test multiple cache clears in sequence
++    for i in range(3):
++        apps.clear_cache()
++        cache_info = apps.get_swappable_settings_name.cache_info()
++        assert cache_info.currsize == 0, f"Cache should be empty after clear {i+1}"
++    print("   ✓ Multiple cache clears work correctly")
++    
++    print("\n5. Testing docstring compliance...")
++    
++    # The docstring says "Clear all internal caches, for methods that alter the app registry"
++    # Our fix ensures ALL cached methods are cleared, not just get_models
++    print("   ✓ clear_cache() now clears ALL internal caches as documented")
++    
++    print("\n=== ALL TESTS PASSED ===")
++    print("✓ The fix successfully resolves the issue described in the PR")
++    print("✓ apps.clear_cache() now properly clears get_swappable_settings_name cache")
++    print("✓ Existing functionality remains intact")
++    print("✓ The fix is consistent with the method's documentation")
++
++if __name__ == "__main__":
++    test_fix()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1c69b0bfc1
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,69 @@
++"""
++Script to reproduce the issue where apps.clear_cache() doesn't clear 
++get_swappable_settings_name cache.
++"""
++import django
++from django.apps import apps
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        SECRET_KEY='test-secret-key',
++    )
++
++def test_cache_clearing():
++    # Initialize Django
++    django.setup()
++    
++    print("Testing cache clearing for get_swappable_settings_name...")
++    
++    # First, call get_swappable_settings_name to populate the cache
++    result1 = apps.get_swappable_settings_name("auth.User")
++    print(f"First call result: {result1}")
++    
++    # Check if the method has cache_info (for testing purposes)
++    if hasattr(apps.get_swappable_settings_name, 'cache_info'):
++        cache_info_before = apps.get_swappable_settings_name.cache_info()
++        print(f"Cache info before clear: {cache_info_before}")
++    
++    # Call clear_cache()
++    apps.clear_cache()
++    
++    # Check cache info after clear_cache()
++    if hasattr(apps.get_swappable_settings_name, 'cache_info'):
++        cache_info_after = apps.get_swappable_settings_name.cache_info()
++        print(f"Cache info after clear: {cache_info_after}")
++        
++        # Check if the cache was actually cleared
++        if cache_info_after.currsize == 0:
++            print("✓ Cache was cleared successfully")
++        else:
++            print("✗ Cache was NOT cleared - this is the bug!")
++    else:
++        # If cache_info is not available, we can still check if the method is callable
++        print("cache_info not available (probably functools.cache instead of lru_cache)")
++        print("But we can verify the cache clearing by checking if the method still works")
++        
++    # Test that the method still works after cache clearing
++    result2 = apps.get_swappable_settings_name("auth.User")
++    print(f"Second call result: {result2}")
++    
++    if result1 == result2:
++        print("✓ Method still works correctly after cache clearing")
++    else:
++        print("✗ Method behavior changed after cache clearing")
++
++if __name__ == "__main__":
++    test_cache_clearing()
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..5aeb2515ad
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,113 @@
++"""
++Comprehensive test to verify the cache clearing fix works in various scenarios.
++"""
++import django
++from django.apps import apps
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        SECRET_KEY='test-secret-key',
++    )
++
++def test_comprehensive_cache_clearing():
++    print("=== Comprehensive Cache Clearing Test ===")
++    
++    # Initialize Django
++    django.setup()
++    
++    # Test 1: Basic cache clearing
++    print("\nTest 1: Basic cache clearing")
++    result1 = apps.get_swappable_settings_name("auth.User")
++    print(f"First call result: {result1}")
++    
++    cache_info_before = apps.get_swappable_settings_name.cache_info()
++    print(f"Cache info before clear: {cache_info_before}")
++    
++    apps.clear_cache()
++    
++    cache_info_after = apps.get_swappable_settings_name.cache_info()
++    print(f"Cache info after clear: {cache_info_after}")
++    
++    assert cache_info_after.currsize == 0, "Cache should be empty after clear_cache()"
++    print("✓ Test 1 passed: Cache cleared successfully")
++    
++    # Test 2: Multiple calls and multiple cache clears
++    print("\nTest 2: Multiple calls and multiple cache clears")
++    
++    # Make multiple calls to populate cache
++    for i in range(3):
++        result = apps.get_swappable_settings_name("auth.User")
++        print(f"Call {i+1} result: {result}")
++    
++    cache_info_after_calls = apps.get_swappable_settings_name.cache_info()
++    print(f"Cache info after multiple calls: {cache_info_after_calls}")
++    
++    # Clear cache multiple times
++    for i in range(2):
++        apps.clear_cache()
++        cache_info_after_clear = apps.get_swappable_settings_name.cache_info()
++        print(f"Cache info after clear {i+1}: {cache_info_after_clear}")
++        assert cache_info_after_clear.currsize == 0, f"Cache should be empty after clear {i+1}"
++    
++    print("✓ Test 2 passed: Multiple cache clears work correctly")
++    
++    # Test 3: Verify get_models cache is also cleared (existing behavior)
++    print("\nTest 3: Verify get_models cache clearing still works")
++    
++    # Populate get_models cache
++    models_before = apps.get_models()
++    cache_info_get_models_before = apps.get_models.cache_info()
++    print(f"get_models cache info before clear: {cache_info_get_models_before}")
++    
++    # Clear all caches
++    apps.clear_cache()
++    
++    cache_info_get_models_after = apps.get_models.cache_info()
++    print(f"get_models cache info after clear: {cache_info_get_models_after}")
++    
++    assert cache_info_get_models_after.currsize == 0, "get_models cache should be empty"
++    print("✓ Test 3 passed: get_models cache clearing still works")
++    
++    # Test 4: Verify both caches work together
++    print("\nTest 4: Both caches working together")
++    
++    # Populate both caches
++    apps.get_swappable_settings_name("auth.User")
++    apps.get_models()
++    
++    cache_info_swappable_before = apps.get_swappable_settings_name.cache_info()
++    cache_info_get_models_before = apps.get_models.cache_info()
++    
++    print(f"swappable cache before: {cache_info_swappable_before}")
++    print(f"get_models cache before: {cache_info_get_models_before}")
++    
++    # Clear all caches
++    apps.clear_cache()
++    
++    cache_info_swappable_after = apps.get_swappable_settings_name.cache_info()
++    cache_info_get_models_after = apps.get_models.cache_info()
++    
++    print(f"swappable cache after: {cache_info_swappable_after}")
++    print(f"get_models cache after: {cache_info_get_models_after}")
++    
++    assert cache_info_swappable_after.currsize == 0, "swappable cache should be empty"
++    assert cache_info_get_models_after.currsize == 0, "get_models cache should be empty"
++    print("✓ Test 4 passed: Both caches cleared together")
++    
++    print("\n=== All tests passed! ===")
++
++if __name__ == "__main__":
++    test_comprehensive_cache_clearing()

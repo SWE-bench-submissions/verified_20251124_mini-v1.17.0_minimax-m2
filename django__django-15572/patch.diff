@@ -1,0 +1,826 @@
+diff --git a/django/template/autoreload.py b/django/template/autoreload.py
+index 84c8554165..f3fd704031 100644
+--- a/django/template/autoreload.py
++++ b/django/template/autoreload.py
+@@ -17,7 +17,7 @@ def get_template_directories():
+         if not isinstance(backend, DjangoTemplates):
+             continue
+ 
+-        items.update(cwd / to_path(dir) for dir in backend.engine.dirs)
++        items.update(cwd / to_path(dir) for dir in backend.engine.dirs if dir)
+ 
+         for loader in backend.engine.template_loaders:
+             if not hasattr(loader, "get_dirs"):
+@@ -25,7 +25,7 @@ def get_template_directories():
+             items.update(
+                 cwd / to_path(directory)
+                 for directory in loader.get_dirs()
+-                if not is_django_path(directory)
++                if directory and not is_django_path(directory)
+             )
+     return items
+ 
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..796c069c02
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,122 @@
++#!/usr/bin/env python3
++"""
++Final comprehensive test for the autoreload fix.
++"""
++import os
++import sys
++import tempfile
++import subprocess
++from pathlib import Path
++
++def test_scenario(name, settings_content, expected_dirs):
++    """Test a specific scenario in a fresh Django process"""
++    print(f"\n=== {name} ===")
++    
++    # Write settings file
++    settings_file = f'/testbed/test_{name.lower().replace(" ", "_")}.py'
++    with open(settings_file, 'w') as f:
++        f.write(settings_content)
++    
++    # Run test in subprocess to ensure clean Django state
++    test_script = f'''
++import os
++import sys
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_{name.lower().replace(" ", "_")}')
++
++import django
++django.setup()
++
++from django.template.autoreload import get_template_directories
++
++template_dirs = list(get_template_directories())
++print(f"Template directories: {{template_dirs}}")
++print(f"Count: {{len(template_dirs)}}")
++print(f"Expected: {{expected_dirs}}")
++
++if len(template_dirs) == expected_dirs:
++    print("PASS")
++else:
++    print("FAIL")
++'''
++    
++    # Execute test
++    result = subprocess.run([
++        sys.executable, '-c', test_script
++    ], capture_output=True, text=True, env={**os.environ, 'expected_dirs': str(expected_dirs)})
++    
++    print(result.stdout)
++    if result.stderr:
++        print("STDERR:", result.stderr)
++    
++    # Clean up
++    os.remove(settings_file)
++    
++    return "PASS" in result.stdout
++
++# Test scenarios
++scenarios = [
++    ("Empty string only", '''
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': [''],
++        'APP_DIRS': True,
++        'OPTIONS': {{'context_processors': []}},
++    },
++]
++SECRET_KEY = 'test'
++''', 0),
++    
++    ("Valid directory only", '''
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': ['/tmp/templates'],
++        'APP_DIRS': True,
++        'OPTIONS': {{'context_processors': []}},
++    },
++]
++SECRET_KEY = 'test'
++''', 1),
++    
++    ("Mixed empty and valid", '''
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': ['/tmp/templates', '', '/var/www', ''],
++        'APP_DIRS': True,
++        'OPTIONS': {{'context_processors': []}},
++    },
++]
++SECRET_KEY = 'test'
++''', 2),
++    
++    ("Multiple empty strings", '''
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': ['', '', ''],
++        'APP_DIRS': True,
++        'OPTIONS': {{'context_processors': []}},
++    },
++]
++SECRET_KEY = 'test'
++''', 0)
++]
++
++print("Testing Django autoreload fix for empty template directories...")
++
++passed = 0
++total = len(scenarios)
++
++for name, settings, expected in scenarios:
++    if test_scenario(name, settings, expected):
++        passed += 1
++
++print(f"\n=== Final Results ===")
++print(f"Passed: {passed}/{total}")
++if passed == total:
++    print("✓ All tests passed! The fix correctly handles empty template directories.")
++else:
++    print("✗ Some tests failed.")
+diff --git a/simple_final_test.py b/simple_final_test.py
+new file mode 100644
+index 0000000000..544e173f63
+--- /dev/null
++++ b/simple_final_test.py
+@@ -0,0 +1,135 @@
++#!/usr/bin/env python3
++"""
++Simple final test for the autoreload fix.
++"""
++import os
++import sys
++import tempfile
++import subprocess
++from pathlib import Path
++
++def test_empty_string():
++    """Test that empty strings are filtered out"""
++    print("=== Testing empty string filtering ===")
++    
++    settings_content = '''
++import os
++
++DEBUG = True
++INSTALLED_APPS = []
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': [''],
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': []
++        },
++    },
++]
++SECRET_KEY = 'test'
++USE_TZ = True
++'''
++    
++    with open('/testbed/test_empty_final.py', 'w') as f:
++        f.write(settings_content)
++    
++    test_script = '''
++import os
++import sys
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_empty_final')
++
++import django
++django.setup()
++
++from django.template.autoreload import get_template_directories
++
++template_dirs = list(get_template_directories())
++print(f"Template directories: {template_dirs}")
++print(f"Count: {len(template_dirs)}")
++
++if len(template_dirs) == 0:
++    print("PASS: Empty string correctly filtered out")
++else:
++    print("FAIL: Empty string not filtered out")
++'''
++    
++    result = subprocess.run([sys.executable, '-c', test_script], 
++                          capture_output=True, text=True)
++    
++    print(result.stdout)
++    if result.stderr:
++        print("STDERR:", result.stderr)
++    
++    os.remove('/testbed/test_empty_final.py')
++    return "PASS" in result.stdout
++
++def test_mixed_directories():
++    """Test that mixed empty and valid directories work correctly"""
++    print("\n=== Testing mixed directories ===")
++    
++    settings_content = '''
++import os
++
++DEBUG = True
++INSTALLED_APPS = []
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': ['/tmp/templates', '', '/var/www', ''],
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': []
++        },
++    },
++]
++SECRET_KEY = 'test'
++USE_TZ = True
++'''
++    
++    with open('/testbed/test_mixed_final.py', 'w') as f:
++        f.write(settings_content)
++    
++    test_script = '''
++import os
++import sys
++sys.path.insert(0, '/testbed')
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_mixed_final')
++
++import django
++django.setup()
++
++from django.template.autoreload import get_template_directories
++
++template_dirs = list(get_template_directories())
++print(f"Template directories: {template_dirs}")
++print(f"Count: {len(template_dirs)}")
++
++if len(template_dirs) == 2:
++    print("PASS: Mixed directories handled correctly")
++else:
++    print("FAIL: Mixed directories not handled correctly")
++'''
++    
++    result = subprocess.run([sys.executable, '-c', test_script], 
++                          capture_output=True, text=True)
++    
++    print(result.stdout)
++    if result.stderr:
++        print("STDERR:", result.stderr)
++    
++    os.remove('/testbed/test_mixed_final.py')
++    return "PASS" in result.stdout
++
++# Run tests
++print("Testing Django autoreload fix...")
++
++test1_pass = test_empty_string()
++test2_pass = test_mixed_directories()
++
++print(f"\n=== Final Results ===")
++if test1_pass and test2_pass:
++    print("✓ All tests passed! The fix correctly handles empty template directories.")
++else:
++    print("✗ Some tests failed.")
+diff --git a/test_autoreload_issue.py b/test_autoreload_issue.py
+new file mode 100644
+index 0000000000..939fc0a0ea
+--- /dev/null
++++ b/test_autoreload_issue.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++"""
++Test script to reproduce the autoreload issue with empty template directories.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++# Set up minimal Django settings
++os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'test_settings')
++
++# Create a minimal settings module
++settings_content = '''
++import os
++
++DEBUG = True
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': [''],  # This empty string causes the issue
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': [
++                'django.template.context_processors.debug',
++                'django.template.context_processors.request',
++                'django.contrib.auth.context_processors.auth',
++                'django.contrib.messages.context_processors.messages',
++            ],
++        },
++    },
++]
++
++SECRET_KEY = 'test-key-for-reproduction'
++USE_TZ = True
++'''
++
++with open('/testbed/test_settings.py', 'w') as f:
++    f.write(settings_content)
++
++# Now test the autoreload functionality
++import django
++from django.conf import settings
++django.setup()
++
++from django.template.autoreload import get_template_directories, template_changed
++
++print("Testing autoreload with empty template directory...")
++
++# Get template directories
++template_dirs = list(get_template_directories())
++print(f"Template directories: {template_dirs}")
++
++# Create a test file to check
++with tempfile.NamedTemporaryFile(mode='w', suffix='.html', delete=False) as f:
++    f.write('<html><body>Test</body></html>')
++    test_file = Path(f.name)
++
++print(f"Test file: {test_file}")
++
++# Test template_changed function
++result = template_changed(None, test_file)
++print(f"template_changed result: {result}")
++
++# Clean up
++test_file.unlink()
++
++print("Issue reproduced: template_changed returns True even for non-template files")
++print("This happens because empty string in DIRS gets converted to cwd")
+diff --git a/test_comprehensive_autoreload.py b/test_comprehensive_autoreload.py
+new file mode 100644
+index 0000000000..547dff9b50
+--- /dev/null
++++ b/test_comprehensive_autoreload.py
+@@ -0,0 +1,132 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the autoreload fix with various template directory scenarios.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def test_template_dirs(dirs, expected_count, test_name):
++    print(f"\n=== Test: {test_name} ===")
++    
++    # Create settings for this test case
++    settings_content = f'''
++import os
++
++DEBUG = True
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++
++TEMPLATES = [
++    {{
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': {dirs},
++        'APP_DIRS': True,
++        'OPTIONS': {{
++            'context_processors': [
++                'django.template.context_processors.debug',
++                'django.template.context_processors.request',
++                'django.contrib.auth.context_processors.auth',
++                'django.contrib.messages.context_processors.messages',
++            ],
++        }},
++    }},
++]
++
++SECRET_KEY = 'test-key-for-reproduction'
++USE_TZ = True
++'''
++    
++    settings_file = f'/testbed/test_settings_temp.py'
++    with open(settings_file, 'w') as f:
++        f.write(settings_content)
++    
++    # Set the settings module
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'test_settings_temp'
++    
++    # Clear Django modules to force reimport
++    modules_to_clear = [key for key in sys.modules.keys() if key.startswith('django.')]
++    for module in modules_to_clear:
++        if module in sys.modules:
++            del sys.modules[module]
++    
++    # Import and setup Django
++    import django
++    django.setup()
++    
++    from django.template.autoreload import get_template_directories
++    
++    # Test the function
++    template_dirs = list(get_template_directories())
++    print(f"Template directories: {template_dirs}")
++    print(f"Expected count: {expected_count}, Actual count: {len(template_dirs)}")
++    
++    if len(template_dirs) == expected_count:
++        print("✓ PASS")
++        result = True
++    else:
++        print("✗ FAIL")
++        result = False
++        
++    # Test template_changed with a non-template file
++    with tempfile.NamedTemporaryFile(mode='w', suffix='.html', delete=False) as f:
++        f.write('<html><body>Test</body></html>')
++        test_file = Path(f.name)
++    
++    from django.template.autoreload import template_changed
++    change_result = template_changed(None, test_file)
++    print(f"template_changed result: {change_result}")
++    
++    # Clean up
++    test_file.unlink()
++    os.remove(settings_file)
++    
++    return result
++
++# Test scenarios
++test_cases = [
++    # Case 1: Only empty string (should be filtered out)
++    {
++        'dirs': [''],
++        'expected_count': 0,
++        'name': 'Only empty string'
++    },
++    # Case 2: Mixed valid and empty directories
++    {
++        'dirs': ['/tmp/templates', '', '/var/www', ''],
++        'expected_count': 2,
++        'name': 'Mixed valid and empty'
++    },
++    # Case 3: All empty strings
++    {
++        'dirs': ['', '', ''],
++        'expected_count': 0,
++        'name': 'All empty strings'
++    },
++    # Case 4: No empty strings
++    {
++        'dirs': ['/tmp/templates', '/var/www'],
++        'expected_count': 2,
++        'name': 'No empty strings'
++    }
++]
++
++passed = 0
++total = len(test_cases)
++
++for test_case in test_cases:
++    if test_template_dirs(test_case['dirs'], test_case['expected_count'], test_case['name']):
++        passed += 1
++
++print(f"\n=== Summary ===")
++print(f"Passed: {passed}/{total}")
++if passed == total:
++    print("All tests passed! The fix successfully filters out empty strings from template directories.")
++else:
++    print("Some tests failed.")
+diff --git a/test_mixed_autoreload.py b/test_mixed_autoreload.py
+new file mode 100644
+index 0000000000..5fea8d0c8d
+--- /dev/null
++++ b/test_mixed_autoreload.py
+@@ -0,0 +1,86 @@
++#!/usr/bin/env python3
++"""
++Test mixed empty and valid directories.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def test_mixed_directories():
++    print("=== Testing mixed empty and valid directories ===")
++    
++    # Create a settings module with mixed directories
++    settings_content = '''
++import os
++
++DEBUG = True
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': ['/tmp/templates', '', '/var/www', ''],
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': [
++                'django.template.context_processors.debug',
++                'django.template.context_processors.request',
++                'django.contrib.auth.context_processors.auth',
++                'django.contrib.messages.context_processors.messages',
++            ],
++        },
++    },
++]
++
++SECRET_KEY = 'test-key-for-reproduction'
++USE_TZ = True
++'''
++    
++    with open('/testbed/test_settings_mixed.py', 'w') as f:
++        f.write(settings_content)
++    
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'test_settings_mixed'
++    
++    # Clear Django modules to force reimport
++    modules_to_clear = [key for key in sys.modules.keys() if key.startswith('django.')]
++    for module in modules_to_clear:
++        if module in sys.modules:
++            del sys.modules[module]
++    
++    # Import and setup Django
++    import django
++    django.setup()
++    
++    from django.template.autoreload import get_template_directories
++    
++    # Get template directories
++    template_dirs = list(get_template_directories())
++    print(f"Template directories: {template_dirs}")
++    
++    # Should have 2 valid directories (empty strings filtered out)
++    if len(template_dirs) == 2:
++        print("✓ PASS: Empty strings were filtered out, valid directories preserved")
++        return True
++    else:
++        print("✗ FAIL: Expected 2 directories, got", len(template_dirs))
++        return False
++
++# Run test
++test_pass = test_mixed_directories()
++
++print(f"\n=== Summary ===")
++if test_pass:
++    print("Test passed! Mixed directories handled correctly.")
++else:
++    print("Test failed.")
++
++# Clean up
++if os.path.exists('/testbed/test_settings_mixed.py'):
++    os.remove('/testbed/test_settings_mixed.py')
+diff --git a/test_settings.py b/test_settings.py
+new file mode 100644
+index 0000000000..f465bf1901
+--- /dev/null
++++ b/test_settings.py
+@@ -0,0 +1,27 @@
++
++import os
++
++DEBUG = True
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': [''],  # This empty string causes the issue
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': [
++                'django.template.context_processors.debug',
++                'django.template.context_processors.request',
++                'django.contrib.auth.context_processors.auth',
++                'django.contrib.messages.context_processors.messages',
++            ],
++        },
++    },
++]
++
++SECRET_KEY = 'test-key-for-reproduction'
++USE_TZ = True
+diff --git a/test_settings_comprehensive_0.py b/test_settings_comprehensive_0.py
+new file mode 100644
+index 0000000000..5758b2b8ab
+--- /dev/null
++++ b/test_settings_comprehensive_0.py
+@@ -0,0 +1,27 @@
++
++import os
++
++DEBUG = True
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': [''],
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': [
++                'django.template.context_processors.debug',
++                'django.template.context_processors.request',
++                'django.contrib.auth.context_processors.auth',
++                'django.contrib.messages.context_processors.messages',
++            ],
++        },
++    },
++]
++
++SECRET_KEY = 'test-key-for-reproduction'
++USE_TZ = True
+diff --git a/test_simple_autoreload.py b/test_simple_autoreload.py
+new file mode 100644
+index 0000000000..e108d156fb
+--- /dev/null
++++ b/test_simple_autoreload.py
+@@ -0,0 +1,150 @@
++#!/usr/bin/env python3
++"""
++Simple test to demonstrate the autoreload fix.
++"""
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++# Add Django to path
++sys.path.insert(0, '/testbed')
++
++def test_empty_string_filtering():
++    print("=== Testing empty string filtering in template directories ===")
++    
++    # Create a settings module with empty string in DIRS
++    settings_content = '''
++import os
++
++DEBUG = True
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': [''],  # This empty string should be filtered out
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': [
++                'django.template.context_processors.debug',
++                'django.template.context_processors.request',
++                'django.contrib.auth.context_processors.auth',
++                'django.contrib.messages.context_processors.messages',
++            ],
++        },
++    },
++]
++
++SECRET_KEY = 'test-key-for-reproduction'
++USE_TZ = True
++'''
++    
++    with open('/testbed/test_settings_simple.py', 'w') as f:
++        f.write(settings_content)
++    
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'test_settings_simple'
++    
++    # Clear Django modules to force reimport
++    modules_to_clear = [key for key in sys.modules.keys() if key.startswith('django.')]
++    for module in modules_to_clear:
++        if module in sys.modules:
++            del sys.modules[module]
++    
++    # Import and setup Django
++    import django
++    django.setup()
++    
++    from django.template.autoreload import get_template_directories
++    
++    # Get template directories
++    template_dirs = list(get_template_directories())
++    print(f"Template directories: {template_dirs}")
++    
++    # The fix should result in an empty list (no template dirs to watch)
++    if len(template_dirs) == 0:
++        print("✓ PASS: Empty string was correctly filtered out")
++        return True
++    else:
++        print("✗ FAIL: Empty string was not filtered out")
++        return False
++
++def test_valid_directories_still_work():
++    print("\n=== Testing that valid directories still work ===")
++    
++    # Create a settings module with valid directories
++    settings_content = '''
++import os
++
++DEBUG = True
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++]
++
++TEMPLATES = [
++    {
++        'BACKEND': 'django.template.backends.django.DjangoTemplates',
++        'DIRS': ['/tmp/templates'],
++        'APP_DIRS': True,
++        'OPTIONS': {
++            'context_processors': [
++                'django.template.context_processors.debug',
++                'django.template.context_processors.request',
++                'django.contrib.auth.context_processors.auth',
++                'django.contrib.messages.context_processors.messages',
++            ],
++        },
++    },
++]
++
++SECRET_KEY = 'test-key-for-reproduction'
++USE_TZ = True
++'''
++    
++    with open('/testbed/test_settings_valid.py', 'w') as f:
++        f.write(settings_content)
++    
++    os.environ['DJANGO_SETTINGS_MODULE'] = 'test_settings_valid'
++    
++    # Clear Django modules to force reimport
++    modules_to_clear = [key for key in sys.modules.keys() if key.startswith('django.')]
++    for module in modules_to_clear:
++        if module in sys.modules:
++            del sys.modules[module]
++    
++    # Import and setup Django
++    import django
++    django.setup()
++    
++    from django.template.autoreload import get_template_directories
++    
++    # Get template directories
++    template_dirs = list(get_template_directories())
++    print(f"Template directories: {template_dirs}")
++    
++    # Should have one valid directory
++    if len(template_dirs) == 1:
++        print("✓ PASS: Valid directory was correctly included")
++        return True
++    else:
++        print("✗ FAIL: Valid directory was not included")
++        return False
++
++# Run tests
++test1_pass = test_empty_string_filtering()
++test2_pass = test_valid_directories_still_work()
++
++print(f"\n=== Summary ===")
++if test1_pass and test2_pass:
++    print("All tests passed! The fix correctly filters empty strings while preserving valid directories.")
++else:
++    print("Some tests failed.")
++
++# Clean up
++for f in ['/testbed/test_settings_simple.py', '/testbed/test_settings_valid.py']:
++    if os.path.exists(f):
++        os.remove(f)

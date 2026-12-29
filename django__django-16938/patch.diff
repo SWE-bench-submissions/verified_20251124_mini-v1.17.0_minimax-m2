@@ -1,0 +1,915 @@
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..8eb3a8505e
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import serializers
++
++# Create a custom manager with select_related
++class TestTagManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        qs = qs.select_related("author")  # follow author when retrieving object by default
++        return qs
++
++# Create models similar to the issue
++class Author(models.Model):
++    name = models.CharField(max_length=20)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestTag(models.Model):
++    # default = Manager()  # solution is to define custom default manager, which is used by RelatedManager
++    objects = TestTagManager()
++    name = models.CharField(max_length=120)
++    author = models.ForeignKey(Author, on_delete=models.SET_NULL, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++class Test(models.Model):
++    name = models.CharField(max_length=120)
++    tags = models.ManyToManyField(TestTag, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(TestTag)
++    schema_editor.create_model(Test)
++
++# Test the issue
++print("Creating test data...")
++author = Author.objects.create(name="Test Author")
++tag = TestTag.objects.create(name="tag", author=author)
++test = Test.objects.create(name="test")
++test.tags.add(tag)
++test.save()
++
++print("Testing direct queryset access...")
++try:
++    # This should work - just accessing the queryset
++    qs = test.tags.all()
++    print(f"Queryset: {qs}")
++    print(f"Query: {qs.query}")
++    list(qs)  # Force evaluation
++    print("Direct access works!")
++except Exception as e:
++    print(f"Direct access failed: {e}")
++
++print("\nTesting .only('pk') access...")
++try:
++    # This should fail - calling .only("pk") on a queryset with select_related
++    qs = test.tags.only("pk")
++    print(f"Queryset: {qs}")
++    print(f"Query: {qs.query}")
++    list(qs)  # Force evaluation
++    print(".only('pk') works!")
++except Exception as e:
++    print(f".only('pk') failed: {e}")
++
++print("\nTesting serialization...")
++try:
++    result = serializers.serialize("json", [test])
++    print("SUCCESS: Serialization worked!")
++    print(result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/django/core/serializers/python.py b/django/core/serializers/python.py
+index 36048601af..e768fcbc10 100644
+--- a/django/core/serializers/python.py
++++ b/django/core/serializers/python.py
+@@ -79,7 +79,7 @@ class Serializer(base.Serializer):
+                     return self._value_from_field(value, value._meta.pk)
+ 
+                 def queryset_iterator(obj, field):
+-                    return getattr(obj, field.name).only("pk").iterator()
++                    qs = getattr(obj, field.name).get_queryset(); new_qs = qs._chain(); new_qs.query.select_related = False; return new_qs.only("pk").iterator()
+ 
+             m2m_iter = getattr(obj, "_prefetched_objects_cache", {}).get(
+                 field.name,
+diff --git a/django/core/serializers/python.py.backup b/django/core/serializers/python.py.backup
+new file mode 100644
+index 0000000000..36048601af
+--- /dev/null
++++ b/django/core/serializers/python.py.backup
+@@ -0,0 +1,190 @@
++"""
++A Python "serializer". Doesn't do much serializing per se -- just converts to
++and from basic Python data types (lists, dicts, strings, etc.). Useful as a basis for
++other serializers.
++"""
++
++from django.apps import apps
++from django.core.serializers import base
++from django.db import DEFAULT_DB_ALIAS, models
++from django.utils.encoding import is_protected_type
++
++
++class Serializer(base.Serializer):
++    """
++    Serialize a QuerySet to basic Python objects.
++    """
++
++    internal_use_only = True
++
++    def start_serialization(self):
++        self._current = None
++        self.objects = []
++
++    def end_serialization(self):
++        pass
++
++    def start_object(self, obj):
++        self._current = {}
++
++    def end_object(self, obj):
++        self.objects.append(self.get_dump_object(obj))
++        self._current = None
++
++    def get_dump_object(self, obj):
++        data = {"model": str(obj._meta)}
++        if not self.use_natural_primary_keys or not hasattr(obj, "natural_key"):
++            data["pk"] = self._value_from_field(obj, obj._meta.pk)
++        data["fields"] = self._current
++        return data
++
++    def _value_from_field(self, obj, field):
++        value = field.value_from_object(obj)
++        # Protected types (i.e., primitives like None, numbers, dates,
++        # and Decimals) are passed through as is. All other values are
++        # converted to string first.
++        return value if is_protected_type(value) else field.value_to_string(obj)
++
++    def handle_field(self, obj, field):
++        self._current[field.name] = self._value_from_field(obj, field)
++
++    def handle_fk_field(self, obj, field):
++        if self.use_natural_foreign_keys and hasattr(
++            field.remote_field.model, "natural_key"
++        ):
++            related = getattr(obj, field.name)
++            if related:
++                value = related.natural_key()
++            else:
++                value = None
++        else:
++            value = self._value_from_field(obj, field)
++        self._current[field.name] = value
++
++    def handle_m2m_field(self, obj, field):
++        if field.remote_field.through._meta.auto_created:
++            if self.use_natural_foreign_keys and hasattr(
++                field.remote_field.model, "natural_key"
++            ):
++
++                def m2m_value(value):
++                    return value.natural_key()
++
++                def queryset_iterator(obj, field):
++                    return getattr(obj, field.name).iterator()
++
++            else:
++
++                def m2m_value(value):
++                    return self._value_from_field(value, value._meta.pk)
++
++                def queryset_iterator(obj, field):
++                    return getattr(obj, field.name).only("pk").iterator()
++
++            m2m_iter = getattr(obj, "_prefetched_objects_cache", {}).get(
++                field.name,
++                queryset_iterator(obj, field),
++            )
++            self._current[field.name] = [m2m_value(related) for related in m2m_iter]
++
++    def getvalue(self):
++        return self.objects
++
++
++def Deserializer(
++    object_list, *, using=DEFAULT_DB_ALIAS, ignorenonexistent=False, **options
++):
++    """
++    Deserialize simple Python objects back into Django ORM instances.
++
++    It's expected that you pass the Python objects themselves (instead of a
++    stream or a string) to the constructor
++    """
++    handle_forward_references = options.pop("handle_forward_references", False)
++    field_names_cache = {}  # Model: <list of field_names>
++
++    for d in object_list:
++        # Look up the model and starting build a dict of data for it.
++        try:
++            Model = _get_model(d["model"])
++        except base.DeserializationError:
++            if ignorenonexistent:
++                continue
++            else:
++                raise
++        data = {}
++        if "pk" in d:
++            try:
++                data[Model._meta.pk.attname] = Model._meta.pk.to_python(d.get("pk"))
++            except Exception as e:
++                raise base.DeserializationError.WithData(
++                    e, d["model"], d.get("pk"), None
++                )
++        m2m_data = {}
++        deferred_fields = {}
++
++        if Model not in field_names_cache:
++            field_names_cache[Model] = {f.name for f in Model._meta.get_fields()}
++        field_names = field_names_cache[Model]
++
++        # Handle each field
++        for field_name, field_value in d["fields"].items():
++            if ignorenonexistent and field_name not in field_names:
++                # skip fields no longer on model
++                continue
++
++            field = Model._meta.get_field(field_name)
++
++            # Handle M2M relations
++            if field.remote_field and isinstance(
++                field.remote_field, models.ManyToManyRel
++            ):
++                try:
++                    values = base.deserialize_m2m_values(
++                        field, field_value, using, handle_forward_references
++                    )
++                except base.M2MDeserializationError as e:
++                    raise base.DeserializationError.WithData(
++                        e.original_exc, d["model"], d.get("pk"), e.pk
++                    )
++                if values == base.DEFER_FIELD:
++                    deferred_fields[field] = field_value
++                else:
++                    m2m_data[field.name] = values
++            # Handle FK fields
++            elif field.remote_field and isinstance(
++                field.remote_field, models.ManyToOneRel
++            ):
++                try:
++                    value = base.deserialize_fk_value(
++                        field, field_value, using, handle_forward_references
++                    )
++                except Exception as e:
++                    raise base.DeserializationError.WithData(
++                        e, d["model"], d.get("pk"), field_value
++                    )
++                if value == base.DEFER_FIELD:
++                    deferred_fields[field] = field_value
++                else:
++                    data[field.attname] = value
++            # Handle all other fields
++            else:
++                try:
++                    data[field.name] = field.to_python(field_value)
++                except Exception as e:
++                    raise base.DeserializationError.WithData(
++                        e, d["model"], d.get("pk"), field_value
++                    )
++
++        obj = base.build_instance(Model, data, using)
++        yield base.DeserializedObject(obj, m2m_data, deferred_fields)
++
++
++def _get_model(model_identifier):
++    """Look up a model from an "app_label.model_name" string."""
++    try:
++        return apps.get_model(model_identifier)
++    except (LookupError, TypeError):
++        raise base.DeserializationError(
++            "Invalid model identifier: '%s'" % model_identifier
++        )
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1caeff1a13
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,73 @@
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import models
++from django.core import serializers
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Define the models as described in the issue
++from django.db import models
++from django.db.models import Manager
++
++class TestTagManager(Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        qs = qs.select_related("master")  # follow master when retrieving object by default
++        return qs
++
++class TestTagMaster(models.Model):
++    name = models.CharField(max_length=120)
++
++class TestTag(models.Model):
++    # default = Manager()  # solution is to define custom default manager, which is used by RelatedManager
++    objects = TestTagManager()
++    name = models.CharField(max_length=120)
++    master = models.ForeignKey(TestTagMaster, on_delete=models.SET_NULL, null=True)
++
++class Test(models.Model):
++    name = models.CharField(max_length=120)
++    tags = models.ManyToManyField(TestTag, blank=True)
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestTagMaster)
++    schema_editor.create_model(TestTag)
++    schema_editor.create_model(Test)
++
++# Test the issue
++print("Creating test data...")
++tag_master = TestTagMaster.objects.create(name="master")
++tag = TestTag.objects.create(name="tag", master=tag_master)
++test = Test.objects.create(name="test")
++test.tags.add(tag)
++test.save()
++
++print("Attempting to serialize...")
++try:
++    result = serializers.serialize("json", [test])
++    print("SUCCESS: Serialization worked!")
++    print(result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/simple_test.py b/simple_test.py
+new file mode 100644
+index 0000000000..c435f28b67
+--- /dev/null
++++ b/simple_test.py
+@@ -0,0 +1,90 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import serializers
++
++# Create a custom manager with select_related
++class TestTagManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        qs = qs.select_related("author")  # follow author when retrieving object by default
++        return qs
++
++# Create models similar to the issue
++class Author(models.Model):
++    name = models.CharField(max_length=20)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestTagMaster(models.Model):
++    name = models.CharField(max_length=120)
++    
++    class Meta:
++        app_label = 'test'
++
++class TestTag(models.Model):
++    # default = Manager()  # solution is to define custom default manager, which is used by RelatedManager
++    objects = TestTagManager()
++    name = models.CharField(max_length=120)
++    author = models.ForeignKey(Author, on_delete=models.SET_NULL, null=True)
++    
++    class Meta:
++        app_label = 'test'
++
++class Test(models.Model):
++    name = models.CharField(max_length=120)
++    tags = models.ManyToManyField(TestTag, blank=True)
++    
++    class Meta:
++        app_label = 'test'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(TestTagMaster)
++    schema_editor.create_model(TestTag)
++    schema_editor.create_model(Test)
++
++# Test the issue
++print("Creating test data...")
++author = Author.objects.create(name="Test Author")
++tag_master = TestTagMaster.objects.create(name="master")
++tag = TestTag.objects.create(name="tag", author=author)
++test = Test.objects.create(name="test")
++test.tags.add(tag)
++test.save()
++
++print("Attempting to serialize...")
++try:
++    result = serializers.serialize("json", [test])
++    print("SUCCESS: Serialization worked!")
++    print(result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..cbb15ca840
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python
++"""
++Test case to verify the fix for serialization of m2m relation with custom manager using select_related
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import serializers
++
++# Create a custom manager with select_related exactly as in the PR
++class TestTagManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        qs = qs.select_related("author")  # follow author when retrieving object by default
++        return qs
++
++# Create models exactly as in the PR description
++class Author(models.Model):
++    name = models.CharField(max_length=120)
++    
++    class Meta:
++        app_label = 'testapp'
++
++class TestTag(models.Model):
++    # default = Manager()  # solution is to define custom default manager, which is used by RelatedManager
++    objects = TestTagManager()
++    name = models.CharField(max_length=120)
++    author = models.ForeignKey(Author, on_delete=models.SET_NULL, null=True)
++    
++    class Meta:
++        app_label = 'testapp'
++
++class Test(models.Model):
++    name = models.CharField(max_length=120)
++    tags = models.ManyToManyField(TestTag, blank=True)
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(TestTag)
++    schema_editor.create_model(Test)
++
++# Test the issue as described in the PR
++print("Creating test data...")
++author = Author.objects.create(name="Test Author")
++tag = TestTag.objects.create(name="tag", author=author)
++test = Test.objects.create(name="test")
++test.tags.add(tag)
++test.save()
++
++print("Testing direct access to tags...")
++try:
++    # This should work
++    tags_qs = test.tags.all()
++    print(f"Direct access works: {list(tags_qs)}")
++except Exception as e:
++    print(f"Direct access failed: {e}")
++
++print("Testing .only('pk') access...")
++try:
++    # This should work with the fix
++    tags_qs = test.tags.only("pk")
++    print(f".only('pk') works: {list(tags_qs)}")
++except Exception as e:
++    print(f".only('pk') failed: {e}")
++
++print("Attempting to serialize...")
++try:
++    result = serializers.serialize("json", [test])
++    print("SUCCESS: Serialization worked!")
++    print("Result:", result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_m2m_select_related.py b/test_m2m_select_related.py
+new file mode 100644
+index 0000000000..aa0d733a45
+--- /dev/null
++++ b/test_m2m_select_related.py
+@@ -0,0 +1,101 @@
++#!/usr/bin/env python
++"""
++Test case to verify the fix for serialization of m2m relation with custom manager using select_related
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import serializers
++
++# Create a custom manager with select_related exactly as in the PR
++class TestTagManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        qs = qs.select_related("master")  # follow master when retrieving object by default
++        return qs
++
++# Create models exactly as in the PR description
++class TestTagMaster(models.Model):
++    name = models.CharField(max_length=120)
++    
++    class Meta:
++        app_label = 'testapp'
++
++class TestTag(models.Model):
++    # default = Manager()  # solution is to define custom default manager, which is used by RelatedManager
++    objects = TestTagManager()
++    name = models.CharField(max_length=120)
++    master = models.ForeignKey(TestTagMaster, on_delete=models.SET_NULL, null=True)
++    
++    class Meta:
++        app_label = 'testapp'
++
++class Test(models.Model):
++    name = models.CharField(max_length=120)
++    tags = models.ManyToManyField(TestTag, blank=True)
++    
++    class Meta:
++        app_label = 'testapp'
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestTagMaster)
++    schema_editor.create_model(TestTag)
++    schema_editor.create_model(Test)
++
++# Test the issue as described in the PR
++print("Creating test data...")
++tag_master = TestTagMaster.objects.create(name="master")
++tag = TestTag.objects.create(name="tag", master=tag_master)
++test = Test.objects.create(name="test")
++test.tags.add(tag)
++test.save()
++
++print("Testing direct access to tags...")
++try:
++    # This should work
++    tags_qs = test.tags.all()
++    print(f"Direct access works: {list(tags_qs)}")
++except Exception as e:
++    print(f"Direct access failed: {e}")
++
++print("Testing .only('pk') access...")
++try:
++    # This should work with the fix
++    tags_qs = test.tags.only("pk")
++    print(f".only('pk') works: {list(tags_qs)}")
++except Exception as e:
++    print(f".only('pk') failed: {e}")
++
++print("Attempting to serialize...")
++try:
++    result = serializers.serialize("json", [test])
++    print("SUCCESS: Serialization worked!")
++    print("Result:", result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_reproduce.py b/test_reproduce.py
+new file mode 100644
+index 0000000000..f779c58b9a
+--- /dev/null
++++ b/test_reproduce.py
+@@ -0,0 +1,78 @@
++#!/usr/bin/env python
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.core import serializers
++
++# Create a custom manager with select_related
++class TestTagManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        qs = qs.select_related("author")  # follow author when retrieving object by default
++        return qs
++
++# Create models similar to the issue
++class Author(models.Model):
++    name = models.CharField(max_length=20)
++
++class TestTagMaster(models.Model):
++    name = models.CharField(max_length=120)
++
++class TestTag(models.Model):
++    # default = Manager()  # solution is to define custom default manager, which is used by RelatedManager
++    objects = TestTagManager()
++    name = models.CharField(max_length=120)
++    author = models.ForeignKey(Author, on_delete=models.SET_NULL, null=True)
++
++class Test(models.Model):
++    name = models.CharField(max_length=120)
++    tags = models.ManyToManyField(TestTag, blank=True)
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(TestTagMaster)
++    schema_editor.create_model(TestTag)
++    schema_editor.create_model(Test)
++
++# Test the issue
++print("Creating test data...")
++author = Author.objects.create(name="Test Author")
++tag_master = TestTagMaster.objects.create(name="master")
++tag = TestTag.objects.create(name="tag", author=author)
++test = Test.objects.create(name="test")
++test.tags.add(tag)
++test.save()
++
++print("Attempting to serialize...")
++try:
++    result = serializers.serialize("json", [test])
++    print("SUCCESS: Serialization worked!")
++    print(result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/testapp/__init__.py b/testapp/__init__.py
+new file mode 100644
+index 0000000000..aae0e18b78
+--- /dev/null
++++ b/testapp/__init__.py
+@@ -0,0 +1 @@
++# testapp
+diff --git a/testapp/models.py b/testapp/models.py
+new file mode 100644
+index 0000000000..842936580f
+--- /dev/null
++++ b/testapp/models.py
+@@ -0,0 +1,23 @@
++from django.db import models
++
++class Author(models.Model):
++    name = models.CharField(max_length=20)
++
++class TestTagMaster(models.Model):
++    name = models.CharField(max_length=120)
++
++class TestTagManager(models.Manager):
++    def get_queryset(self):
++        qs = super().get_queryset()
++        qs = qs.select_related("author")  # follow author when retrieving object by default
++        return qs
++
++class TestTag(models.Model):
++    # default = Manager()  # solution is to define custom default manager, which is used by RelatedManager
++    objects = TestTagManager()
++    name = models.CharField(max_length=120)
++    author = models.ForeignKey(Author, on_delete=models.SET_NULL, null=True)
++
++class Test(models.Model):
++    name = models.CharField(max_length=120)
++    tags = models.ManyToManyField(TestTag, blank=True)
+diff --git a/testapp/models/__init__.py b/testapp/models/__init__.py
+new file mode 100644
+index 0000000000..e69de29bb2
+diff --git a/testapp/settings.py b/testapp/settings.py
+new file mode 100644
+index 0000000000..810851a1ba
+--- /dev/null
++++ b/testapp/settings.py
+@@ -0,0 +1,18 @@
++import os
++
++DEBUG = True
++
++DATABASES = {
++    'default': {
++        'ENGINE': 'django.db.backends.sqlite3',
++        'NAME': ':memory:',
++    }
++}
++
++INSTALLED_APPS = [
++    'django.contrib.contenttypes',
++    'django.contrib.auth',
++    'testapp',
++]
++
++USE_TZ = True
+diff --git a/testapp/test_issue.py b/testapp/test_issue.py
+new file mode 100644
+index 0000000000..41752659fb
+--- /dev/null
++++ b/testapp/test_issue.py
+@@ -0,0 +1,54 @@
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++            'testapp',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from testapp.models import Author, TestTag, Test, TestTagMaster
++from django.core import serializers
++
++# Create tables
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(Author)
++    schema_editor.create_model(TestTagMaster)
++    schema_editor.create_model(TestTag)
++    schema_editor.create_model(Test)
++
++# Test the issue
++print("Creating test data...")
++author = Author.objects.create(name="Test Author")
++tag_master = TestTagMaster.objects.create(name="master")
++tag = TestTag.objects.create(name="tag", author=author)
++test = Test.objects.create(name="test")
++test.tags.add(tag)
++test.save()
++
++print("Attempting to serialize...")
++try:
++    result = serializers.serialize("json", [test])
++    print("SUCCESS: Serialization worked!")
++    print(result)
++except Exception as e:
++    print(f"ERROR: {type(e).__name__}: {e}")
++    import traceback
++    traceback.print_exc()

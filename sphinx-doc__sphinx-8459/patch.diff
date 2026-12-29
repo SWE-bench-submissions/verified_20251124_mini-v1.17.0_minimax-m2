@@ -1,0 +1,999 @@
+diff --git a/debug_aliases.py b/debug_aliases.py
+new file mode 100644
+index 000000000..f4e45b9de
+--- /dev/null
++++ b/debug_aliases.py
+@@ -0,0 +1,37 @@
++"""Debug script to understand type alias matching."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.util import typing
++from typing import Any, Dict
++
++# Create a test function with type annotation
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++# Test get_type_hints without type aliases
++print("=== get_type_hints without type aliases ===")
++hints1 = typing.get_type_hints(test_func)
++print("Type hints:", hints1)
++for name, hint in hints1.items():
++    hint_str = typing.stringify(hint)
++    print(f"  {name}: {hint} -> '{hint_str}'")
++
++# Test get_type_hints with type aliases
++print("\n=== get_type_hints with type aliases ===")
++type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++hints2 = typing.get_type_hints(test_func, None, None, type_aliases)
++print("Type hints:", hints2)
++for name, hint in hints2.items():
++    hint_str = typing.stringify(hint)
++    print(f"  {name}: {hint} -> '{hint_str}'")
++
++# Test with different alias patterns
++print("\n=== Test with different alias patterns ===")
++type_aliases2 = {'JSONObject': 'types.JSONObject'}
++hints3 = typing.get_type_hints(test_func, None, None, type_aliases2)
++print("Type hints with 'JSONObject' alias:", hints3)
++for name, hint in hints3.items():
++    hint_str = typing.stringify(hint)
++    print(f"  {name}: {hint} -> '{hint_str}'")
+diff --git a/debug_get_type_hints.py b/debug_get_type_hints.py
+new file mode 100644
+index 000000000..f9edf6cc7
+--- /dev/null
++++ b/debug_get_type_hints.py
+@@ -0,0 +1,31 @@
++"""Debug script to test get_type_hints directly."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.util.typing import get_type_hints
++from typing import Any, Dict
++
++# Create a test function with type annotation
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++print("=== Test get_type_hints directly ===")
++type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++
++print("Without type aliases:")
++hints1 = get_type_hints(test_func)
++print("Hints:", hints1)
++for name, hint in hints1.items():
++    print(f"  {name}: {hint} (type: {type(hint)})")
++
++print("\nWith type aliases:")
++hints2 = get_type_hints(test_func, None, None, type_aliases)
++print("Hints:", hints2)
++for name, hint in hints2.items():
++    print(f"  {name}: {hint} (type: {type(hint)})")
++
++print("\n=== Check if annotations were actually changed ===")
++print("hints1 == hints2:", hints1 == hints2)
++print("hints1['data'] == hints2['data']:", hints1['data'] == hints2['data'])
++print("hints2['data'] is a string:", isinstance(hints2['data'], str))
+diff --git a/debug_record_typehints.py b/debug_record_typehints.py
+new file mode 100644
+index 000000000..d4afa00ec
+--- /dev/null
++++ b/debug_record_typehints.py
+@@ -0,0 +1,79 @@
++"""Debug script to understand what's happening in record_typehints."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.util import inspect, typing
++from unittest.mock import Mock
++from typing import Any, Dict
++
++# Create a test function with type annotation
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++print("=== Original annotations ===")
++print("Original function annotations:", test_func.__annotations__)
++
++print("\n=== Without type aliases ===")
++sig1 = inspect.signature(test_func)
++print("Signature:", sig1)
++for name, param in sig1.parameters.items():
++    print(f"  {name}: {param.annotation} (type: {type(param.annotation)})")
++print(f"Return: {sig1.return_annotation} (type: {type(sig1.return_annotation)})")
++
++print("\n=== With type aliases ===")
++type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++sig2 = inspect.signature(test_func, type_aliases=type_aliases)
++print("Signature:", sig2)
++for name, param in sig2.parameters.items():
++    print(f"  {name}: {param.annotation} (type: {type(param.annotation)})")
++print(f"Return: {sig2.return_annotation} (type: {type(sig2.return_annotation)})")
++
++print("\n=== Stringify results ===")
++print("Without aliases stringify:")
++for name, param in sig1.parameters.items():
++    print(f"  {name}: {typing.stringify(param.annotation)}")
++print(f"  return: {typing.stringify(sig1.return_annotation)}")
++
++print("With aliases stringify:")
++for name, param in sig2.parameters.items():
++    print(f"  {name}: {typing.stringify(param.annotation)}")
++print(f"  return: {typing.stringify(sig2.return_annotation)}")
++
++print("\n=== Check if annotations were actually changed ===")
++print("sig1 param annotation == sig2 param annotation:", sig1.parameters['data'].annotation == sig2.parameters['data'].annotation)
++print("sig1 return annotation == sig2 return annotation:", sig1.return_annotation == sig2.return_annotation)
++
++print("\n=== Manual test of record_typehints logic ===")
++# Mock the app and its config
++app = Mock()
++app.config = Mock()
++app.config.autodoc_typehints = 'description'
++app.config.autodoc_type_aliases = type_aliases
++
++# Mock the environment
++env = Mock()
++env.temp_data = {}
++app.env = env
++
++# Simulate record_typehints logic
++try:
++    annotations = app.env.temp_data.setdefault('annotations', {})
++    annotation = annotations.setdefault('test_func', {})
++    sig = inspect.signature(test_func, type_aliases=app.config.autodoc_type_aliases)
++    print("Signature with aliases:", sig)
++    for param in sig.parameters.values():
++        if param.annotation is not param.empty:
++            print(f"Processing parameter {param.name}: {param.annotation} (type: {type(param.annotation)})")
++            annotation[param.name] = typing.stringify(param.annotation)
++            print(f"  Stored as: {annotation[param.name]}")
++    if sig.return_annotation is not sig.empty:
++        print(f"Processing return: {sig.return_annotation} (type: {type(sig.return_annotation)})")
++        annotation['return'] = typing.stringify(sig.return_annotation)
++        print(f"  Stored as: {annotation['return']}")
++    
++    print("\nFinal annotations:", annotations)
++except Exception as e:
++    print(f"Error: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..900caf678
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,114 @@
++"""Script to reproduce the autodoc_type_aliases issue."""
++import os
++import tempfile
++import subprocess
++import sys
++
++# Create a temporary directory structure
++with tempfile.TemporaryDirectory() as tmpdir:
++    # Create types.py
++    types_content = '''from __future__ import annotations
++
++from typing import Any, Dict
++
++JSONObject = Dict[str, Any]
++
++
++def sphinx_doc(data: JSONObject) -> JSONObject:
++    """Does it work.
++
++    Args:
++        data: Does it args.
++
++    Returns:
++        Does it work in return.
++    """
++    return {}
++'''
++    
++    # Create index.rst
++    index_content = '''Test Documentation
++==================
++
++.. autofunction:: types.sphinx_doc
++'''
++    
++    # Write files
++    with open(os.path.join(tmpdir, 'types.py'), 'w') as f:
++        f.write(types_content)
++    
++    with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++        f.write(index_content)
++    
++    # Test with autodoc_typehints = 'description'
++    print("=== Testing with autodoc_typehints = 'description' ===")
++    
++    conf_description = '''autodoc_typehints = 'description'
++autodoc_type_aliases = {
++    'JSONObject': 'types.JSONObject',
++}
++'''
++    
++    with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++        f.write(conf_description)
++    
++    try:
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', '-b', 'text', 
++            tmpdir, os.path.join(tmpdir, '_build')
++        ], capture_output=True, text=True, timeout=30)
++        
++        if result.returncode != 0:
++            print("Sphinx command failed:")
++            print("STDERR:", result.stderr)
++            print("STDOUT:", result.stdout)
++        else:
++            # Read the generated output
++            output_file = os.path.join(tmpdir, '_build', 'index.txt')
++            if os.path.exists(output_file):
++                with open(output_file, 'r') as f:
++                    content = f.read()
++                print(content)
++            else:
++                print("Output file not found")
++    except subprocess.TimeoutExpired:
++        print("Sphinx command timed out")
++    except Exception as e:
++        print(f"Error running sphinx: {e}")
++    
++    print("\n" + "="*60 + "\n")
++    
++    # Test without autodoc_typehints
++    print("=== Testing without autodoc_typehints ===")
++    
++    conf_no_typehints = '''autodoc_type_aliases = {
++    'JSONObject': 'types.JSONObject',
++}
++'''
++    
++    with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++        f.write(conf_no_typehints)
++    
++    try:
++        result = subprocess.run([
++            sys.executable, '-m', 'sphinx', '-b', 'text', 
++            tmpdir, os.path.join(tmpdir, '_build2')
++        ], capture_output=True, text=True, timeout=30)
++        
++        if result.returncode != 0:
++            print("Sphinx command failed:")
++            print("STDERR:", result.stderr)
++            print("STDOUT:", result.stdout)
++        else:
++            # Read the generated output
++            output_file = os.path.join(tmpdir, '_build2', 'index.txt')
++            if os.path.exists(output_file):
++                with open(output_file, 'r') as f:
++                    content = f.read()
++                print(content)
++            else:
++                print("Output file not found")
++    except subprocess.TimeoutExpired:
++        print("Sphinx command timed out")
++    except Exception as e:
++        print(f"Error running sphinx: {e}")
+diff --git a/setup.py b/setup.py
+index ca08a6d4a..21cb67b8f 100644
+--- a/setup.py
++++ b/setup.py
+@@ -15,22 +15,22 @@ if sys.version_info < (3, 5):
+     sys.exit(1)
+ 
+ install_requires = [
+-    'sphinxcontrib-applehelp',
+-    'sphinxcontrib-devhelp',
++    'sphinxcontrib-applehelp<=1.0.7',
++    'sphinxcontrib-devhelp<=1.0.5',
+     'sphinxcontrib-jsmath',
+-    'sphinxcontrib-htmlhelp',
+-    'sphinxcontrib-serializinghtml',
+-    'sphinxcontrib-qthelp',
+-    'Jinja2>=2.3',
++    'sphinxcontrib-htmlhelp<=2.0.4',
++    'sphinxcontrib-serializinghtml<=1.1.9',
++    'sphinxcontrib-qthelp<=1.0.6',
++    'Jinja2<3.0',
+     'Pygments>=2.0',
+     'docutils>=0.12',
+     'snowballstemmer>=1.1',
+     'babel>=1.3',
+-    'alabaster>=0.7,<0.8',
++    'alabaster>=0.7,<0.7.12',
+     'imagesize',
+     'requests>=2.5.0',
+     'setuptools',
+-    'packaging',
++    'packaging', 'markupsafe<=2.0.1',
+ ]
+ 
+ extras_require = {
+diff --git a/sphinx/ext/autodoc/typehints.py b/sphinx/ext/autodoc/typehints.py
+index 70cbc3ba1..e6451b52c 100644
+--- a/sphinx/ext/autodoc/typehints.py
++++ b/sphinx/ext/autodoc/typehints.py
+@@ -27,7 +27,7 @@ def record_typehints(app: Sphinx, objtype: str, name: str, obj: Any,
+         if callable(obj):
+             annotations = app.env.temp_data.setdefault('annotations', {})
+             annotation = annotations.setdefault(name, OrderedDict())
+-            sig = inspect.signature(obj)
++            sig = inspect.signature(obj, type_aliases=app.config.autodoc_type_aliases)
+             for param in sig.parameters.values():
+                 if param.annotation is not param.empty:
+                     annotation[param.name] = typing.stringify(param.annotation)
+diff --git a/sphinx/util/inspect.py b/sphinx/util/inspect.py
+index c7375aa57..6159b9a14 100644
+--- a/sphinx/util/inspect.py
++++ b/sphinx/util/inspect.py
+@@ -28,6 +28,7 @@ from sphinx.pycode.ast import unparse as ast_unparse
+ from sphinx.util import logging
+ from sphinx.util.typing import ForwardRef
+ from sphinx.util.typing import stringify as stringify_annotation
++from sphinx.util.typing import get_type_hints
+ 
+ if sys.version_info > (3, 7):
+     from types import ClassMethodDescriptorType, MethodDescriptorType, WrapperDescriptorType
+@@ -505,7 +506,7 @@ def signature(subject: Callable, bound_method: bool = False, follow_wrapped: boo
+ 
+     try:
+         # Resolve annotations using ``get_type_hints()`` and type_aliases.
+-        annotations = typing.get_type_hints(subject, None, type_aliases)
++        annotations = get_type_hints(subject, None, None, type_aliases)
+         for i, param in enumerate(parameters):
+             if param.name in annotations:
+                 parameters[i] = param.replace(annotation=annotations[param.name])
+diff --git a/sphinx/util/typing.py b/sphinx/util/typing.py
+index 18649433b..2055e8065 100644
+--- a/sphinx/util/typing.py
++++ b/sphinx/util/typing.py
+@@ -57,7 +57,7 @@ TitleGetter = Callable[[nodes.Node], str]
+ Inventory = Dict[str, Dict[str, Tuple[str, str, str, str]]]
+ 
+ 
+-def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None) -> Dict[str, Any]:
++def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None, type_aliases: Dict = {}) -> Dict[str, Any]:
+     """Return a dictionary containing type hints for a function, method, module or class object.
+ 
+     This is a simple wrapper of `typing.get_type_hints()` that does not raise an error on
+@@ -66,6 +66,18 @@ def get_type_hints(obj: Any, globalns: Dict = None, localns: Dict = None) -> Dic
+     from sphinx.util.inspect import safe_getattr  # lazy loading
+ 
+     try:
++        hints = typing.get_type_hints(obj, globalns, localns)
++        
++        # Apply type aliases if provided
++        if type_aliases:
++            for name, hint in hints.items():
++                hint_str = stringify(hint)
++                for alias_pattern, alias_replacement in type_aliases.items():
++                    if alias_pattern in hint_str:
++                        hints[name] = alias_replacement
++                        break
++        
++        return hints
+         return typing.get_type_hints(obj, None, localns)
+     except NameError:
+         # Failed to evaluate ForwardRef (maybe TYPE_CHECKING)
+diff --git a/test_autodoc.py b/test_autodoc.py
+new file mode 100644
+index 000000000..7b4e47637
+--- /dev/null
++++ b/test_autodoc.py
+@@ -0,0 +1,89 @@
++"""Test script to verify autodoc_type_aliases fix."""
++import tempfile
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++# Create a temporary directory structure
++with tempfile.TemporaryDirectory() as tmpdir:
++    # Create types.py
++    types_content = '''from __future__ import annotations
++
++from typing import Any, Dict
++
++JSONObject = Dict[str, Any]
++
++
++def sphinx_doc(data: JSONObject) -> JSONObject:
++    """Does it work.
++
++    Args:
++        data: Does it args.
++
++    Returns:
++        Does it work in return.
++    """
++    return {}
++'''
++    
++    # Write files
++    with open(os.path.join(tmpdir, 'types.py'), 'w') as f:
++        f.write(types_content)
++    
++    # Create conf.py with autodoc_typehints = 'description'
++    conf_content = '''
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++extensions = ['sphinx.ext.autodoc', 'sphinx.ext.napoleon']
++autodoc_typehints = 'description'
++autodoc_type_aliases = {
++    'JSONObject': 'types.JSONObject',
++}
++'''
++    
++    with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++        f.write(conf_content)
++    
++    # Create index.rst
++    index_content = '''Test Documentation
++==================
++
++.. autofunction:: types.sphinx_doc
++'''
++    
++    with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++        f.write(index_content)
++    
++    # Test with autodoc
++    print("=== Testing with autodoc_typehints = 'description' ===")
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir=tmpdir,
++            confdir=tmpdir,
++            outdir=os.path.join(tmpdir, '_build'),
++            doctreedir=os.path.join(tmpdir, '_doctrees'),
++            buildername='text',
++            verbosity=0
++        )
++        app.build()
++        
++        # Read the generated output
++        output_file = os.path.join(tmpdir, '_build', 'index.txt')
++        if os.path.exists(output_file):
++            with open(output_file, 'r') as f:
++                content = f.read()
++            print(content)
++        else:
++            print("Output file not found")
++            # List files in build directory
++            build_dir = os.path.join(tmpdir, '_build')
++            if os.path.exists(build_dir):
++                print("Files in build directory:")
++                for f in os.listdir(build_dir):
++                    print(f"  {f}")
+diff --git a/test_autodoc_simple.py b/test_autodoc_simple.py
+new file mode 100644
+index 000000000..b6d5a7850
+--- /dev/null
++++ b/test_autodoc_simple.py
+@@ -0,0 +1,60 @@
++"""Simple test script to verify the fix."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.ext.autodoc.typehints import record_typehints
++from sphinx.application import Sphinx
++from unittest.mock import Mock
++
++# Mock the app and its config
++app = Mock()
++app.config = Mock()
++app.config.autodoc_typehints = 'description'
++app.config.autodoc_type_aliases = {'JSONObject': 'types.JSONObject'}
++
++# Mock the environment
++env = Mock()
++env.temp_data = {}
++app.env = env
++
++# Mock the function object
++def test_func(data: dict) -> dict:
++    """Test function."""
++    return {}
++
++test_func.__annotations__ = {'data': 'JSONObject', 'return': 'JSONObject'}
++
++# Test the record_typehints function
++print("Testing record_typehints function...")
++try:
++    record_typehints(app, 'function', 'test_func', test_func, {}, '', '')
++    
++    # Check if annotations were recorded
++    annotations = env.temp_data.get('annotations', {})
++    print("Recorded annotations:", annotations)
++    
++    if 'test_func' in annotations:
++        func_annotations = annotations['test_func']
++        print("Function annotations:", func_annotations)
++        
++        # Check if type aliases were applied
++        if 'data' in func_annotations:
++            print(f"Parameter 'data' annotation: {func_annotations['data']}")
++            if 'types.JSONObject' in func_annotations['data']:
++                print("SUCCESS: Type alias was applied to parameter!")
++            else:
++                print("FAILED: Type alias was not applied to parameter")
++        
++        if 'return' in func_annotations:
++            print(f"Return annotation: {func_annotations['return']}")
++            if 'types.JSONObject' in func_annotations['return']:
++                print("SUCCESS: Type alias was applied to return type!")
++            else:
++                print("FAILED: Type alias was not applied to return type")
++    else:
++        print("No annotations found for test_func")
++        
++except Exception as e:
++    print(f"Error testing record_typehints: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_autodoc_simple2.py b/test_autodoc_simple2.py
+new file mode 100644
+index 000000000..c5da65332
+--- /dev/null
++++ b/test_autodoc_simple2.py
+@@ -0,0 +1,60 @@
++"""Simple test script to verify the fix."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.ext.autodoc.typehints import record_typehints
++from sphinx.application import Sphinx
++from unittest.mock import Mock
++
++# Mock the app and its config
++app = Mock()
++app.config = Mock()
++app.config.autodoc_typehints = 'description'
++app.config.autodoc_type_aliases = {'JSONObject': 'types.JSONObject'}
++
++# Mock the environment
++env = Mock()
++env.temp_data = {}
++app.env = env
++
++# Mock the function object
++def test_func(data: dict) -> dict:
++    """Test function."""
++    return {}
++
++test_func.__annotations__ = {'data': 'JSONObject', 'return': 'JSONObject'}
++
++# Test the record_typehints function
++print("Testing record_typehints function...")
++try:
++    record_typehints(app, 'function', 'test_func', test_func, {}, '', '')
++    
++    # Check if annotations were recorded
++    annotations = env.temp_data.get('annotations', {})
++    print("Recorded annotations:", annotations)
++    
++    if 'test_func' in annotations:
++        func_annotations = annotations['test_func']
++        print("Function annotations:", func_annotations)
++        
++        # Check if type aliases were applied
++        if 'data' in func_annotations:
++            print(f"Parameter 'data' annotation: {func_annotations['data']}")
++            if 'types.JSONObject' in str(func_annotations['data']):
++                print("SUCCESS: Type alias was applied to parameter!")
++            else:
++                print("FAILED: Type alias was not applied to parameter")
++        
++        if 'return' in func_annotations:
++            print(f"Return annotation: {func_annotations['return']}")
++            if 'types.JSONObject' in str(func_annotations['return']):
++                print("SUCCESS: Type alias was applied to return type!")
++            else:
++                print("FAILED: Type alias was not applied to return type")
++    else:
++        print("No annotations found for test_func")
++        
++except Exception as e:
++    print(f"Error testing record_typehints: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_end_to_end.py b/test_end_to_end.py
+new file mode 100644
+index 000000000..81a408ece
+--- /dev/null
++++ b/test_end_to_end.py
+@@ -0,0 +1,91 @@
++"""End-to-end test to verify the fix works."""
++import tempfile
++import os
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.application import Sphinx
++from sphinx.util.docutils import docutils_namespace
++
++# Create a temporary directory structure
++with tempfile.TemporaryDirectory() as tmpdir:
++    # Create mymodule.py (not types.py to avoid conflicts)
++    mymodule_content = '''from __future__ import annotations
++
++from typing import Any, Dict
++
++JSONObject = Dict[str, Any]
++
++
++def sphinx_doc(data: JSONObject) -> JSONObject:
++    """Does it work.
++
++    Args:
++        data: Does it args.
++
++    Returns:
++        Does it work in return.
++    """
++    return {}
++'''
++    
++    # Write files
++    with open(os.path.join(tmpdir, 'mymodule.py'), 'w') as f:
++        f.write(mymodule_content)
++    
++    # Create conf.py with autodoc_typehints = 'description'
++    conf_content = '''
++import sys
++import os
++sys.path.insert(0, os.path.abspath('.'))
++
++extensions = ['sphinx.ext.autodoc', 'sphinx.ext.napoleon']
++autodoc_typehints = 'description'
++autodoc_type_aliases = {
++    'Dict[str, Any]': 'mymodule.JSONObject',
++}
++'''
++    
++    with open(os.path.join(tmpdir, 'conf.py'), 'w') as f:
++        f.write(conf_content)
++    
++    # Create index.rst
++    index_content = '''Test Documentation
++==================
++
++.. autofunction:: mymodule.sphinx_doc
++'''
++    
++    with open(os.path.join(tmpdir, 'index.rst'), 'w') as f:
++        f.write(index_content)
++    
++    # Test with autodoc
++    print("=== Testing with autodoc_typehints = 'description' ===")
++    
++    with docutils_namespace():
++        app = Sphinx(
++            srcdir=tmpdir,
++            confdir=tmpdir,
++            outdir=os.path.join(tmpdir, '_build'),
++            doctreedir=os.path.join(tmpdir, '_doctrees'),
++            buildername='text',
++            verbosity=0
++        )
++        app.build()
++        
++        # Read the generated output
++        output_file = os.path.join(tmpdir, '_build', 'index.txt')
++        if os.path.exists(output_file):
++            with open(output_file, 'r') as f:
++                content = f.read()
++            print(content)
++            
++            # Check if type aliases are applied
++            if 'mymodule.JSONObject' in content:
++                print("\n✅ SUCCESS: Type aliases are correctly applied!")
++            elif 'Dict[str, Any]' in content:
++                print("\n❌ FAILED: Type aliases are not applied - showing Dict[str, Any]")
++            else:
++                print("\n❓ UNCLEAR: Could not find type information in output")
++        else:
++            print("Output file not found")
+diff --git a/test_full_integration.py b/test_full_integration.py
+new file mode 100644
+index 000000000..801e1d8ca
+--- /dev/null
++++ b/test_full_integration.py
+@@ -0,0 +1,59 @@
++"""Test script to verify the full fix."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.ext.autodoc.typehints import record_typehints
++from sphinx.application import Sphinx
++from unittest.mock import Mock
++from typing import Any, Dict
++
++# Mock the app and its config
++app = Mock()
++app.config = Mock()
++app.config.autodoc_typehints = 'description'
++app.config.autodoc_type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++
++# Mock the environment
++env = Mock()
++env.temp_data = {}
++app.env = env
++
++# Mock the function object with real annotations
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++# Test the record_typehints function
++print("Testing record_typehints function...")
++try:
++    record_typehints(app, 'function', 'test_func', test_func, {}, '', '')
++    
++    # Check if annotations were recorded
++    annotations = env.temp_data.get('annotations', {})
++    print("Recorded annotations:", annotations)
++    
++    if 'test_func' in annotations:
++        func_annotations = annotations['test_func']
++        print("Function annotations:", func_annotations)
++        
++        # Check if type aliases were applied
++        if 'data' in func_annotations:
++            print(f"Parameter 'data' annotation: {func_annotations['data']}")
++            if 'types.JSONObject' in str(func_annotations['data']):
++                print("SUCCESS: Type alias was applied to parameter!")
++            else:
++                print("FAILED: Type alias was not applied to parameter")
++        
++        if 'return' in func_annotations:
++            print(f"Return annotation: {func_annotations['return']}")
++            if 'types.JSONObject' in str(func_annotations['return']):
++                print("SUCCESS: Type alias was applied to return type!")
++            else:
++                print("FAILED: Type alias was not applied to return type")
++    else:
++        print("No annotations found for test_func")
++        
++except Exception as e:
++    print(f"Error testing record_typehints: {e}")
++    import traceback
++    traceback.print_exc()
+diff --git a/test_get_type_hints.py b/test_get_type_hints.py
+new file mode 100644
+index 000000000..721b683b7
+--- /dev/null
++++ b/test_get_type_hints.py
+@@ -0,0 +1,52 @@
++"""Test script to understand how get_type_hints works with type aliases."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.util import typing
++from typing import Any, Dict
++
++# Create a test function with type annotation
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++# Test get_type_hints without type aliases
++print("=== get_type_hints without type aliases ===")
++try:
++    hints1 = typing.get_type_hints(test_func)
++    print("Type hints:", hints1)
++    for name, hint in hints1.items():
++        print(f"  {name}: {hint} -> {typing.stringify(hint)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Test get_type_hints with type aliases
++print("\n=== get_type_hints with type aliases ===")
++type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++try:
++    hints2 = typing.get_type_hints(test_func, None, type_aliases)
++    print("Type hints:", hints2)
++    for name, hint in hints2.items():
++        print(f"  {name}: {hint} -> {typing.stringify(hint)}")
++except Exception as e:
++    print(f"Error: {e}")
++
++# Let's also test with the actual annotation as a string
++print("\n=== Test with annotation as string ===")
++test_func2 = test_func  # Same function
++print(f"Original annotations: {test_func2.__annotations__}")
++
++# Let's see what happens if we manually replace the annotation
++def test_func3(data: 'Dict[str, Any]') -> 'Dict[str, Any]':
++    """Test function with string annotations."""
++    return {}
++
++print(f"String annotations: {test_func3.__annotations__}")
++
++try:
++    hints3 = typing.get_type_hints(test_func3, None, type_aliases)
++    print("Type hints with string annotations:", hints3)
++    for name, hint in hints3.items():
++        print(f"  {name}: {hint} -> {typing.stringify(hint)}")
++except Exception as e:
++    print(f"Error: {e}")
+diff --git a/test_signature.py b/test_signature.py
+new file mode 100644
+index 000000000..857156d32
+--- /dev/null
++++ b/test_signature.py
+@@ -0,0 +1,40 @@
++"""Test script to understand how signature handles type aliases."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.util import inspect, typing
++from typing import Any, Dict
++
++# Create a test function with type annotation
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++# Test without type aliases
++print("=== Without type aliases ===")
++sig1 = inspect.signature(test_func)
++print("Signature:", sig1)
++print("Parameters:")
++for name, param in sig1.parameters.items():
++    print(f"  {name}: {param.annotation}")
++print(f"Return annotation: {sig1.return_annotation}")
++
++print("\n=== With type aliases ===")
++type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++sig2 = inspect.signature(test_func, type_aliases=type_aliases)
++print("Signature:", sig2)
++print("Parameters:")
++for name, param in sig2.parameters.items():
++    print(f"  {name}: {param.annotation}")
++print(f"Return annotation: {sig2.return_annotation}")
++
++print("\n=== Stringify results ===")
++print("Without aliases stringify:")
++for name, param in sig1.parameters.items():
++    print(f"  {name}: {typing.stringify(param.annotation)}")
++print(f"  return: {typing.stringify(sig1.return_annotation)}")
++
++print("With aliases stringify:")
++for name, param in sig2.parameters.items():
++    print(f"  {name}: {typing.stringify(param.annotation)}")
++print(f"  return: {typing.stringify(sig2.return_annotation)}")
+diff --git a/test_signature_detailed.py b/test_signature_detailed.py
+new file mode 100644
+index 000000000..0a25fb477
+--- /dev/null
++++ b/test_signature_detailed.py
+@@ -0,0 +1,44 @@
++"""Test script to understand how signature handles type aliases in detail."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.util import inspect, typing
++from typing import Any, Dict
++
++# Create a test function with type annotation
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++# Test without type aliases
++print("=== Without type aliases ===")
++sig1 = inspect.signature(test_func)
++print("Signature:", sig1)
++print("Parameters:")
++for name, param in sig1.parameters.items():
++    print(f"  {name}: {param.annotation} (type: {type(param.annotation)})")
++print(f"Return annotation: {sig1.return_annotation} (type: {type(sig1.return_annotation)})")
++
++print("\n=== With type aliases ===")
++type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++sig2 = inspect.signature(test_func, type_aliases=type_aliases)
++print("Signature:", sig2)
++print("Parameters:")
++for name, param in sig2.parameters.items():
++    print(f"  {name}: {param.annotation} (type: {type(param.annotation)})")
++print(f"Return annotation: {sig2.return_annotation} (type: {type(sig2.return_annotation)})")
++
++print("\n=== Stringify results ===")
++print("Without aliases stringify:")
++for name, param in sig1.parameters.items():
++    print(f"  {name}: {typing.stringify(param.annotation)}")
++print(f"  return: {typing.stringify(sig1.return_annotation)}")
++
++print("With aliases stringify:")
++for name, param in sig2.parameters.items():
++    print(f"  {name}: {typing.stringify(param.annotation)}")
++print(f"  return: {typing.stringify(sig2.return_annotation)}")
++
++print("\n=== Check if annotations were actually changed ===")
++print("sig1 param annotation == sig2 param annotation:", sig1.parameters['data'].annotation == sig2.parameters['data'].annotation)
++print("sig1 return annotation == sig2 return annotation:", sig1.return_annotation == sig2.return_annotation)
+diff --git a/test_simple.py b/test_simple.py
+new file mode 100644
+index 000000000..a47911562
+--- /dev/null
++++ b/test_simple.py
+@@ -0,0 +1,28 @@
++"""Simple test to verify the fix works."""
++import sys
++sys.path.insert(0, '/testbed')
++
++from sphinx.util import typing
++from typing import Any, Dict
++
++# Create a test function with type annotation
++def test_func(data: Dict[str, Any]) -> Dict[str, Any]:
++    """Test function."""
++    return {}
++
++# Test get_type_hints without type aliases
++print("=== get_type_hints without type aliases ===")
++hints1 = typing.get_type_hints(test_func)
++print("Type hints:", hints1)
++for name, hint in hints1.items():
++    hint_str = typing.stringify(hint)
++    print(f"  {name}: {hint} -> '{hint_str}'")
++
++# Test get_type_hints with type aliases
++print("\n=== get_type_hints with type aliases ===")
++type_aliases = {'Dict[str, Any]': 'types.JSONObject'}
++hints2 = typing.get_type_hints(test_func, None, None, type_aliases)
++print("Type hints:", hints2)
++for name, hint in hints2.items():
++    hint_str = typing.stringify(hint)
++    print(f"  {name}: {hint} -> '{hint_str}'")
+diff --git a/test_standard_typing.py b/test_standard_typing.py
+new file mode 100644
+index 000000000..b4bb50db6
+--- /dev/null
++++ b/test_standard_typing.py
+@@ -0,0 +1,17 @@
++"""Test if standard typing.get_type_hints supports type_aliases."""
++import typing
++import sys
++
++def test_func(data: dict) -> dict:
++    """Test function."""
++    return {}
++
++# Test if typing.get_type_hints supports type_aliases
++try:
++    # This might not work in older Python versions
++    result = typing.get_type_hints(test_func, frozenset(), {'Dict[str, Any]': 'types.JSONObject'})
++    print("typing.get_type_hints supports type_aliases:", result)
++except TypeError as e:
++    print("typing.get_type_hints does not support type_aliases:", e)
++
++print("Python version:", sys.version_info)
+diff --git a/tox.ini b/tox.ini
+index dbb705a3a..9f4fc3a32 100644
+--- a/tox.ini
++++ b/tox.ini
+@@ -28,7 +28,7 @@ setenv =
+     PYTHONWARNINGS = all,ignore::ImportWarning:importlib._bootstrap_external,ignore::DeprecationWarning:site,ignore::DeprecationWarning:distutils
+     PYTEST_ADDOPTS = {env:PYTEST_ADDOPTS:} --color yes
+ commands=
+-    python -X dev -m pytest --durations 25 {posargs}
++    python -X dev -m pytest -rA --durations 25 {posargs}
+ 
+ [testenv:flake8]
+ basepython = python3

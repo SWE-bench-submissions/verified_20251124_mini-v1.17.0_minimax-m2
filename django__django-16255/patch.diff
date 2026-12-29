@@ -1,0 +1,261 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..9020b880ce
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,161 @@
++#!/usr/bin/env python3
++"""
++Comprehensive test for the sitemap ValueError fix.
++"""
++
++import os
++import sys
++import django
++from datetime import datetime
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.sitemaps',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sitemaps import Sitemap
++
++# Test cases
++class EmptySitemapWithCallableLastmod(Sitemap):
++    """Empty sitemap with callable lastmod."""
++    def items(self):
++        return []
++    
++    def lastmod(self, item):
++        return datetime.now()
++    
++    def location(self, item):
++        return "/test/"
++
++class EmptySitemapWithNonCallableLastmod(Sitemap):
++    """Empty sitemap with non-callable lastmod."""
++    def items(self):
++        return []
++    
++    lastmod = datetime(2023, 1, 1)
++    
++    def location(self, item):
++        return "/test/"
++
++class NonEmptySitemapWithCallableLastmod(Sitemap):
++    """Non-empty sitemap with callable lastmod."""
++    def items(self):
++        return ['item1', 'item2']
++    
++    def lastmod(self, item):
++        if item == 'item1':
++            return datetime(2023, 1, 1)
++        else:
++            return datetime(2023, 1, 2)
++    
++    def location(self, item):
++        return f"/test/{item}/"
++
++class NonEmptySitemapWithNonCallableLastmod(Sitemap):
++    """Non-empty sitemap with non-callable lastmod."""
++    def items(self):
++        return ['item1', 'item2']
++    
++    lastmod = datetime(2023, 1, 1)
++    
++    def location(self, item):
++        return f"/test/{item}/"
++
++class SitemapWithoutLastmod(Sitemap):
++    """Sitemap without lastmod attribute."""
++    def items(self):
++        return ['item1']
++    
++    def location(self, item):
++        return f"/test/{item}/"
++
++class SitemapWithCallableLastmodThatRaisesTypeError(Sitemap):
++    """Sitemap with callable lastmod that raises TypeError for some items."""
++    def items(self):
++        return ['item1', 'item2', 'item3']
++    
++    def lastmod(self, item):
++        if item == 'item2':
++            raise TypeError("Test TypeError")
++        return datetime(2023, 1, 1)
++    
++    def location(self, item):
++        return f"/test/{item}/"
++
++def run_test(test_class, test_name, expected_result=None):
++    """Run a test case."""
++    print(f"\n--- Testing {test_name} ---")
++    try:
++        sitemap = test_class()
++        print(f"Items: {sitemap.items()}")
++        print(f"Has lastmod: {hasattr(sitemap, 'lastmod')}")
++        if hasattr(sitemap, 'lastmod'):
++            print(f"Lastmod callable: {callable(sitemap.lastmod)}")
++        
++        result = sitemap.get_latest_lastmod()
++        print(f"get_latest_lastmod() returned: {result}")
++        
++        if expected_result is not None:
++            if result == expected_result:
++                print(f"✓ PASS - Got expected result: {expected_result}")
++                return True
++            else:
++                print(f"✗ FAIL - Expected {expected_result}, got {result}")
++                return False
++        else:
++            print(f"✓ PASS - No exception occurred")
++            return True
++            
++    except Exception as e:
++        print(f"✗ FAIL - Exception occurred: {e}")
++        return False
++
++def main():
++    """Run all tests."""
++    print("Running comprehensive tests for sitemap ValueError fix...")
++    
++    tests = [
++        (EmptySitemapWithCallableLastmod, "Empty sitemap with callable lastmod", None),
++        (EmptySitemapWithNonCallableLastmod, "Empty sitemap with non-callable lastmod", datetime(2023, 1, 1)),
++        (NonEmptySitemapWithCallableLastmod, "Non-empty sitemap with callable lastmod", datetime(2023, 1, 2)),
++        (NonEmptySitemapWithNonCallableLastmod, "Non-empty sitemap with non-callable lastmod", datetime(2023, 1, 1)),
++        (SitemapWithoutLastmod, "Sitemap without lastmod attribute", None),
++        (SitemapWithCallableLastmodThatRaisesTypeError, "Sitemap with callable lastmod that raises TypeError", None),
++    ]
++    
++    passed = 0
++    total = len(tests)
++    
++    for test_class, test_name, expected_result in tests:
++        if run_test(test_class, test_name, expected_result):
++            passed += 1
++    
++    print(f"\n=== Test Results ===")
++    print(f"Passed: {passed}/{total}")
++    
++    if passed == total:
++        print("All tests passed! ✓")
++        return True
++    else:
++        print("Some tests failed! ✗")
++        return False
++
++if __name__ == "__main__":
++    success = main()
++    if not success:
++        sys.exit(1)
+diff --git a/django/contrib/sitemaps/__init__.py b/django/contrib/sitemaps/__init__.py
+index 27756d9d96..b40ad806ed 100644
+--- a/django/contrib/sitemaps/__init__.py
++++ b/django/contrib/sitemaps/__init__.py
+@@ -168,7 +168,7 @@ class Sitemap:
+         if callable(self.lastmod):
+             try:
+                 return max([self.lastmod(item) for item in self.items()])
+-            except TypeError:
++            except (TypeError, ValueError):
+                 return None
+         else:
+             return self.lastmod
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..cd3da5aaf9
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,75 @@
++#!/usr/bin/env python3
++"""
++Script to reproduce the ValueError issue with sitemaps that have no items
++but support callable lastmod.
++"""
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        INSTALLED_APPS=[
++            'django.contrib.sitemaps',
++        ],
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.contrib.sitemaps import Sitemap
++
++class EmptySitemap(Sitemap):
++    """A sitemap that returns no items but has a callable lastmod."""
++    
++    def items(self):
++        # Return empty list to trigger the issue
++        return []
++    
++    def lastmod(self, item):
++        # This is a callable that would return lastmod for items
++        from datetime import datetime
++        return datetime.now()
++    
++    def location(self, item):
++        return "/test/"
++
++def test_empty_sitemap():
++    """Test the empty sitemap to reproduce the ValueError."""
++    sitemap = EmptySitemap()
++    
++    print("Testing empty sitemap with callable lastmod...")
++    print(f"Items: {sitemap.items()}")
++    print(f"Has lastmod: {hasattr(sitemap, 'lastmod')}")
++    print(f"Lastmod callable: {callable(sitemap.lastmod)}")
++    
++    try:
++        result = sitemap.get_latest_lastmod()
++        print(f"get_latest_lastmod() returned: {result}")
++    except ValueError as e:
++        print(f"ValueError occurred: {e}")
++        return False
++    except Exception as e:
++        print(f"Other exception occurred: {e}")
++        return False
++    
++    return True
++
++if __name__ == "__main__":
++    success = test_empty_sitemap()
++    if success:
++        print("Test passed - no ValueError occurred")
++    else:
++        print("Test failed - ValueError occurred as expected")
++        sys.exit(1)

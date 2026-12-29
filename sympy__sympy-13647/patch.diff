@@ -1,0 +1,222 @@
+diff --git a/debug_col_insert.py b/debug_col_insert.py
+new file mode 100644
+index 0000000000..4eace4c36a
+--- /dev/null
++++ b/debug_col_insert.py
+@@ -0,0 +1,38 @@
++import sympy as sm
++
++# Let's trace through what happens step by step
++M = sm.eye(6)
++V = 2 * sm.ones(6, 2)
++
++print("M shape:", M.shape)
++print("V shape:", V.shape)
++print("Inserting V at position 3")
++print()
++
++# Let's manually trace the entry function for some positions
++def debug_entry(i, j):
++    pos = 3
++    other_cols = V.cols
++    print(f"  entry({i}, {j}):")
++    
++    if j < pos:
++        result = M[i, j]
++        print(f"    j < {pos}, returning M[{i}, {j}] = {result}")
++        return result
++    elif pos <= j < pos + other_cols:
++        result = V[i, j - pos]
++        print(f"    {pos} <= j < {pos + other_cols}, returning V[{i}, {j - pos}] = {result}")
++        return result
++    else:
++        # This is the problematic line
++        result = M[i, j - pos - other_cols]
++        print(f"    j >= {pos + other_cols}, returning M[{i}, {j - pos - other_cols}] = {result}")
++        return result
++
++# Test a few entries
++print("Testing entry function:")
++for i in [0, 3]:
++    for j in [0, 2, 3, 4, 6]:
++        if j < 8:  # Only test valid column indices
++            debug_entry(i, j)
++            print()
+diff --git a/debug_fix.py b/debug_fix.py
+new file mode 100644
+index 0000000000..85973d08ee
+--- /dev/null
++++ b/debug_fix.py
+@@ -0,0 +1,39 @@
++import sympy as sm
++
++# Let's trace through the corrected logic
++M = sm.eye(6)
++V = 2 * sm.ones(6, 2)
++
++print("Expected result should be:")
++print("- Columns 0,1,2: Original M columns 0,1,2")  
++print("- Columns 3,4: V matrix")
++print("- Columns 5,6,7: Original M columns 3,4,5")
++print()
++
++# Let's manually trace the corrected entry function
++def debug_entry(i, j):
++    pos = 3
++    other_cols = V.cols
++    print(f"  entry({i}, {j}):")
++    
++    if j < pos:
++        result = M[i, j]
++        print(f"    j < {pos}, returning M[{i}, {j}] = {result}")
++        return result
++    elif pos <= j < pos + other_cols:
++        result = V[i, j - pos]
++        print(f"    {pos} <= j < {pos + other_cols}, returning V[{i}, {j - pos}] = {result}")
++        return result
++    else:
++        # Corrected line
++        original_col = j - other_cols
++        result = M[i, original_col]
++        print(f"    j >= {pos + other_cols}, returning M[{i}, {original_col}] = {result}")
++        return result
++
++print("Testing corrected entry function:")
++for i in [0, 3]:
++    for j in [0, 2, 3, 4, 6, 7]:
++        if j < 8:  # Only test valid column indices
++            debug_entry(i, j)
++            print()
+diff --git a/sympy/matrices/common.py b/sympy/matrices/common.py
+index 056d9bc497..4aa75e4d77 100644
+--- a/sympy/matrices/common.py
++++ b/sympy/matrices/common.py
+@@ -86,7 +86,7 @@ def entry(i, j):
+                 return self[i, j]
+             elif pos <= j < pos + other.cols:
+                 return other[i, j - pos]
+-            return self[i, j - pos - other.cols]
++            return self[i, j - other.cols]
+ 
+         return self._new(self.rows, self.cols + other.cols,
+                          lambda i, j: entry(i, j))
+diff --git a/test_col_insert.py b/test_col_insert.py
+new file mode 100644
+index 0000000000..9ec0e35b42
+--- /dev/null
++++ b/test_col_insert.py
+@@ -0,0 +1,29 @@
++import sympy as sm
++
++# Reproduce the issue
++M = sm.eye(6)
++print("Original matrix M:")
++print(M)
++
++V = 2 * sm.ones(6, 2)
++print("\nMatrix V to insert:")
++print(V)
++
++result = M.col_insert(3, V)
++print("\nResult of M.col_insert(3, V):")
++print(result)
++
++# Let's also check what we expect
++print("\nExpected result should have:")
++print("- First 3 columns: original M columns 0,1,2")
++print("- Next 2 columns: the V matrix (all 2s)")
++print("- Last 3 columns: original M columns 3,4,5")
++
++# Let's manually check some values
++print("\nManual verification:")
++print("result[0, 0] =", result[0, 0], "(should be 1)")
++print("result[0, 3] =", result[0, 3], "(should be 2)")
++print("result[0, 6] =", result[0, 6], "(should be 1)")
++print("result[3, 0] =", result[3, 0], "(should be 0)")
++print("result[3, 3] =", result[3, 3], "(should be 2)")
++print("result[3, 6] =", result[3, 6], "(should be 1)")
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..9963397401
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,79 @@
++import sympy as sm
++
++def test_col_insert():
++    print("Testing col_insert fix...")
++    
++    # Test case from the PR description
++    M = sm.eye(6)
++    V = 2 * sm.ones(6, 2)
++    result = M.col_insert(3, V)
++    
++    print("Original matrix M (6x6 identity):")
++    print(M)
++    print("\nMatrix V to insert (6x2 of 2s):")
++    print(V)
++    print("\nResult of M.col_insert(3, V):")
++    print(result)
++    
++    # Verify the structure
++    print("\nVerification:")
++    print("Expected structure:")
++    print("- Columns 0,1,2: Original M columns 0,1,2")
++    print("- Columns 3,4: V matrix (all 2s)")
++    print("- Columns 5,6,7: Original M columns 3,4,5")
++    
++    # Check specific values
++    checks = [
++        (0, 0, 1),  # M[0,0]
++        (0, 3, 2),  # V[0,0]
++        (0, 4, 2),  # V[0,1]
++        (0, 5, 0),  # M[0,3]
++        (0, 6, 0),  # M[0,4]
++        (0, 7, 0),  # M[0,5]
++        (3, 0, 0),  # M[3,0]
++        (3, 3, 2),  # V[3,0]
++        (3, 4, 2),  # V[3,1]
++        (3, 5, 1),  # M[3,3] - This is the key diagonal element!
++        (3, 6, 0),  # M[3,4]
++        (3, 7, 0),  # M[3,5]
++    ]
++    
++    all_passed = True
++    for i, j, expected in checks:
++        actual = result[i, j]
++        status = "✓" if actual == expected else "✗"
++        if actual != expected:
++            all_passed = False
++        print(f"  result[{i},{j}] = {actual}, expected {expected} {status}")
++    
++    print(f"\nAll tests passed: {all_passed}")
++    return all_passed
++
++def test_edge_cases():
++    print("\n" + "="*50)
++    print("Testing edge cases...")
++    
++    # Test inserting at the beginning
++    M = sm.eye(3)
++    V = sm.ones(3, 2) * 5
++    result = M.col_insert(0, V)
++    print("\nInsert at beginning:")
++    print("M =", M)
++    print("V =", V)
++    print("M.col_insert(0, V) =", result)
++    
++    # Test inserting at the end
++    result = M.col_insert(3, V)
++    print("\nInsert at end:")
++    print("M.col_insert(3, V) =", result)
++    
++    # Test inserting single column
++    V_single = sm.Matrix([[10], [20], [30]])
++    result = M.col_insert(1, V_single)
++    print("\nInsert single column:")
++    print("V_single =", V_single)
++    print("M.col_insert(1, V_single) =", result)
++
++if __name__ == "__main__":
++    test_col_insert()
++    test_edge_cases()

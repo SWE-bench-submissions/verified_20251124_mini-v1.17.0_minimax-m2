@@ -1,0 +1,713 @@
+diff --git a/analyze_opt.py b/analyze_opt.py
+new file mode 100644
+index 0000000000..85dded8654
+--- /dev/null
++++ b/analyze_opt.py
+@@ -0,0 +1,54 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test case from PR description
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Testing reduce method with different operation types:")
++print("="*60)
++
++op0 = operations[0]  # AlterUniqueTogether empty
++op1 = operations[1]  # AlterIndexTogether empty  
++op2 = operations[2]  # AlterUniqueTogether with data
++op3 = operations[3]  # AlterIndexTogether with data
++
++# Test cross-type reduce behavior
++print(f"op0.reduce(op1, 'testapp'): {op0.reduce(op1, 'testapp')}")
++print(f"op1.reduce(op2, 'testapp'): {op1.reduce(op2, 'testapp')}")
++print(f"op2.reduce(op3, 'testapp'): {op2.reduce(op3, 'testapp')}")
++
++# Test same-type reduce behavior
++print(f"op0.reduce(op2, 'testapp'): {op0.reduce(op2, 'testapp')}")
++print(f"op1.reduce(op3, 'testapp'): {op1.reduce(op3, 'testapp')}")
++
++print("\nThe issue: optimizer can't optimize across interleaved operations")
++print("because operations in between can't optimize through the target operation.")
++
++optimizer = MigrationOptimizer()
++result = optimizer.optimize(operations, 'testapp')
++
++print(f"\nOriginal: {len(operations)}, Optimized: {len(result)}")
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
+diff --git a/debug_test.py b/debug_test.py
+new file mode 100644
+index 0000000000..3f512d2e1e
+--- /dev/null
++++ b/debug_test.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test case from PR description
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Original operations:")
++for i, op in enumerate(operations):
++    print(f"{i}: {op}")
++    print(f"   Class: {op.__class__.__name__}")
++    print(f"   Name: {op.name}")
++    print(f"   Option name: {op.option_name}")
++    print(f"   Option value: {op.option_value}")
++
++# Test the reduce method directly
++print("\n" + "="*50)
++print("Testing reduce method directly:")
++op0 = operations[0]
++op2 = operations[2]
++print(f"Operation 0: {op0}")
++print(f"Operation 2: {op2}")
++result = op0.reduce(op2, 'testapp')
++print(f"Reduce result: {result}")
++
++# Test the optimizer
++optimizer = MigrationOptimizer()
++result = optimizer.optimize(operations, 'testapp')
++
++print("\nOptimized operations:")
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
++
++print(f"\nOriginal: {len(operations)}, Actual: {len(result)}")
+diff --git a/django/db/migrations/operations/models.py b/django/db/migrations/operations/models.py
+index c120f5d32d..178603692d 100644
+--- a/django/db/migrations/operations/models.py
++++ b/django/db/migrations/operations/models.py
+@@ -520,6 +520,11 @@ class AlterTogetherOptionOperation(ModelOptionOperation):
+                 any((name in fields) for fields in self.option_value)
+             )
+         )
++    def reduce(self, operation, app_label):
++        if (isinstance(operation, AlterTogetherOptionOperation) and
++                self.name_lower == operation.name_lower):
++            return True
++        return super().reduce(operation, app_label)
+ 
+     def describe(self):
+         return "Alter %s for %s (%s constraint(s))" % (self.option_name, self.name, len(self.option_value or ''))
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..336eb96448
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,144 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++def test_pr_case():
++    """Test the exact case from the PR description"""
++    print("=== Testing PR Case ===")
++    
++    # Original operations from PR
++    operations = [
++        migrations.AlterUniqueTogether(
++            name='mymodel',
++            unique_together=set(),
++        ),
++        migrations.AlterIndexTogether(
++            name='mymodel',
++            index_together=set(),
++        ),
++        migrations.AlterUniqueTogether(
++            name='mymodel',
++            unique_together={("col",)},
++        ),
++        migrations.AlterIndexTogether(
++            name='mymodel',
++            index_together={("col",)},
++        ),
++    ]
++    
++    # Expected result from PR
++    expected = [
++        migrations.AlterUniqueTogether(
++            name='mymodel',
++            unique_together={("col",)},
++        ),
++        migrations.AlterIndexTogether(
++            name='mymodel',
++            index_together={("col",)},
++        ),
++    ]
++    
++    print("Original operations:")
++    for i, op in enumerate(operations):
++        print(f"  {i}: {op}")
++    
++    optimizer = MigrationOptimizer()
++    result = optimizer.optimize(operations, 'testapp')
++    
++    print("\nOptimized operations:")
++    for i, op in enumerate(result):
++        print(f"  {i}: {op}")
++    
++    print(f"\nOriginal: {len(operations)}, Expected: {len(expected)}, Actual: {len(result)}")
++    
++    if len(result) == len(expected):
++        print("✅ SUCCESS: Optimization reduced operations to expected count!")
++        return True
++    else:
++        print("❌ FAILURE: Optimization did not reduce to expected count")
++        return False
++
++def test_consecutive_same_type():
++    """Test that consecutive operations of same type still work"""
++    print("\n=== Testing Consecutive Same Type ===")
++    
++    operations = [
++        migrations.AlterUniqueTogether("Foo", [["a", "b"]]),
++        migrations.AlterUniqueTogether("Foo", [["a", "c"]]),
++    ]
++    
++    expected = [
++        migrations.AlterUniqueTogether("Foo", [["a", "c"]]),
++    ]
++    
++    print("Original operations:")
++    for i, op in enumerate(operations):
++        print(f"  {i}: {op}")
++    
++    optimizer = MigrationOptimizer()
++    result = optimizer.optimize(operations, 'testapp')
++    
++    print("\nOptimized operations:")
++    for i, op in enumerate(result):
++        print(f"  {i}: {op}")
++    
++    print(f"\nOriginal: {len(operations)}, Expected: {len(expected)}, Actual: {len(result)}")
++    
++    if len(result) == len(expected):
++        print("✅ SUCCESS: Consecutive same-type optimization works!")
++        return True
++    else:
++        print("❌ FAILURE: Consecutive same-type optimization failed")
++        return False
++
++def test_different_models():
++    """Test that operations on different models don't optimize"""
++    print("\n=== Testing Different Models ===")
++    
++    operations = [
++        migrations.AlterUniqueTogether(
++            name='model1',
++            unique_together=set(),
++        ),
++        migrations.AlterUniqueTogether(
++            name='model2',
++            unique_together={("col",)},
++        ),
++    ]
++    
++    expected = operations  # Should remain unchanged
++    
++    print("Original operations:")
++    for i, op in enumerate(operations):
++        print(f"  {i}: {op}")
++    
++    optimizer = MigrationOptimizer()
++    result = optimizer.optimize(operations, 'testapp')
++    
++    print("\nOptimized operations:")
++    for i, op in enumerate(result):
++        print(f"  {i}: {op}")
++    
++    print(f"\nOriginal: {len(operations)}, Expected: {len(expected)}, Actual: {len(result)}")
++    
++    if len(result) == len(expected):
++        print("✅ SUCCESS: Different models don't optimize!")
++        return True
++    else:
++        print("❌ FAILURE: Different models incorrectly optimized")
++        return False
++
++if __name__ == '__main__':
++    success1 = test_pr_case()
++    success2 = test_consecutive_same_type()
++    success3 = test_different_models()
++    
++    print("\n" + "="*50)
++    if success1 and success2 and success3:
++        print("🎉 ALL TESTS PASSED!")
++    else:
++        print("💥 SOME TESTS FAILED!")
+diff --git a/step_debug.py b/step_debug.py
+new file mode 100644
+index 0000000000..09f9d60a58
+--- /dev/null
++++ b/step_debug.py
+@@ -0,0 +1,49 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test case from PR description
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Testing individual reduce operations:")
++print("="*50)
++
++for i, op in enumerate(operations):
++    print(f"\nOperation {i}: {op}")
++    for j, other in enumerate(operations[i+1:], i+1):
++        result = op.reduce(other, 'testapp')
++        print(f"  reduce({j}): {result}")
++
++# Test the optimizer step by step
++print("\n" + "="*50)
++print("Testing optimizer:")
++
++optimizer = MigrationOptimizer()
++result = optimizer.optimize(operations, 'testapp')
++
++print("\nOptimized operations:")
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
++
++print(f"\nOriginal: {len(operations)}, Optimized: {len(result)}")
+diff --git a/test_consecutive.py b/test_consecutive.py
+new file mode 100644
+index 0000000000..aaaacef331
+--- /dev/null
++++ b/test_consecutive.py
+@@ -0,0 +1,59 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test consecutive operations (should already work)
++operations_consecutive = [
++    migrations.AlterUniqueTogether("Foo", [["a", "b"]]),
++    migrations.AlterUniqueTogether("Foo", [["a", "c"]]),
++]
++
++print("Consecutive operations:")
++for i, op in enumerate(operations_consecutive):
++    print(f"{i}: {op}")
++
++optimizer = MigrationOptimizer()
++result_consecutive = optimizer.optimize(operations_consecutive, 'testapp')
++
++print("\nOptimized consecutive operations:")
++for i, op in enumerate(result_consecutive):
++    print(f"{i}: {op}")
++
++print(f"Consecutive - Original: {len(operations_consecutive)}, Optimized: {len(result_consecutive)}")
++
++# Test interleaved operations (the issue)
++operations_interleaved = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("\n" + "="*50)
++print("Interleaved operations:")
++for i, op in enumerate(operations_interleaved):
++    print(f"{i}: {op}")
++
++result_interleaved = optimizer.optimize(operations_interleaved, 'testapp')
++
++print("\nOptimized interleaved operations:")
++for i, op in enumerate(result_interleaved):
++    print(f"{i}: {op}")
++
++print(f"Interleaved - Original: {len(operations_interleaved)}, Optimized: {len(result_interleaved)}")
+diff --git a/test_detailed.py b/test_detailed.py
+new file mode 100644
+index 0000000000..dcbb86abf8
+--- /dev/null
++++ b/test_detailed.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test step by step optimization
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Original operations:")
++for i, op in enumerate(operations):
++    print(f"{i}: {op}")
++
++# Test each pair separately
++print("\n" + "="*50)
++print("Testing pairwise reduction:")
++
++# Test AlterUniqueTogether pair
++optimizer = MigrationOptimizer()
++pair1 = [operations[0], operations[2]]
++result1 = optimizer.optimize(pair1, 'testapp')
++print(f"AlterUniqueTogether pair - Original: {len(pair1)}, Optimized: {len(result1)}")
++for i, op in enumerate(result1):
++    print(f"  {i}: {op}")
++
++# Test AlterIndexTogether pair
++pair2 = [operations[1], operations[3]]
++result2 = optimizer.optimize(pair2, 'testapp')
++print(f"AlterIndexTogether pair - Original: {len(pair2)}, Optimized: {len(result2)}")
++for i, op in enumerate(result2):
++    print(f"  {i}: {op}")
++
++print("\n" + "="*50)
++print("Full optimization:")
++result = optimizer.optimize(operations, 'testapp')
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
+diff --git a/test_expected.py b/test_expected.py
+new file mode 100644
+index 0000000000..71753f7752
+--- /dev/null
++++ b/test_expected.py
+@@ -0,0 +1,55 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# According to the PR description, this should optimize to just the final operations
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),  # Remove
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),  # Remove
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},  # Add
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},  # Add
++    ),
++]
++
++expected = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Original operations:")
++for i, op in enumerate(operations):
++    print(f"{i}: {op}")
++
++print("\nExpected optimized operations:")
++for i, op in enumerate(expected):
++    print(f"{i}: {op}")
++
++optimizer = MigrationOptimizer()
++result = optimizer.optimize(operations, 'testapp')
++
++print("\nActual optimized operations:")
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
++
++print(f"\nOriginal: {len(operations)}, Expected: {len(expected)}, Actual: {len(result)}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..65afd106d8
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,57 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test case from PR description
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++expected = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Original operations:")
++for i, op in enumerate(operations):
++    print(f"{i}: {op}")
++
++optimizer = MigrationOptimizer()
++result = optimizer.optimize(operations, 'testapp')
++
++print("\nOptimized operations:")
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
++
++print(f"\nOriginal: {len(operations)}, Expected: {len(expected)}, Actual: {len(result)}")
++
++# Verify the result matches expected
++if len(result) == len(expected):
++    print("SUCCESS: Optimization reduced operations to expected count!")
++else:
++    print("FAILURE: Optimization did not reduce to expected count")
+diff --git a/test_fix2.py b/test_fix2.py
+new file mode 100644
+index 0000000000..45d0c80773
+--- /dev/null
++++ b/test_fix2.py
+@@ -0,0 +1,66 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Test case from PR description
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++expected = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Testing cross-type optimization behavior:")
++op0 = operations[0]  # AlterUniqueTogether empty
++op1 = operations[1]  # AlterIndexTogether empty  
++op2 = operations[2]  # AlterUniqueTogether with data
++op3 = operations[3]  # AlterIndexTogether with data
++
++# Test cross-type reduce behavior
++print(f"op0.reduce(op1, 'testapp'): {op0.reduce(op1, 'testapp')}")
++print(f"op1.reduce(op2, 'testapp'): {op1.reduce(op2, 'testapp')}")
++
++# Test same-type reduce behavior
++print(f"op0.reduce(op2, 'testapp'): {op0.reduce(op2, 'testapp')}")
++print(f"op1.reduce(op3, 'testapp'): {op1.reduce(op3, 'testapp')}")
++
++optimizer = MigrationOptimizer()
++result = optimizer.optimize(operations, 'testapp')
++
++print("\nOptimized operations:")
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
++
++print(f"\nOriginal: {len(operations)}, Expected: {len(expected)}, Actual: {len(result)}")
++
++if len(result) == len(expected):
++    print("SUCCESS!")
++else:
++    print("FAILURE!")
+diff --git a/test_optimization.py b/test_optimization.py
+new file mode 100644
+index 0000000000..20b1513edf
+--- /dev/null
++++ b/test_optimization.py
+@@ -0,0 +1,42 @@
++#!/usr/bin/env python3
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++from django.db import migrations
++from django.db.migrations.optimizer import MigrationOptimizer
++
++# Create the operations as described in the PR
++operations = [
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together=set(),
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together=set(),
++    ),
++    migrations.AlterUniqueTogether(
++        name='mymodel',
++        unique_together={("col",)},
++    ),
++    migrations.AlterIndexTogether(
++        name='mymodel',
++        index_together={("col",)},
++    ),
++]
++
++print("Original operations:")
++for i, op in enumerate(operations):
++    print(f"{i}: {op}")
++
++# Test optimization
++optimizer = MigrationOptimizer()
++result = optimizer.optimize(operations, 'testapp')
++
++print("\nOptimized operations:")
++for i, op in enumerate(result):
++    print(f"{i}: {op}")
++
++print(f"\nOriginal count: {len(operations)}")
++print(f"Optimized count: {len(result)}")

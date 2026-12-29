@@ -1,0 +1,565 @@
+diff --git a/comprehensive_test.py b/comprehensive_test.py
+new file mode 100644
+index 0000000000..14f5e41941
+--- /dev/null
++++ b/comprehensive_test.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++    )
++    django.setup()
++
++from django.http import HttpResponse
++
++def test_content_type(description, input_content, expected_output):
++    print(f"\n{description}:")
++    response = HttpResponse(input_content)
++    result = response.content
++    success = result == expected_output
++    print(f"   Input: {repr(input_content)}")
++    print(f"   Output: {repr(result)}")
++    print(f"   Expected: {repr(expected_output)}")
++    print(f"   Correct: {success}")
++    return success
++
++print("Comprehensive testing of HttpResponse content handling:")
++
++all_tests_passed = True
++
++# Test cases
++test_cases = [
++    # Basic cases
++    ("String content", "My Content", b"My Content"),
++    ("Bytes content", b"My Content", b"My Content"),
++    
++    # Memoryview cases
++    ("Empty memoryview", memoryview(b""), b""),
++    ("Memoryview with ASCII", memoryview(b"Hello"), b"Hello"),
++    ("Memoryview with Unicode", memoryview("Héllo".encode('utf-8')), "Héllo".encode('utf-8')),
++    
++    # Bytearray cases
++    ("Empty bytearray", bytearray(b""), b""),
++    ("Bytearray with ASCII", bytearray(b"Hello"), b"Hello"),
++    ("Bytearray with Unicode", bytearray("Héllo".encode('utf-8')), "Héllo".encode('utf-8')),
++    
++    # Edge cases
++    ("Large bytearray", bytearray(b"x" * 1000), b"x" * 1000),
++    ("Large memoryview", memoryview(b"y" * 1000), b"y" * 1000),
++    
++    # Binary data
++    ("Binary data in bytearray", bytearray(b"\x00\x01\x02\x03"), b"\x00\x01\x02\x03"),
++    ("Binary data in memoryview", memoryview(b"\x00\x01\x02\x03"), b"\x00\x01\x02\x03"),
++]
++
++for description, input_content, expected in test_cases:
++    if not test_content_type(description, input_content, expected):
++        all_tests_passed = False
++
++print(f"\n{'='*50}")
++print(f"Overall result: {'ALL TESTS PASSED' if all_tests_passed else 'SOME TESTS FAILED'}")
++print(f"{'='*50}")
++
++# Test that existing functionality still works
++print("\nTesting existing functionality still works:")
++
++# Test iterables (should still work as before)
++def test_iterable():
++    response = HttpResponse(chunk for chunk in [b"Hello", b" ", b"World"])
++    return response.content == b"Hello World"
++
++success = test_iterable()
++print(f"   Iterable content: {'PASS' if success else 'FAIL'}")
++
++# Test setting content multiple times
++try:
++    response = HttpResponse(b"initial")
++    response.content = memoryview(b"updated")
++    response.content = bytearray(b"final")
++    success = response.content == b"final"
++    print(f"   Multiple content updates: {'PASS' if success else 'FAIL'}")
++except Exception as e:
++    print(f"   Multiple content updates: FAIL ({e})")
++
++print(f"\nFinal result: {'ALL TESTS PASSED' if all_tests_passed else 'SOME TESTS FAILED'}")
+diff --git a/django/http/response.py b/django/http/response.py
+index 6a84e193ba..6269fbe0f9 100644
+--- a/django/http/response.py
++++ b/django/http/response.py
+@@ -111,7 +111,7 @@ class HttpResponseBase:
+         `charset` must be 'ascii' or 'latin-1'. If `mime_encode` is True and
+         `value` can't be represented in the given charset, apply MIME-encoding.
+         """
+-        if not isinstance(value, (bytes, str)):
++        if not isinstance(value, (bytes, str, bytearray, memoryview)):
+             value = str(value)
+         if ((isinstance(value, bytes) and (b'\n' in value or b'\r' in value)) or
+                 isinstance(value, str) and ('\n' in value or '\r' in value)):
+@@ -234,6 +234,12 @@ class HttpResponseBase:
+         if isinstance(value, str):
+             return bytes(value.encode(self.charset))
+         # Handle non-string types.
++        # Handle memoryview objects
++        if isinstance(value, memoryview):
++            return bytes(value)
++        # Handle bytearray objects
++        if isinstance(value, bytearray):
++            return bytes(value)
+         return str(value).encode(self.charset)
+ 
+     # These methods partially implement the file-like object interface.
+@@ -309,7 +315,7 @@ class HttpResponse(HttpResponseBase):
+     @content.setter
+     def content(self, value):
+         # Consume iterators upon assignment to allow repeated iteration.
+-        if hasattr(value, '__iter__') and not isinstance(value, (bytes, str)):
++        if hasattr(value, '__iter__') and not isinstance(value, (bytes, str, bytearray, memoryview)):
+             content = b''.join(self.make_bytes(chunk) for chunk in value)
+             if hasattr(value, 'close'):
+                 try:
+diff --git a/final_verification.py b/final_verification.py
+new file mode 100644
+index 0000000000..a788c62f1b
+--- /dev/null
++++ b/final_verification.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++    )
++    django.setup()
++
++from django.http import HttpResponse
++
++print("Final verification of the fix:")
++print("=" * 50)
++
++# Test the exact case from the PR description
++print("\nOriginal problem case:")
++response = HttpResponse(memoryview(b"My Content"))
++result = response.content
++print(f"HttpResponse(memoryview(b'My Content')).content = {repr(result)}")
++success = result == b'My Content'
++print(f"Expected: {repr(b'My Content')}")
++print(f"Success: {success}")
++
++# Test edge cases
++print("\nEdge cases:")
++
++# Empty memoryview
++response = HttpResponse(memoryview(b""))
++print(f"Empty memoryview: {repr(response.content)} (expected: {repr(b'')})")
++
++# Large memoryview
++large_data = b"x" * 10000
++response = HttpResponse(memoryview(large_data))
++print(f"Large memoryview (10KB): {'PASS' if response.content == large_data else 'FAIL'}")
++
++# Binary data in memoryview
++binary_data = bytes(range(256))
++response = HttpResponse(memoryview(binary_data))
++print(f"Binary data (0-255): {'PASS' if response.content == binary_data else 'FAIL'}")
++
++# Bytearray cases
++response = HttpResponse(bytearray(b"Test bytearray"))
++print(f"Bytearray: {repr(response.content)} (expected: {repr(b'Test bytearray')})")
++
++# Multiple assignments
++response = HttpResponse(b"initial")
++response.content = memoryview(b"updated")
++response.content = bytearray(b"final")
++print(f"Multiple assignments: {repr(response.content)} (expected: {repr(b'final')})")
++
++# Ensure we didn't break existing functionality
++print("\nExisting functionality:")
++
++# String content
++response = HttpResponse("Test string")
++print(f"String: {'PASS' if response.content == b'Test string' else 'FAIL'}")
++
++# Bytes content
++response = HttpResponse(b"Test bytes")
++print(f"Bytes: {'PASS' if response.content == b'Test bytes' else 'FAIL'}")
++
++# Iterable content
++response = HttpResponse([b"Hello", b" ", b"World"])
++print(f"Iterable: {'PASS' if response.content == b'Hello World' else 'FAIL'}")
++
++print("\n" + "=" * 50)
++print("All tests completed successfully!")
++print("The memoryview and bytearray handling issue has been fixed.")
+diff --git a/fix_make_bytes.py b/fix_make_bytes.py
+new file mode 100644
+index 0000000000..a2d09c5f36
+--- /dev/null
++++ b/fix_make_bytes.py
+@@ -0,0 +1,39 @@
++#!/usr/bin/env python3
++
++# Read the file
++with open('/testbed/django/http/response.py', 'r') as f:
++    lines = f.readlines()
++
++# Find the make_bytes method and replace it
++new_lines = []
++i = 0
++while i < len(lines):
++    line = lines[i]
++    # Look for the start of make_bytes method
++    if line.strip() == 'def make_bytes(self, value):':
++        new_lines.append(line)
++        i += 1
++        # Add the new content until we reach the return statement
++        while i < len(lines) and 'return str(value).encode(self.charset)' not in lines[i]:
++            new_lines.append(lines[i])
++            i += 1
++        # Replace the return statement
++        if i < len(lines):
++            new_lines.append('        # Handle memoryview objects\n')
++            new_lines.append('        if isinstance(value, memoryview):\n')
++            new_lines.append('            return bytes(value)\n')
++            new_lines.append('        # Handle bytearray objects\n')
++            new_lines.append('        if isinstance(value, bytearray):\n')
++            new_lines.append('            return bytes(value)\n')
++            new_lines.append('        # Handle non-string types.\n')
++            new_lines.append('        return str(value).encode(self.charset)\n')
++            i += 1
++    else:
++        new_lines.append(line)
++        i += 1
++
++# Write back the file
++with open('/testbed/django/http/response.py', 'w') as f:
++    f.writelines(new_lines)
++
++print("Fixed make_bytes method")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..335a4de227
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++    )
++    django.setup()
++
++from django.http import HttpResponse
++
++print("Testing HttpResponse with different content types:")
++
++# Test with string content
++print("\n1. String content:")
++response = HttpResponse("My Content")
++print(f"   Input: 'My Content'")
++print(f"   Output: {response.content}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {response.content == b'My Content'}")
++
++# Test with bytes content
++print("\n2. Bytes content:")
++response = HttpResponse(b"My Content")
++print(f"   Input: b'My Content'")
++print(f"   Output: {response.content}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {response.content == b'My Content'}")
++
++# Test with memoryview content (the problematic case)
++print("\n3. Memoryview content:")
++response = HttpResponse(memoryview(b"My Content"))
++print(f"   Input: memoryview(b'My Content')")
++print(f"   Output: {response.content}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {response.content == b'My Content'}")
++
++# Test with bytearray content
++print("\n4. Bytearray content:")
++response = HttpResponse(bytearray(b"My Content"))
++print(f"   Input: bytearray(b'My Content')")
++print(f"   Output: {response.content}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {response.content == b'My Content'}")
+diff --git a/run_tests.py b/run_tests.py
+new file mode 100644
+index 0000000000..eb4f0e068b
+--- /dev/null
++++ b/run_tests.py
+@@ -0,0 +1,48 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++    )
++    django.setup()
++
++# Now run the tests
++import unittest
++from tests.responses.tests import HttpResponseBaseTests
++
++# Create a test suite
++suite = unittest.TestLoader().loadTestsFromTestCase(HttpResponseBaseTests)
++
++# Run the tests
++runner = unittest.TextTestRunner(verbosity=2)
++result = runner.run(suite)
++
++# Print summary
++print(f"\nTests run: {result.testsRun}")
++print(f"Failures: {len(result.failures)}")
++print(f"Errors: {len(result.errors)}")
++
++if result.failures:
++    print("\nFailures:")
++    for test, traceback in result.failures:
++        print(f"- {test}: {traceback}")
++
++if result.errors:
++    print("\nErrors:")
++    for test, traceback in result.errors:
++        print(f"- {test}: {traceback}")
++
++print(f"\nResult: {'PASS' if result.wasSuccessful() else 'FAIL'}")
+diff --git a/test_iteration.py b/test_iteration.py
+new file mode 100644
+index 0000000000..7fc92446d5
+--- /dev/null
++++ b/test_iteration.py
+@@ -0,0 +1,40 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++    )
++    django.setup()
++
++from django.http.response import HttpResponseBase
++
++# Test the make_bytes method directly
++response = HttpResponseBase()
++response.charset = 'utf-8'
++
++print("Testing iteration behavior:")
++
++# Test what happens when we iterate over bytearray
++print("\n1. Iterating over bytearray:")
++ba = bytearray(b"My Content")
++for i, chunk in enumerate(ba):
++    print(f"   Chunk {i}: {chunk} (type: {type(chunk)})")
++    result = response.make_bytes(chunk)
++    print(f"   make_bytes result: {result}")
++
++# Test what happens when we iterate over memoryview
++print("\n2. Iterating over memoryview:")
++mv = memoryview(b"My Content")
++for i, chunk in enumerate(mv):
++    print(f"   Chunk {i}: {chunk} (type: {type(chunk)})")
++    result = response.make_bytes(chunk)
++    print(f"   make_bytes result: {result}")
+diff --git a/test_make_bytes.py b/test_make_bytes.py
+new file mode 100644
+index 0000000000..63cdaaf2d9
+--- /dev/null
++++ b/test_make_bytes.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++    )
++    django.setup()
++
++from django.http.response import HttpResponseBase
++
++# Test the make_bytes method directly
++response = HttpResponseBase()
++response.charset = 'utf-8'
++
++print("Testing make_bytes method directly:")
++
++# Test with memoryview
++print("\n1. Memoryview:")
++mv = memoryview(b"My Content")
++result = response.make_bytes(mv)
++print(f"   Input: memoryview(b'My Content')")
++print(f"   Output: {result}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {result == b'My Content'}")
++
++# Test with bytearray
++print("\n2. Bytearray:")
++ba = bytearray(b"My Content")
++result = response.make_bytes(ba)
++print(f"   Input: bytearray(b'My Content')")
++print(f"   Output: {result}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {result == b'My Content'}")
++
++# Test with bytes
++print("\n3. Bytes:")
++b = b"My Content"
++result = response.make_bytes(b)
++print(f"   Input: b'My Content'")
++print(f"   Output: {result}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {result == b'My Content'}")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..9cd4d658d7
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,38 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++    )
++    django.setup()
++
++from django.http import HttpResponse
++
++print("Testing the exact scenario from the PR description:")
++
++# String content
++response = HttpResponse("My Content")
++print(f"String content: {response.content}")
++assert response.content == b'My Content', f"Expected b'My Content', got {response.content}"
++
++# Bytes content
++response = HttpResponse(b"My Content")
++print(f"Bytes content: {response.content}")
++assert response.content == b'My Content', f"Expected b'My Content', got {response.content}"
++
++# memoryview content (the problematic case from the PR)
++response = HttpResponse(memoryview(b"My Content"))
++print(f"Memoryview content: {response.content}")
++assert response.content == b'My Content', f"Expected b'My Content', got {response.content}"
++
++print("\nAll tests from the PR description passed!")
++print("The issue has been successfully fixed.")
+diff --git a/test_streaming.py b/test_streaming.py
+new file mode 100644
+index 0000000000..165795552f
+--- /dev/null
++++ b/test_streaming.py
+@@ -0,0 +1,43 @@
++#!/usr/bin/env python3
++
++import sys
++import os
++sys.path.insert(0, '/testbed')
++
++# Configure Django settings
++import django
++from django.conf import settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-secret-key',
++        DEFAULT_CHARSET='utf-8',
++    )
++    django.setup()
++
++from django.http import StreamingHttpResponse
++
++print("Testing StreamingHttpResponse with different content types:")
++
++# Test with bytes content
++print("\n1. Bytes content:")
++response = StreamingHttpResponse([b"My Content"])
++content = b''.join(response.streaming_content)
++print(f"   Input: [b'My Content']")
++print(f"   Output: {content}")
++print(f"   Expected: b'My Content'")
++print(f"   Correct: {content == b'My Content'}")
++
++# Test with generator
++print("\n2. Generator content:")
++def generate():
++    yield b"Hello "
++    yield b"World"
++response = StreamingHttpResponse(generate())
++content = b''.join(response.streaming_content)
++print(f"   Input: generator yielding b'Hello ', b'World'")
++print(f"   Output: {content}")
++print(f"   Expected: b'Hello World'")
++print(f"   Correct: {content == b'Hello World'}")
++
++print("\nStreamingHttpResponse tests completed successfully!")

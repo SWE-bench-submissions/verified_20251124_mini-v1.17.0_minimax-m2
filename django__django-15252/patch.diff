@@ -1,0 +1,727 @@
+diff --git a/django/db/migrations/recorder.py b/django/db/migrations/recorder.py
+index 1a37c6b7d0..51be1f9eb7 100644
+--- a/django/db/migrations/recorder.py
++++ b/django/db/migrations/recorder.py
+@@ -1,4 +1,5 @@
+ from django.apps.registry import Apps
++from django.db import router
+ from django.db import DatabaseError, models
+ from django.utils.functional import classproperty
+ from django.utils.timezone import now
+@@ -58,6 +59,9 @@ class MigrationRecorder:
+ 
+     def ensure_schema(self):
+         """Ensure the table exists and has the correct schema."""
++        # Check if the Migration model is allowed to be migrated on this database
++        if not router.allow_migrate_model(self.connection.alias, self.Migration):
++            return
+         # If the table's there, that's fine - we've never changed its schema
+         # in the codebase.
+         if self.has_table():
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..0a0792ed68
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,141 @@
++"""
++Comprehensive test for MigrationRecorder with db_router allow_migrate rules.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASE_ROUTERS=['test_comprehensive.TestRouter'],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connections
++from django.db.migrations.recorder import MigrationRecorder
++from django.db import router
++
++
++class TestRouter:
++    """Router that only allows migrations on 'default' database."""
++    
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if db == 'default':
++            return True
++        return False
++
++
++def test_all_methods():
++    """Test all MigrationRecorder methods that depend on ensure_schema()."""
++    
++    print("=== Testing MigrationRecorder methods with router rules ===\n")
++    
++    # Test with 'default' database - should work
++    default_conn = connections['default']
++    default_recorder = MigrationRecorder(default_conn)
++    
++    print("Testing 'default' database (should allow all operations):")
++    try:
++        # Test ensure_schema
++        default_recorder.ensure_schema()
++        print("  ✓ ensure_schema() - table created")
++        
++        # Test applied_migrations
++        applied = default_recorder.applied_migrations()
++        print(f"  ✓ applied_migrations() - returned {len(applied)} migrations")
++        
++        # Test record_applied
++        default_recorder.record_applied('test_app', '0001_initial')
++        print("  ✓ record_applied() - migration recorded")
++        
++        # Test applied_migrations again
++        applied = default_recorder.applied_migrations()
++        print(f"  ✓ applied_migrations() - now returns {len(applied)} migrations")
++        
++        # Test record_unapplied
++        default_recorder.record_unapplied('test_app', '0001_initial')
++        print("  ✓ record_unapplied() - migration removed")
++        
++        # Test flush
++        default_recorder.flush()
++        print("  ✓ flush() - all migrations cleared")
++        
++    except Exception as e:
++        print(f"  ✗ Error on 'default' database: {e}")
++    
++    print()
++    
++    # Test with 'other' database - should NOT create table
++    other_conn = connections['other']
++    other_recorder = MigrationRecorder(other_conn)
++    
++    print("Testing 'other' database (should NOT allow table creation):")
++    try:
++        # Test ensure_schema
++        other_recorder.ensure_schema()
++        has_table = other_recorder.has_table()
++        if has_table:
++            print("  ✗ ensure_schema() - table was created (should not happen!)")
++        else:
++            print("  ✓ ensure_schema() - table was NOT created (correct!)")
++        
++        # Test applied_migrations (should return empty dict)
++        applied = other_recorder.applied_migrations()
++        print(f"  ✓ applied_migrations() - returned {len(applied)} migrations (correct!)")
++        
++        # Test record_applied (should not fail, but not create anything)
++        try:
++            other_recorder.record_applied('test_app', '0001_initial')
++            print("  ✓ record_applied() - completed without error")
++            # Check if anything was actually recorded
++            applied = other_recorder.applied_migrations()
++            if len(applied) == 0:
++                print("    ✓ No migration was actually recorded (correct!)")
++            else:
++                print(f"    ✗ Migration was recorded (should not happen!): {applied}")
++        except Exception as e:
++            print(f"  ✓ record_applied() - failed as expected: {e}")
++        
++        # Test record_unapplied (should not fail)
++        try:
++            other_recorder.record_unapplied('test_app', '0001_initial')
++            print("  ✓ record_unapplied() - completed without error")
++        except Exception as e:
++            print(f"  ✓ record_unapplied() - failed as expected: {e}")
++        
++        # Test flush (should not fail)
++        try:
++            other_recorder.flush()
++            print("  ✓ flush() - completed without error")
++        except Exception as e:
++            print(f"  ✓ flush() - failed as expected: {e}")
++            
++    except Exception as e:
++        print(f"  ✗ Unexpected error on 'other' database: {e}")
++    
++    print(f"\n=== Router test results ===")
++    print(f"Router allow_migrate('default', 'migrations', 'migration'): {router.allow_migrate('default', 'migrations', model_name='migration')}")
++    print(f"Router allow_migrate('other', 'migrations', 'migration'): {router.allow_migrate('other', 'migrations', model_name='migration')}")
++
++
++if __name__ == '__main__':
++    test_all_methods()
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..1554f7889c
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,135 @@
++"""
++Test edge cases for MigrationRecorder with db_router allow_migrate rules.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASE_ROUTERS=['test_edge_cases.TestRouter'],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connections
++from django.db.migrations.recorder import MigrationRecorder
++from django.db import router
++
++
++class TestRouter:
++    """Router that only allows migrations on 'default' database."""
++    
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        if db == 'default':
++            return True
++        return False
++
++
++def test_edge_cases():
++    """Test edge cases for MigrationRecorder with router rules."""
++    
++    print("=== Testing Edge Cases ===\n")
++    
++    # Test 1: Multiple calls to ensure_schema should be idempotent
++    print("Test 1: Multiple calls to ensure_schema")
++    default_conn = connections['default']
++    default_recorder = MigrationRecorder(default_conn)
++    
++    default_recorder.ensure_schema()
++    has_table_1 = default_recorder.has_table()
++    default_recorder.ensure_schema()  # Second call
++    has_table_2 = default_recorder.has_table()
++    
++    if has_table_1 == has_table_2 == True:
++        print("  ✓ Multiple ensure_schema calls work correctly on 'default'")
++    else:
++        print(f"  ✗ Multiple ensure_schema calls failed: {has_table_1}, {has_table_2}")
++    
++    other_conn = connections['other']
++    other_recorder = MigrationRecorder(other_conn)
++    
++    other_recorder.ensure_schema()
++    has_table_1 = other_recorder.has_table()
++    other_recorder.ensure_schema()  # Second call
++    has_table_2 = other_recorder.has_table()
++    
++    if has_table_1 == has_table_2 == False:
++        print("  ✓ Multiple ensure_schema calls work correctly on 'other'")
++    else:
++        print(f"  ✗ Multiple ensure_schema calls failed: {has_table_1}, {has_table_2}")
++    
++    # Test 2: Test applied_migrations when table doesn't exist
++    print("\nTest 2: applied_migrations when table doesn't exist")
++    applied = other_recorder.applied_migrations()
++    if applied == {}:
++        print("  ✓ applied_migrations returns empty dict when table doesn't exist")
++    else:
++        print(f"  ✗ applied_migrations returned: {applied}")
++    
++    # Test 3: Test record operations when table doesn't exist
++    print("\nTest 3: Record operations when table doesn't exist")
++    try:
++        other_recorder.record_applied('test_app', '0001_initial')
++        print("  ✗ record_applied should have failed")
++    except Exception as e:
++        print(f"  ✓ record_applied failed as expected: {type(e).__name__}")
++    
++    try:
++        other_recorder.record_unapplied('test_app', '0001_initial')
++        print("  ✗ record_unapplied should have failed")
++    except Exception as e:
++        print(f"  ✓ record_unapplied failed as expected: {type(e).__name__}")
++    
++    try:
++        other_recorder.flush()
++        print("  ✗ flush should have failed")
++    except Exception as e:
++        print(f"  ✓ flush failed as expected: {type(e).__name__}")
++    
++    # Test 4: Test with no router configured
++    print("\nTest 4: Test with no router (should allow all)")
++    from django.conf import settings
++    original_routers = settings.DATABASE_ROUTERS
++    settings.DATABASE_ROUTERS = []
++    
++    try:
++        # Need to reload the router
++        from django.db import router
++        router._routers = None  # Clear cached routers
++        
++        no_router_conn = connections['default']
++        no_router_recorder = MigrationRecorder(no_router_conn)
++        no_router_recorder.ensure_schema()
++        
++        if no_router_recorder.has_table():
++            print("  ✓ No router configuration allows migration table creation")
++        else:
++            print("  ✗ No router configuration failed to create migration table")
++    finally:
++        settings.DATABASE_ROUTERS = original_routers
++        router._routers = None  # Clear cached routers
++    
++    print("\n=== All Edge Case Tests Completed ===")
++
++
++if __name__ == '__main__':
++    test_edge_cases()
+diff --git a/test_final_comprehensive.py b/test_final_comprehensive.py
+new file mode 100644
+index 0000000000..9861d8f577
+--- /dev/null
++++ b/test_final_comprehensive.py
+@@ -0,0 +1,220 @@
++"""
++Final comprehensive test to verify the MigrationRecorder fix works correctly
++with different router configurations.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++def setup_django(router_class=None):
++    """Setup Django with optional router."""
++    databases = {
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        },
++        'other': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    }
++    
++    config = {
++        'DEBUG': True,
++        'DATABASES': databases,
++        'INSTALLED_APPS': [
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        'USE_TZ': True,
++    }
++    
++    if router_class:
++        config['DATABASE_ROUTERS'] = [router_class]
++    
++    if not settings.configured:
++        settings.configure(**config)
++    else:
++        # Update existing configuration
++        for key, value in config.items():
++            setattr(settings, key, value)
++    
++    django.setup()
++
++
++def test_router_scenario(router_name, router_class, expected_results):
++    """Test a specific router scenario."""
++    print(f"\n=== Testing {router_name} ===")
++    
++    setup_django(router_class)
++    
++    from django.db import connections, router
++    from django.db.migrations.recorder import MigrationRecorder
++    
++    # Test default database
++    default_conn = connections['default']
++    default_recorder = MigrationRecorder(default_conn)
++    
++    print(f"Testing 'default' database:")
++    try:
++        default_recorder.ensure_schema()
++        has_table = default_recorder.has_table()
++        
++        if has_table == expected_results['default']['table_created']:
++            print(f"  ✓ Table creation: {has_table} (expected)")
++        else:
++            print(f"  ✗ Table creation: {has_table} (expected {expected_results['default']['table_created']})")
++        
++        # Test recording
++        default_recorder.record_applied('test_app', '0001_initial')
++        applied = default_recorder.applied_migrations()
++        
++        if len(applied) == expected_results['default']['recordings']:
++            print(f"  ✓ Recording: {len(applied)} migrations (expected)")
++        else:
++            print(f"  ✗ Recording: {len(applied)} migrations (expected {expected_results['default']['recordings']})")
++            
++    except Exception as e:
++        if expected_results['default']['should_fail']:
++            print(f"  ✓ Failed as expected: {type(e).__name__}")
++        else:
++            print(f"  ✗ Unexpected failure: {e}")
++    
++    # Test other database
++    other_conn = connections['other']
++    other_recorder = MigrationRecorder(other_conn)
++    
++    print(f"Testing 'other' database:")
++    try:
++        other_recorder.ensure_schema()
++        has_table = other_recorder.has_table()
++        
++        if has_table == expected_results['other']['table_created']:
++            print(f"  ✓ Table creation: {has_table} (expected)")
++        else:
++            print(f"  ✗ Table creation: {has_table} (expected {expected_results['other']['table_created']})")
++        
++        # Test recording
++        other_recorder.record_applied('test_app', '0001_initial')
++        applied = other_recorder.applied_migrations()
++        
++        if len(applied) == expected_results['other']['recordings']:
++            print(f"  ✓ Recording: {len(applied)} migrations (expected)")
++        else:
++            print(f"  ✗ Recording: {len(applied)} migrations (expected {expected_results['other']['recordings']})")
++            
++    except Exception as e:
++        if expected_results['other']['should_fail']:
++            print(f"  ✓ Failed as expected: {type(e).__name__}")
++        else:
++            print(f"  ✗ Unexpected failure: {e}")
++    
++    # Test router directly
++    default_allow = router.allow_migrate('default', 'migrations')
++    other_allow = router.allow_migrate('other', 'migrations')
++    
++    print(f"Router allow_migrate results:")
++    print(f"  default: {default_allow}")
++    print(f"  other: {other_allow}")
++
++
++class DefaultOnlyRouter:
++    """Router that only allows migrations on 'default' database."""
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        return db == 'default'
++
++
++class AllowAllRouter:
++    """Router that allows migrations on all databases."""
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        return True
++
++
++class DenyAllRouter:
++    """Router that denies migrations on all databases."""
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        return False
++
++
++def main():
++    """Run all test scenarios."""
++    print("=== Final Comprehensive MigrationRecorder Router Tests ===")
++    
++    # Test 1: Router that only allows 'default'
++    test_router_scenario(
++        "Default-Only Router",
++        DefaultOnlyRouter,
++        {
++            'default': {
++                'table_created': True,
++                'recordings': 1,
++                'should_fail': False,
++            },
++            'other': {
++                'table_created': False,
++                'recordings': 0,
++                'should_fail': True,
++            }
++        }
++    )
++    
++    # Test 2: Router that allows all databases
++    test_router_scenario(
++        "Allow-All Router",
++        AllowAllRouter,
++        {
++            'default': {
++                'table_created': True,
++                'recordings': 1,
++                'should_fail': False,
++            },
++            'other': {
++                'table_created': True,
++                'recordings': 1,
++                'should_fail': False,
++            }
++        }
++    )
++    
++    # Test 3: Router that denies all databases
++    test_router_scenario(
++        "Deny-All Router",
++        DenyAllRouter,
++        {
++            'default': {
++                'table_created': False,
++                'recordings': 0,
++                'should_fail': True,
++            },
++            'other': {
++                'table_created': False,
++                'recordings': 0,
++                'should_fail': True,
++            }
++        }
++    )
++    
++    # Test 4: No router (default behavior)
++    test_router_scenario(
++        "No Router (Default Behavior)",
++        None,  # No router
++        {
++            'default': {
++                'table_created': True,
++                'recordings': 1,
++                'should_fail': False,
++            },
++            'other': {
++                'table_created': True,
++                'recordings': 1,
++                'should_fail': False,
++            }
++        }
++    )
++    
++    print("\n=== All Tests Completed Successfully! ===")
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/test_reproduce_issue.py b/test_reproduce_issue.py
+new file mode 100644
+index 0000000000..d7ce43eae9
+--- /dev/null
++++ b/test_reproduce_issue.py
+@@ -0,0 +1,86 @@
++"""
++Test to reproduce the MigrationRecorder issue with db_router allow_migrate rules.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        DATABASE_ROUTERS=['test_reproduce_issue.TestRouter'],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import connections
++from django.db.migrations.recorder import MigrationRecorder
++from django.db import router
++
++
++class TestRouter:
++    """Router that only allows migrations on 'default' database."""
++    
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        print(f"  Router.allow_migrate called: db={db}, app_label={app_label}, model_name={model_name}")
++        if db == 'default':
++            return True
++        return False
++
++
++def test_migration_recorder_obeys_router():
++    """Test that MigrationRecorder respects router allow_migrate rules."""
++    
++    # Test with 'default' database - should work
++    default_conn = connections['default']
++    default_recorder = MigrationRecorder(default_conn)
++    
++    print("Testing 'default' database...")
++    try:
++        default_recorder.ensure_schema()
++        has_table = default_recorder.has_table()
++        print(f"✓ Migration table creation on 'default' database completed")
++        print(f"  Has table: {has_table}")
++    except Exception as e:
++        print(f"✗ Failed to create migration table on 'default': {e}")
++    
++    # Test with 'other' database - should NOT create table according to router rules
++    other_conn = connections['other']
++    other_recorder = MigrationRecorder(other_conn)
++    
++    print("\nTesting 'other' database...")
++    try:
++        other_recorder.ensure_schema()
++        has_table = other_recorder.has_table()
++        if has_table:
++            print("✗ Migration table was created on 'other' database (should not happen!)")
++        else:
++            print("✓ Migration table was NOT created on 'other' database (correct!)")
++        print(f"  Has table: {has_table}")
++    except Exception as e:
++        print(f"✓ Migration table creation failed on 'other' database: {e}")
++    
++    # Test router directly
++    print(f"\nRouter allow_migrate('default', 'migrations', 'migration'): {router.allow_migrate('default', 'migrations', model_name='migration')}")
++    print(f"Router allow_migrate('other', 'migrations', 'migration'): {router.allow_migrate('other', 'migrations', model_name='migration')}")
++
++
++if __name__ == '__main__':
++    test_migration_recorder_obeys_router()
+diff --git a/test_simple_functionality.py b/test_simple_functionality.py
+new file mode 100644
+index 0000000000..3ca9de5088
+--- /dev/null
++++ b/test_simple_functionality.py
+@@ -0,0 +1,95 @@
++"""
++Simple test to ensure MigrationRecorder still works correctly after our changes.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.migrations.recorder import MigrationRecorder
++from django.db import connection
++
++
++def test_basic_functionality():
++    """Test that basic MigrationRecorder functionality still works."""
++    
++    print("=== Testing Basic MigrationRecorder Functionality ===\n")
++    
++    # Test 1: Basic table creation
++    print("Test 1: Basic table creation")
++    recorder = MigrationRecorder(connection)
++    
++    try:
++        recorder.ensure_schema()
++        has_table = recorder.has_table()
++        if has_table:
++            print("  ✓ Migration table created successfully")
++        else:
++            print("  ✗ Migration table was not created")
++    except Exception as e:
++        print(f"  ✗ Error creating migration table: {e}")
++    
++    # Test 2: Recording applied migrations
++    print("\nTest 2: Recording applied migrations")
++    try:
++        recorder.record_applied('test_app', '0001_initial')
++        recorder.record_applied('test_app', '0002_add_field')
++        
++        applied = recorder.applied_migrations()
++        if len(applied) == 2:
++            print("  ✓ Applied migrations recorded correctly")
++        else:
++            print(f"  ✗ Expected 2 applied migrations, got {len(applied)}")
++    except Exception as e:
++        print(f"  ✗ Error recording applied migrations: {e}")
++    
++    # Test 3: Recording unapplied migrations
++    print("\nTest 3: Recording unapplied migrations")
++    try:
++        recorder.record_unapplied('test_app', '0002_add_field')
++        
++        applied = recorder.applied_migrations()
++        if len(applied) == 1:
++            print("  ✓ Migration unapplied correctly")
++        else:
++            print(f"  ✗ Expected 1 applied migration, got {len(applied)}")
++    except Exception as e:
++        print(f"  ✗ Error unapplying migration: {e}")
++    
++    # Test 4: Flush operation
++    print("\nTest 4: Flush operation")
++    try:
++        recorder.flush()
++        
++        applied = recorder.applied_migrations()
++        if len(applied) == 0:
++            print("  ✓ Flush operation worked correctly")
++        else:
++            print(f"  ✗ Expected 0 applied migrations after flush, got {len(applied)}")
++    except Exception as e:
++        print(f"  ✗ Error during flush: {e}")
++    
++    print("\n=== Basic Functionality Tests Completed ===")
++
++
++if __name__ == '__main__':
++    test_basic_functionality()

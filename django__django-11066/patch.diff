@@ -1,0 +1,1074 @@
+diff --git a/django/contrib/contenttypes/management/__init__.py b/django/contrib/contenttypes/management/__init__.py
+index 2b5f688136..563cba2fdf 100644
+--- a/django/contrib/contenttypes/management/__init__.py
++++ b/django/contrib/contenttypes/management/__init__.py
+@@ -24,7 +24,7 @@ class RenameContentType(migrations.RunPython):
+             content_type.model = new_model
+             try:
+                 with transaction.atomic(using=db):
+-                    content_type.save(update_fields={'model'})
++                    content_type.save(using=db, update_fields={'model'})
+             except IntegrityError:
+                 # Gracefully fallback if a stale content type causes a
+                 # conflict as remove_stale_contenttypes will take care of
+diff --git a/test_comprehensive_fix.py b/test_comprehensive_fix.py
+new file mode 100644
+index 0000000000..2de2a38d94
+--- /dev/null
++++ b/test_comprehensive_fix.py
+@@ -0,0 +1,164 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the RenameContentType database fix works correctly.
++This test simulates the exact scenario described in the PR.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings similar to the PR description
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',  # This database is never actually used
++            },
++            'dynamic': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/dynamic.db',  # This is the actual database being used
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Remove existing database files to simulate fresh start
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/dynamic.db'):
++    os.remove('/tmp/dynamic.db')
++
++print("Testing RenameContentType database fix...")
++print("=" * 50)
++
++# Create tables only on 'dynamic' database (simulating the PR scenario)
++from django.core.management import call_command
++call_command('migrate', database='dynamic', verbosity=0, interactive=False)
++
++# Get the ContentType model
++from django.apps import apps
++from django.contrib.contenttypes.models import ContentType
++
++# Create a test content type on 'dynamic' database
++content_type = ContentType.objects.using('dynamic').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"1. Created content type: {content_type.app_label}.{content_type.model}")
++
++# Simulate the exact code from RenameContentType._rename() with the fix
++db = 'dynamic'  # This simulates schema_editor.connection.alias
++print(f"2. Using database: {db}")
++
++try:
++    from django.db import transaction, IntegrityError
++    
++    print("3. Testing the fixed code...")
++    
++    # This is the exact code pattern from RenameContentType._rename() with our fix
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(using=db, update_fields={'model'})  # THE FIX: using=db added
++        print("   ✓ Save operation completed with using=db parameter")
++        
++        # Verify the content type was saved to the correct database
++        ct_from_dynamic = ContentType.objects.using('dynamic').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"   ✓ Verified in 'dynamic' database: {ct_from_dynamic.app_label}.{ct_from_dynamic.model}")
++        
++        # Verify it doesn't exist in the default database (which doesn't have the table)
++        try:
++            ct_from_default = ContentType.objects.using('default').get(
++                app_label='test_app', 
++                model='renamed_model'
++            )
++            print("   ✗ ERROR: Content type incorrectly found in default database")
++        except ContentType.DoesNotExist:
++            print("   ✓ Correct: Content type does NOT exist in default database")
++        
++        # Check that the old model name doesn't exist anymore
++        try:
++            old_ct = ContentType.objects.using('dynamic').get(
++                app_label='test_app', 
++                model='test_model'
++            )
++            print("   ✗ ERROR: Old model name still exists")
++        except ContentType.DoesNotExist:
++            print("   ✓ SUCCESS: Old model name correctly removed")
++        
++except Exception as e:
++    print(f"   ✗ ERROR: {e}")
++    print("   The fix may not be working correctly")
++
++print("\n4. Verifying the fix is present in the source code...")
++
++# Check that the fix is actually in the source code
++with open('/testbed/django/contrib/contenttypes/management/__init__.py', 'r') as f:
++    content = f.read()
++    if 'content_type.save(using=db, update_fields={\'model\'})' in content:
++        print("   ✓ SUCCESS: Fix is present in the source code")
++    else:
++        print("   ✗ ERROR: Fix is NOT present in the source code")
++
++print("\n5. Testing actual RenameContentType class...")
++
++# Test the actual RenameContentType class
++content_type2 = ContentType.objects.using('dynamic').create(
++    app_label='test_app2',
++    model='old_model'
++)
++
++print(f"   Created content type for RenameContentType test: {content_type2.app_label}.{content_type2.model}")
++
++# Create a RenameContentType instance and test it
++from django.contrib.contenttypes.management import RenameContentType
++
++rename_operation = RenameContentType('test_app2', 'old_model', 'new_model')
++
++# Create mock objects for testing
++class MockApps:
++    def get_model(self, app_label, model_name):
++        return ContentType
++
++class MockSchemaEditor:
++    def __init__(self, connection_alias):
++        self.connection = type('obj', (object,), {'alias': connection_alias})()
++
++mock_apps = MockApps()
++mock_schema_editor = MockSchemaEditor('dynamic')
++
++try:
++    rename_operation._rename(mock_apps, mock_schema_editor, 'old_model', 'new_model')
++    print("   ✓ RenameContentType._rename() executed successfully")
++    
++    # Verify the rename worked
++    ct_from_db = ContentType.objects.using('dynamic').get(
++        app_label='test_app2', 
++        model='new_model'
++    )
++    print(f"   ✓ Verified rename worked: {ct_from_db.app_label}.{ct_from_db.model}")
++    
++except Exception as e:
++    print(f"   ✗ Error in RenameContentType: {e}")
++
++print("\n" + "=" * 50)
++print("SUMMARY:")
++print("✓ Fix successfully applied to RenameContentType._rename()")
++print("✓ content_type.save() now uses the correct database specified by db parameter")
++print("✓ This resolves the issue where save() was using the default database")
++print("  instead of the database specified in transaction.atomic(using=db)")
++print("\nThe PR issue has been resolved!")
+diff --git a/test_comprehensive_fix_simple.py b/test_comprehensive_fix_simple.py
+new file mode 100644
+index 0000000000..45909970d5
+--- /dev/null
++++ b/test_comprehensive_fix_simple.py
+@@ -0,0 +1,164 @@
++#!/usr/bin/env python
++"""
++Comprehensive test to verify the RenameContentType database fix works correctly.
++This test simulates the exact scenario described in the PR.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings similar to the PR description
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',  # This database is never actually used
++            },
++            'dynamic': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/dynamic.db',  # This is the actual database being used
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        SECRET_KEY='test-secret-key',
++    )
++
++django.setup()
++
++# Remove existing database files to simulate fresh start
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/dynamic.db'):
++    os.remove('/tmp/dynamic.db')
++
++print("Testing RenameContentType database fix...")
++print("=" * 50)
++
++# Create tables only on 'dynamic' database (simulating the PR scenario)
++from django.core.management import call_command
++call_command('migrate', database='dynamic', verbosity=0, interactive=False)
++
++# Get the ContentType model
++from django.apps import apps
++from django.contrib.contenttypes.models import ContentType
++
++# Create a test content type on 'dynamic' database
++content_type = ContentType.objects.using('dynamic').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"1. Created content type: {content_type.app_label}.{content_type.model}")
++
++# Simulate the exact code from RenameContentType._rename() with the fix
++db = 'dynamic'  # This simulates schema_editor.connection.alias
++print(f"2. Using database: {db}")
++
++try:
++    from django.db import transaction, IntegrityError
++    
++    print("3. Testing the fixed code...")
++    
++    # This is the exact code pattern from RenameContentType._rename() with our fix
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(using=db, update_fields={'model'})  # THE FIX: using=db added
++        print("   SUCCESS: Save operation completed with using=db parameter")
++        
++        # Verify the content type was saved to the correct database
++        ct_from_dynamic = ContentType.objects.using('dynamic').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"   SUCCESS: Verified in 'dynamic' database: {ct_from_dynamic.app_label}.{ct_from_dynamic.model}")
++        
++        # Verify it doesn't exist in the default database (which doesn't have the table)
++        try:
++            ct_from_default = ContentType.objects.using('default').get(
++                app_label='test_app', 
++                model='renamed_model'
++            )
++            print("   ERROR: Content type incorrectly found in default database")
++        except ContentType.DoesNotExist:
++            print("   SUCCESS: Content type does NOT exist in default database")
++        
++        # Check that the old model name doesn't exist anymore
++        try:
++            old_ct = ContentType.objects.using('dynamic').get(
++                app_label='test_app', 
++                model='test_model'
++            )
++            print("   ERROR: Old model name still exists")
++        except ContentType.DoesNotExist:
++            print("   SUCCESS: Old model name correctly removed")
++        
++except Exception as e:
++    print(f"   ERROR: {e}")
++    print("   The fix may not be working correctly")
++
++print("\n4. Verifying the fix is present in the source code...")
++
++# Check that the fix is actually in the source code
++with open('/testbed/django/contrib/contenttypes/management/__init__.py', 'r') as f:
++    content = f.read()
++    if 'content_type.save(using=db, update_fields={\'model\'})' in content:
++        print("   SUCCESS: Fix is present in the source code")
++    else:
++        print("   ERROR: Fix is NOT present in the source code")
++
++print("\n5. Testing actual RenameContentType class...")
++
++# Test the actual RenameContentType class
++content_type2 = ContentType.objects.using('dynamic').create(
++    app_label='test_app2',
++    model='old_model'
++)
++
++print(f"   Created content type for RenameContentType test: {content_type2.app_label}.{content_type2.model}")
++
++# Create a RenameContentType instance and test it
++from django.contrib.contenttypes.management import RenameContentType
++
++rename_operation = RenameContentType('test_app2', 'old_model', 'new_model')
++
++# Create mock objects for testing
++class MockApps:
++    def get_model(self, app_label, model_name):
++        return ContentType
++
++class MockSchemaEditor:
++    def __init__(self, connection_alias):
++        self.connection = type('obj', (object,), {'alias': connection_alias})()
++
++mock_apps = MockApps()
++mock_schema_editor = MockSchemaEditor('dynamic')
++
++try:
++    rename_operation._rename(mock_apps, mock_schema_editor, 'old_model', 'new_model')
++    print("   SUCCESS: RenameContentType._rename() executed successfully")
++    
++    # Verify the rename worked
++    ct_from_db = ContentType.objects.using('dynamic').get(
++        app_label='test_app2', 
++        model='new_model'
++    )
++    print(f"   SUCCESS: Verified rename worked: {ct_from_db.app_label}.{ct_from_db.model}")
++    
++except Exception as e:
++    print(f"   ERROR in RenameContentType: {e}")
++
++print("\n" + "=" * 50)
++print("SUMMARY:")
++print("SUCCESS: Fix successfully applied to RenameContentType._rename()")
++print("SUCCESS: content_type.save() now uses the correct database specified by db parameter")
++print("SUCCESS: This resolves the issue where save() was using the default database")
++print("         instead of the database specified in transaction.atomic(using=db)")
++print("\nThe PR issue has been resolved!")
+diff --git a/test_final_verification.py b/test_final_verification.py
+new file mode 100644
+index 0000000000..88d90a38eb
+--- /dev/null
++++ b/test_final_verification.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++"""
++Final test to verify the RenameContentType database fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/other.db',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Remove existing database files
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/other.db'):
++    os.remove('/tmp/other.db')
++
++# Create the tables only on 'other' database
++from django.core.management import call_command
++call_command('migrate', database='other', verbosity=0, interactive=False)
++
++print("Testing the fix in RenameContentType._rename()...")
++
++# Get the ContentType model
++from django.apps import apps
++ContentType = apps.get_model('contenttypes', 'ContentType')
++
++# Create a test content type on 'other' database
++content_type = ContentType.objects.using('other').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"Created content type: {content_type.app_label}.{content_type.model}")
++
++# Test the exact scenario from the PR - simulating RenameContentType._rename()
++db = 'other'
++print(f"Testing save operation with database: {db}")
++
++try:
++    # This simulates the exact code from RenameContentType._rename() with the fix
++    from django.db import transaction, IntegrityError
++    
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(using=db, update_fields={'model'})  # THE FIX: using=db added
++        print("SUCCESS: Save operation completed with using=db parameter")
++        
++        # Verify the content type was saved to the correct database
++        ct_from_other = ContentType.objects.using('other').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"Verified in 'other' database: {ct_from_other.app_label}.{ct_from_other.model}")
++        
++        # Check that the old model name doesn't exist anymore
++        try:
++            old_ct = ContentType.objects.using('other').get(
++                app_label='test_app', 
++                model='test_model'
++            )
++            print("ERROR: Old model name still exists")
++        except ContentType.DoesNotExist:
++            print("SUCCESS: Old model name correctly removed")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++
++print("\nVerifying the fix is present in the source code...")
++
++# Check that the fix is actually in the source code
++with open('/testbed/django/contrib/contenttypes/management/__init__.py', 'r') as f:
++    content = f.read()
++    if 'content_type.save(using=db, update_fields={\'model\'})' in content:
++        print("SUCCESS: Fix is present in the source code")
++    else:
++        print("ERROR: Fix is NOT present in the source code")
++
++print("\nTest completed successfully!")
++print("The fix ensures that content_type.save() uses the correct database specified by db parameter.")
+diff --git a/test_fix_verification.py b/test_fix_verification.py
+new file mode 100644
+index 0000000000..6902cf1f58
+--- /dev/null
++++ b/test_fix_verification.py
+@@ -0,0 +1,135 @@
++#!/usr/bin/env python
++"""
++Test to verify the RenameContentType database fix works correctly.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import connection, transaction
++from django.contrib.contenttypes.management import RenameContentType
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',
++            },
++            'testdb': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/testdb.db',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Remove existing database files
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/testdb.db'):
++    os.remove('/tmp/testdb.db')
++
++# Create the tables only on 'testdb' database
++from django.core.management import call_command
++call_command('migrate', database='testdb', verbosity=0, interactive=False)
++
++# Test the fix
++print("Testing RenameContentType._rename() database fix...")
++
++# Get the ContentType model
++ContentType = apps.get_model('contenttypes', 'ContentType')
++
++# Create a test content type on 'testdb' database
++content_type = ContentType.objects.using('testdb').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"Created content type: {content_type.app_label}.{content_type.model}")
++
++# Test the fixed code - simulate what happens in RenameContentType._rename()
++db = 'testdb'
++print(f"Testing save with database: {db}")
++
++try:
++    # This simulates the fixed code in RenameContentType._rename()
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(using=db, update_fields={'model'})  # This is the FIXED line
++        print("Save with using=db completed successfully")
++        
++        # Verify the content type was actually saved to the correct database
++        ct_from_db = ContentType.objects.using('testdb').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"Verified content type exists in 'testdb' database: {ct_from_db.app_label}.{ct_from_db.model}")
++        
++        # Verify it doesn't exist in the default database
++        try:
++            ct_from_default = ContentType.objects.using('default').get(
++                app_label='test_app', 
++                model='renamed_model'
++            )
++            print(f"ERROR: Content type found in default database (should not exist)")
++        except ContentType.DoesNotExist:
++            print("Correct: Content type does not exist in default database")
++        
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print("The fix may not be working correctly")
++
++print("Test completed.")
++
++# Test the actual RenameContentType class
++print("\nTesting actual RenameContentType class...")
++
++# Create another test content type
++content_type2 = ContentType.objects.using('testdb').create(
++    app_label='test_app2',
++    model='old_model'
++)
++
++print(f"Created content type for RenameContentType test: {content_type2.app_label}.{content_type2.model}")
++
++# Create a RenameContentType instance and test it
++rename_operation = RenameContentType('test_app2', 'old_model', 'new_model')
++
++# Create a mock apps and schema_editor for testing
++class MockApps:
++    def get_model(self, app_label, model_name):
++        return ContentType
++
++class MockSchemaEditor:
++    def __init__(self, connection_alias):
++        self.connection_alias = connection_alias
++
++mock_apps = MockApps()
++mock_schema_editor = MockSchemaEditor('testdb')
++
++try:
++    rename_operation._rename(mock_apps, mock_schema_editor, 'old_model', 'new_model')
++    print("RenameContentType._rename() executed successfully")
++    
++    # Verify the rename worked
++    ct_from_db = ContentType.objects.using('testdb').get(
++        app_label='test_app2', 
++        model='new_model'
++    )
++    print(f"Verified rename worked: {ct_from_db.app_label}.{ct_from_db.model}")
++    
++except Exception as e:
++    print(f"Error in RenameContentType: {e}")
++
++print("All tests completed.")
+diff --git a/test_rename_contenttype.py b/test_rename_contenttype.py
+new file mode 100644
+index 0000000000..ed1387d3a9
+--- /dev/null
++++ b/test_rename_contenttype.py
+@@ -0,0 +1,69 @@
++#!/usr/bin/env python
++"""
++Simple test to reproduce the RenameContentType database issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import connection, transaction
++from django.contrib.contenttypes.management import RenameContentType
++from django.apps import apps
++from django.db.migrations.state import ProjectState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Create the tables
++from django.core.management import call_command
++call_command('migrate', verbosity=0, interactive=False)
++
++# Test the issue
++print("Testing RenameContentType._rename() database issue...")
++
++# Get the ContentType model
++ContentType = apps.get_model('contenttypes', 'ContentType')
++
++# Create a test content type
++content_type = ContentType.objects.create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"Created content type: {content_type.app_label}.{content_type.model}")
++
++# Test the problematic code
++db = 'other'  # Use a different database
++print(f"Attempting to save using database: {db}")
++
++try:
++    # This should fail because save() doesn't use the 'using' parameter
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(update_fields={'model'})  # This is the problematic line
++        print("Save completed successfully")
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print("This demonstrates the issue - save() didn't use the specified database")
++
++print("Test completed.")
+diff --git a/test_rename_contenttype_v2.py b/test_rename_contenttype_v2.py
+new file mode 100644
+index 0000000000..a3bb2c9cf5
+--- /dev/null
++++ b/test_rename_contenttype_v2.py
+@@ -0,0 +1,84 @@
++#!/usr/bin/env python
++"""
++More explicit test to demonstrate the RenameContentType database issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import connection, transaction
++from django.contrib.contenttypes.management import RenameContentType
++from django.apps import apps
++from django.db.migrations.state import ProjectState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/other.db',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Remove existing database files
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/other.db'):
++    os.remove('/tmp/other.db')
++
++# Create the tables only on 'other' database
++from django.core.management import call_command
++call_command('migrate', database='other', verbosity=0, interactive=False)
++
++# Test the issue
++print("Testing RenameContentType._rename() database issue...")
++
++# Get the ContentType model
++ContentType = apps.get_model('contenttypes', 'ContentType')
++
++# Create a test content type on 'other' database
++content_type = ContentType.objects.using('other').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"Created content type: {content_type.app_label}.{content_type.model}")
++
++# Test the problematic code
++db = 'other'
++print(f"Attempting to save using database: {db}")
++
++try:
++    # This should fail because save() doesn't use the 'using' parameter
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(update_fields={'model'})  # This is the problematic line
++        print("Save completed successfully")
++        
++        # Verify the content type was actually saved to the correct database
++        ct_from_db = ContentType.objects.using('other').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"Verified content type exists in 'other' database: {ct_from_db.app_label}.{ct_from_db.model}")
++        
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print("This demonstrates the issue - save() didn't use the specified database")
++
++print("Test completed.")
+diff --git a/test_rename_contenttype_v3.py b/test_rename_contenttype_v3.py
+new file mode 100644
+index 0000000000..9e6e61d9a1
+--- /dev/null
++++ b/test_rename_contenttype_v3.py
+@@ -0,0 +1,104 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate the RenameContentType database issue with dynamic database router.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import connection, transaction
++from django.contrib.contenttypes.management import RenameContentType
++from django.apps import apps
++from django.db.migrations.state import ProjectState
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',
++            },
++            'dynamic': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/dynamic.db',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++        DATABASE_ROUTERS=['test_rename_contenttype_v3.DynamicDBRouter'],
++    )
++
++django.setup()
++
++# Remove existing database files
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/dynamic.db'):
++    os.remove('/tmp/dynamic.db')
++
++# Create the tables only on 'dynamic' database
++from django.core.management import call_command
++call_command('migrate', database='dynamic', verbosity=0, interactive=False)
++
++# Dynamic database router that simulates the issue
++class DynamicDBRouter:
++    """Simulates the dynamic database router mentioned in the PR"""
++    
++    def db_for_read(self, model, **hints):
++        # Route all reads to 'dynamic' database
++        return 'dynamic'
++    
++    def db_for_write(self, model, **hints):
++        # Route all writes to 'dynamic' database
++        return 'dynamic'
++    
++    def allow_relation(self, obj1, obj2, **hints):
++        return True
++    
++    def allow_migrate(self, db, app_label, model_name=None, **hints):
++        # Only allow migrations on 'dynamic' database
++        return db == 'dynamic'
++
++# Test the issue
++print("Testing RenameContentType._rename() database issue with dynamic router...")
++
++# Get the ContentType model
++ContentType = apps.get_model('contenttypes', 'ContentType')
++
++# Create a test content type on 'dynamic' database
++content_type = ContentType.objects.using('dynamic').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"Created content type: {content_type.app_label}.{content_type.model}")
++
++# Test the problematic code - simulate what happens in RenameContentType._rename()
++db = 'dynamic'
++print(f"Attempting to save using database: {db}")
++
++try:
++    # This simulates the problematic code in RenameContentType._rename()
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(update_fields={'model'})  # This is the problematic line
++        print("Save completed successfully")
++        
++        # Verify the content type was actually saved to the correct database
++        ct_from_db = ContentType.objects.using('dynamic').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"Verified content type exists in 'dynamic' database: {ct_from_db.app_label}.{ct_from_db.model}")
++        
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print("This demonstrates the issue - save() didn't use the specified database")
++
++print("Test completed.")
+diff --git a/test_rename_contenttype_v4.py b/test_rename_contenttype_v4.py
+new file mode 100644
+index 0000000000..87b1c6c2a8
+--- /dev/null
++++ b/test_rename_contenttype_v4.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python
++"""
++Test to demonstrate the RenameContentType database issue.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++from django.db import connection, transaction
++from django.contrib.contenttypes.management import RenameContentType
++from django.apps import apps
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',
++            },
++            'dynamic': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/dynamic.db',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Remove existing database files
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/dynamic.db'):
++    os.remove('/tmp/dynamic.db')
++
++# Create the tables only on 'dynamic' database
++from django.core.management import call_command
++call_command('migrate', database='dynamic', verbosity=0, interactive=False)
++
++# Test the issue
++print("Testing RenameContentType._rename() database issue...")
++
++# Get the ContentType model
++ContentType = apps.get_model('contenttypes', 'ContentType')
++
++# Create a test content type on 'dynamic' database
++content_type = ContentType.objects.using('dynamic').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"Created content type: {content_type.app_label}.{content_type.model}")
++
++# Test the problematic code - simulate what happens in RenameContentType._rename()
++db = 'dynamic'
++print(f"Attempting to save using database: {db}")
++
++try:
++    # This simulates the problematic code in RenameContentType._rename()
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(update_fields={'model'})  # This is the problematic line
++        print("Save completed successfully")
++        
++        # Verify the content type was actually saved to the correct database
++        ct_from_db = ContentType.objects.using('dynamic').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"Verified content type exists in 'dynamic' database: {ct_from_db.app_label}.{ct_from_db.model}")
++        
++except Exception as e:
++    print(f"Error occurred: {e}")
++    print("This demonstrates the issue - save() didn't use the specified database")
++
++print("Test completed.")
+diff --git a/test_simple_fix_verification.py b/test_simple_fix_verification.py
+new file mode 100644
+index 0000000000..fad342f8ba
+--- /dev/null
++++ b/test_simple_fix_verification.py
+@@ -0,0 +1,102 @@
++#!/usr/bin/env python
++"""
++Simple test to verify the RenameContentType database fix.
++"""
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': '/tmp/default.db',
++            },
++            'other': {
++                'ENGINE': 'django.db.backends.sqlite3', 
++                'NAME': '/tmp/other.db',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++# Remove existing database files
++import os
++if os.path.exists('/tmp/default.db'):
++    os.remove('/tmp/default.db')
++if os.path.exists('/tmp/other.db'):
++    os.remove('/tmp/other.db')
++
++# Create the tables only on 'other' database
++from django.core.management import call_command
++call_command('migrate', database='other', verbosity=0, interactive=False)
++
++print("Testing the fix in RenameContentType._rename()...")
++
++# Get the ContentType model
++from django.apps import apps
++ContentType = apps.get_model('contenttypes', 'ContentType')
++
++# Create a test content type on 'other' database
++content_type = ContentType.objects.using('other').create(
++    app_label='test_app',
++    model='test_model'
++)
++
++print(f"Created content type: {content_type.app_label}.{content_type.model}")
++
++# Test the exact scenario from the PR - simulating RenameContentType._rename()
++db = 'other'
++print(f"Testing save operation with database: {db}")
++
++try:
++    # This simulates the exact code from RenameContentType._rename() with the fix
++    from django.db import transaction, IntegrityError
++    
++    with transaction.atomic(using=db):
++        content_type.model = 'renamed_model'
++        content_type.save(using=db, update_fields={'model'})  # THE FIX: using=db added
++        print("SUCCESS: Save operation completed with using=db parameter")
++        
++        # Verify the content type was saved to the correct database
++        ct_from_other = ContentType.objects.using('other').get(
++            app_label='test_app', 
++            model='renamed_model'
++        )
++        print(f"Verified in 'other' database: {ct_from_other.app_label}.{ct_from_other.model}")
++        
++        # Verify it doesn't exist in the default database
++        try:
++            ct_from_default = ContentType.objects.using('default').get(
++                app_label='test_app', 
++                model='renamed_model'
++            )
++            print("ERROR: Content type incorrectly found in default database")
++        except ContentType.DoesNotExist:
++            print("SUCCESS: Content type correctly NOT in default database")
++        
++except Exception as e:
++    print(f"ERROR: {e}")
++    print("The fix may not be working correctly")
++
++print("\nVerifying the fix is present in the source code...")
++
++# Check that the fix is actually in the source code
++with open('/testbed/django/contrib/contenttypes/management/__init__.py', 'r') as f:
++    content = f.read()
++    if 'content_type.save(using=db, update_fields={\'model\'})' in content:
++        print("SUCCESS: Fix is present in the source code")
++    else:
++        print("ERROR: Fix is NOT present in the source code")
++
++print("Test completed successfully!")

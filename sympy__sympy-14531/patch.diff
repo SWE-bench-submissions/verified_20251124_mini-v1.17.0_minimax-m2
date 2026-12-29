@@ -1,0 +1,349 @@
+diff --git a/debug_issue.py b/debug_issue.py
+new file mode 100644
+index 0000000000..c7f4671db7
+--- /dev/null
++++ b/debug_issue.py
+@@ -0,0 +1,30 @@
++from sympy import *
++from sympy.printing import sstr
++from sympy.printing.str import StrPrinter
++
++x = Symbol('x')
++
++# Test the internal _print method directly
++printer = StrPrinter({'sympy_integers': True})
++
++print("Direct _print calls:")
++print(f"printer._print(S(1)/2) = '{printer._print(S(1)/2)}'")
++print(f"printer._print(x) = '{printer._print(x)}'")
++
++# Test with Eq
++eq = Eq(x, S(1)/2)
++print(f"\nEq object: {eq}")
++print(f"eq.lhs = {eq.lhs}, eq.rhs = {eq.rhs}")
++print(f"printer._print(eq.lhs) = '{printer._print(eq.lhs)}'")
++print(f"printer._print(eq.rhs) = '{printer._print(eq.rhs)}'")
++
++# Test with Limit
++limit = Limit(x, x, S(1)/2)
++print(f"\nLimit object: {limit}")
++print(f"limit.args = {limit.args}")
++for i, arg in enumerate(limit.args):
++    print(f"printer._print(limit.args[{i}]) = '{printer._print(arg)}'")
++
++# Test parenthesize
++print(f"\nParenthesize test:")
++print(f"printer.parenthesize(S(1)/2, 0) = '{printer.parenthesize(S(1)/2, 0)}'")
+diff --git a/debug_python.py b/debug_python.py
+new file mode 100644
+index 0000000000..dbeb1cfcdf
+--- /dev/null
++++ b/debug_python.py
+@@ -0,0 +1,11 @@
++from sympy import *
++from sympy.printing.python import python
++
++x = Symbol('x')
++y = Symbol('y')
++
++print("Testing python() function:")
++result = python(Eq(x, y))
++print("Output:")
++print(result)
++print("\nExpected to include symbol definitions!")
+diff --git a/debug_python_printer.py b/debug_python_printer.py
+new file mode 100644
+index 0000000000..a4e957a379
+--- /dev/null
++++ b/debug_python_printer.py
+@@ -0,0 +1,33 @@
++from sympy import *
++from sympy.printing.python import PythonPrinter
++
++x = Symbol('x')
++y = Symbol('y')
++
++# Create printer and test symbol detection
++printer = PythonPrinter({})
++eq = Eq(x, y)
++
++print("Before doprint:")
++print(f"printer.symbols = {printer.symbols}")
++
++# Test individual _print calls
++print(f"\nDirect printer._print(x) = '{printer._print(x)}'")
++print(f"printer.symbols after _print(x) = {printer.symbols}")
++
++print(f"\nDirect printer._print(y) = '{printer._print(y)}'")
++print(f"printer.symbols after _print(y) = {printer.symbols}")
++
++# Test doprint
++print(f"\nCalling doprint(eq)...")
++result = printer.doprint(eq)
++print(f"Result: {result}")
++print(f"printer.symbols after doprint = {printer.symbols}")
++
++# Check what _print method is being used for Eq
++print(f"\nMethod resolution order:")
++for cls in PythonPrinter.__mro__:
++    if hasattr(cls, '_print_Eq'):
++        print(f"  {cls} has _print_Eq: {hasattr(cls, '_print_Eq')}")
++    if hasattr(cls, '_print_Relational'):
++        print(f"  {cls} has _print_Relational: {hasattr(cls, '_print_Relational')}")
+diff --git a/fix_limit.py b/fix_limit.py
+new file mode 100644
+index 0000000000..3dfe1a38b8
+--- /dev/null
++++ b/fix_limit.py
+@@ -0,0 +1,26 @@
++import re
++
++with open('/testbed/sympy/printing/str.py', 'r') as f:
++    content = f.read()
++
++# Fix _print_Limit method
++old_limit = '''    def _print_Limit(self, expr):
++        e, z, z0, dir = expr.args
++        if str(dir) == "+":
++            return "Limit(%s, %s, %s)" % (e, z, z0)
++        else:
++            return "Limit(%s, %s, %s, dir='%s')" % (e, z, z0, dir)'''
++
++new_limit = '''    def _print_Limit(self, expr):
++        e, z, z0, dir = expr.args
++        if str(dir) == "+":
++            return "Limit(%s, %s, %s)" % (self._print(e), self._print(z), self._print(z0))
++        else:
++            return "Limit(%s, %s, %s, dir='%s')" % (self._print(e), self._print(z), self._print(z0), dir)'''
++
++content = content.replace(old_limit, new_limit)
++
++with open('/testbed/sympy/printing/str.py', 'w') as f:
++    f.write(content)
++
++print("Fixed _print_Limit method")
+diff --git a/fix_python_printer.py b/fix_python_printer.py
+new file mode 100644
+index 0000000000..6dd82b459c
+--- /dev/null
++++ b/fix_python_printer.py
+@@ -0,0 +1,41 @@
++import re
++
++with open('/testbed/sympy/printing/python.py', 'r') as f:
++    content = f.read()
++
++# Fix PythonPrinter to ensure StrPrinter methods are used
++old_init = '''    def __init__(self, settings=None):
++        ReprPrinter.__init__(self)
++        StrPrinter.__init__(self, settings)
++        self.symbols = []
++        self.functions = []
++
++        # Create print methods for classes that should use StrPrinter instead
++        # of ReprPrinter.
++        for name in STRPRINT:
++            f_name = "_print_%s" % name
++            f = getattr(StrPrinter, f_name)
++            setattr(PythonPrinter, f_name, f)'''
++
++new_init = '''    def __init__(self, settings=None):
++        ReprPrinter.__init__(self)
++        StrPrinter.__init__(self, settings)
++        self.symbols = []
++        self.functions = []
++
++        # Create print methods for classes that should use StrPrinter instead
++        # of ReprPrinter.
++        for name in STRPRINT:
++            f_name = "_print_%s" % name
++            f = getattr(StrPrinter, f_name)
++            setattr(PythonPrinter, f_name, f)
++        
++        # Ensure that Relational uses StrPrinter's method
++        self._print_Relational = StrPrinter._print_Relational'''
++
++content = content.replace(old_init, new_init)
++
++with open('/testbed/sympy/printing/python.py', 'w') as f:
++    f.write(content)
++
++print("Fixed PythonPrinter initialization")
+diff --git a/fix_python_printer2.py b/fix_python_printer2.py
+new file mode 100644
+index 0000000000..03c4515444
+--- /dev/null
++++ b/fix_python_printer2.py
+@@ -0,0 +1,41 @@
++import re
++
++with open('/testbed/sympy/printing/python.py', 'r') as f:
++    content = f.read()
++
++# Fix PythonPrinter to ensure StrPrinter methods are used
++old_init = '''    def __init__(self, settings=None):
++        ReprPrinter.__init__(self)
++        StrPrinter.__init__(self, settings)
++        self.symbols = []
++        self.functions = []
++
++        # Create print methods for classes that should use StrPrinter instead
++        # of ReprPrinter.
++        for name in STRPRINT:
++            f_name = "_print_%s" % name
++            f = getattr(StrPrinter, f_name)
++            setattr(PythonPrinter, f_name, f)
++        
++        # Ensure that Relational uses StrPrinter's method
++        self._print_Relational = StrPrinter._print_Relational'''
++
++new_init = '''    def __init__(self, settings=None):
++        ReprPrinter.__init__(self)
++        StrPrinter.__init__(self, settings)
++        self.symbols = []
++        self.functions = []
++
++        # Create print methods for classes that should use StrPrinter instead
++        # of ReprPrinter.
++        for name in STRPRINT:
++            f_name = "_print_%s" % name
++            f = getattr(StrPrinter, f_name)
++            setattr(PythonPrinter, f_name, f)'''
++
++content = content.replace(old_init, new_init)
++
++with open('/testbed/sympy/printing/python.py', 'w') as f:
++    f.write(content)
++
++print("Fixed PythonPrinter initialization - removed conflicting assignment")
+diff --git a/fix_relational.py b/fix_relational.py
+new file mode 100644
+index 0000000000..a29e24eaaf
+--- /dev/null
++++ b/fix_relational.py
+@@ -0,0 +1,18 @@
++import re
++
++with open('/testbed/sympy/printing/str.py', 'r') as f:
++    content = f.read()
++
++# Fix _print_Relational method
++old_relational = '''        if expr.rel_op in charmap:
++            return '%s(%s, %s)' % (charmap[expr.rel_op], expr.lhs, expr.rhs)'''
++
++new_relational = '''        if expr.rel_op in charmap:
++            return '%s(%s, %s)' % (charmap[expr.rel_op], self._print(expr.lhs), self._print(expr.rhs))'''
++
++content = content.replace(old_relational, new_relational)
++
++with open('/testbed/sympy/printing/str.py', 'w') as f:
++    f.write(content)
++
++print("Fixed _print_Relational method")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..6cd20f1fdc
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,20 @@
++from sympy import *
++from sympy.printing import sstr
++from sympy.printing.python import python
++
++x = Symbol('x')
++y = Symbol('y')
++
++print("Testing sympy_integers=True:")
++print(f"sstr(x + S(1)/2, sympy_integers=True) = '{sstr(x + S(1)/2, sympy_integers=True)}'")
++print(f"sstr(Eq(x, S(1)/2), sympy_integers=True) = '{sstr(Eq(x, S(1)/2), sympy_integers=True)}'")
++print(f"sstr(Limit(x, x, S(1)/2), sympy_integers=True) = '{sstr(Limit(x, x, S(1)/2), sympy_integers=True)}'")
++
++print("\nTesting python() function:")
++print(f"python(Eq(x, y)) = '{python(Eq(x, y))}'")
++
++print("\nExpected outputs:")
++print("sstr(x + S(1)/2, sympy_integers=True) should be 'x + S(1)/2' ✓")
++print("sstr(Eq(x, S(1)/2), sympy_integers=True) should be 'Eq(x, S(1)/2)' ✗")
++print("sstr(Limit(x, x, S(1)/2), sympy_integers=True) should be 'Limit(x, x, S(1)/2)' ✗")
++print("python(Eq(x, y)) should include symbol definitions ✗")
+diff --git a/sympy/printing/str.py b/sympy/printing/str.py
+index cc1d19fcce..1f4eef5c08 100644
+--- a/sympy/printing/str.py
++++ b/sympy/printing/str.py
+@@ -216,9 +216,9 @@ def _print_LatticeOp(self, expr):
+     def _print_Limit(self, expr):
+         e, z, z0, dir = expr.args
+         if str(dir) == "+":
+-            return "Limit(%s, %s, %s)" % (e, z, z0)
++            return "Limit(%s, %s, %s)" % (self._print(e), self._print(z), self._print(z0))
+         else:
+-            return "Limit(%s, %s, %s, dir='%s')" % (e, z, z0, dir)
++            return "Limit(%s, %s, %s, dir='%s')" % (self._print(e), self._print(z), self._print(z0), dir)
+ 
+     def _print_list(self, expr):
+         return "[%s]" % self.stringify(expr, ", ")
+@@ -630,7 +630,7 @@ def _print_Relational(self, expr):
+         }
+ 
+         if expr.rel_op in charmap:
+-            return '%s(%s, %s)' % (charmap[expr.rel_op], expr.lhs, expr.rhs)
++            return '%s(%s, %s)' % (charmap[expr.rel_op], self._print(expr.lhs), self._print(expr.rhs))
+ 
+         return '%s %s %s' % (self.parenthesize(expr.lhs, precedence(expr)),
+                            self._relationals.get(expr.rel_op) or expr.rel_op,
+diff --git a/sympy/printing/tests/test_python.py b/sympy/printing/tests/test_python.py
+index b059fbdedd..d71c438639 100644
+--- a/sympy/printing/tests/test_python.py
++++ b/sympy/printing/tests/test_python.py
+@@ -80,12 +80,12 @@ def test_python_keyword_function_name_escaping():
+ 
+ 
+ def test_python_relational():
+-    assert python(Eq(x, y)) == "e = Eq(x, y)"
++    assert python(Eq(x, y)) == "x = Symbol('x')\ny = Symbol('y')\ne = Eq(x, y)"
+     assert python(Ge(x, y)) == "x = Symbol('x')\ny = Symbol('y')\ne = x >= y"
+     assert python(Le(x, y)) == "x = Symbol('x')\ny = Symbol('y')\ne = x <= y"
+     assert python(Gt(x, y)) == "x = Symbol('x')\ny = Symbol('y')\ne = x > y"
+     assert python(Lt(x, y)) == "x = Symbol('x')\ny = Symbol('y')\ne = x < y"
+-    assert python(Ne(x/(y + 1), y**2)) in ["e = Ne(x/(1 + y), y**2)", "e = Ne(x/(y + 1), y**2)"]
++    assert python(Ne(x/(y + 1), y**2)) == "x = Symbol('x')\ny = Symbol('y')\ne = Ne(x/(y + 1), y**2)"
+ 
+ 
+ def test_python_functions():
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..3729724732
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,31 @@
++from sympy import *
++from sympy.printing import sstr
++from sympy.printing.python import python
++
++x = Symbol('x')
++y = Symbol('y')
++
++print("=== Testing sympy_integers=True ===")
++print(f"sstr(x + S(1)/2, sympy_integers=True) = '{sstr(x + S(1)/2, sympy_integers=True)}'")
++print(f"sstr(Eq(x, S(1)/2), sympy_integers=True) = '{sstr(Eq(x, S(1)/2), sympy_integers=True)}'")
++print(f"sstr(Limit(x, x, S(1)/2), sympy_integers=True) = '{sstr(Limit(x, x, S(1)/2), sympy_integers=True)}'")
++
++print("\n=== Testing sympy_integers=False (default) ===")
++print(f"sstr(x + S(1)/2) = '{sstr(x + S(1)/2)}'")
++print(f"sstr(Eq(x, S(1)/2)) = '{sstr(Eq(x, S(1)/2))}'")
++print(f"sstr(Limit(x, x, S(1)/2)) = '{sstr(Limit(x, x, S(1)/2))}'")
++
++print("\n=== Testing python() function ===")
++print("python(Eq(x, y)):")
++print(python(Eq(x, y)))
++
++print("\n=== Testing other relationals ===")
++print(f"sstr(Ne(x, S(1)/2), sympy_integers=True) = '{sstr(Ne(x, S(1)/2), sympy_integers=True)}'")
++
++print("\n=== Testing nested expressions ===")
++expr = Eq(x + S(1)/2, y - S(1)/3)
++print(f"sstr({expr}, sympy_integers=True) = '{sstr(expr, sympy_integers=True)}'")
++
++print("\n=== Testing other limits with different directions ===")
++limit2 = Limit(x, x, S(1)/2, dir='-')
++print(f"sstr({limit2}, sympy_integers=True) = '{sstr(limit2, sympy_integers=True)}'")

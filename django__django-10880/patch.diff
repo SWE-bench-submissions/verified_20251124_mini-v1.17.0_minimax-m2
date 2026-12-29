@@ -1,0 +1,501 @@
+diff --git a/django/db/models/aggregates.py b/django/db/models/aggregates.py
+index ac0b62d0bf..ea88c54b0d 100644
+--- a/django/db/models/aggregates.py
++++ b/django/db/models/aggregates.py
+@@ -68,7 +68,7 @@ class Aggregate(Func):
+         return []
+ 
+     def as_sql(self, compiler, connection, **extra_context):
+-        extra_context['distinct'] = 'DISTINCT' if self.distinct else ''
++        extra_context['distinct'] = 'DISTINCT ' if self.distinct else ''
+         if self.filter:
+             if connection.features.supports_aggregate_filter_clause:
+                 filter_sql, filter_params = self.filter.as_sql(compiler, connection)
+diff --git a/django/db/models/aggregates.py.backup b/django/db/models/aggregates.py.backup
+new file mode 100644
+index 0000000000..ac0b62d0bf
+--- /dev/null
++++ b/django/db/models/aggregates.py.backup
+@@ -0,0 +1,155 @@
++"""
++Classes to represent the definitions of aggregate functions.
++"""
++from django.core.exceptions import FieldError
++from django.db.models.expressions import Case, Func, Star, When
++from django.db.models.fields import IntegerField
++from django.db.models.functions.mixins import (
++    FixDurationInputMixin, NumericOutputFieldMixin,
++)
++
++__all__ = [
++    'Aggregate', 'Avg', 'Count', 'Max', 'Min', 'StdDev', 'Sum', 'Variance',
++]
++
++
++class Aggregate(Func):
++    template = '%(function)s(%(distinct)s%(expressions)s)'
++    contains_aggregate = True
++    name = None
++    filter_template = '%s FILTER (WHERE %%(filter)s)'
++    window_compatible = True
++    allow_distinct = False
++
++    def __init__(self, *expressions, distinct=False, filter=None, **extra):
++        if distinct and not self.allow_distinct:
++            raise TypeError("%s does not allow distinct." % self.__class__.__name__)
++        self.distinct = distinct
++        self.filter = filter
++        super().__init__(*expressions, **extra)
++
++    def get_source_fields(self):
++        # Don't return the filter expression since it's not a source field.
++        return [e._output_field_or_none for e in super().get_source_expressions()]
++
++    def get_source_expressions(self):
++        source_expressions = super().get_source_expressions()
++        if self.filter:
++            return source_expressions + [self.filter]
++        return source_expressions
++
++    def set_source_expressions(self, exprs):
++        self.filter = self.filter and exprs.pop()
++        return super().set_source_expressions(exprs)
++
++    def resolve_expression(self, query=None, allow_joins=True, reuse=None, summarize=False, for_save=False):
++        # Aggregates are not allowed in UPDATE queries, so ignore for_save
++        c = super().resolve_expression(query, allow_joins, reuse, summarize)
++        c.filter = c.filter and c.filter.resolve_expression(query, allow_joins, reuse, summarize)
++        if not summarize:
++            # Call Aggregate.get_source_expressions() to avoid
++            # returning self.filter and including that in this loop.
++            expressions = super(Aggregate, c).get_source_expressions()
++            for index, expr in enumerate(expressions):
++                if expr.contains_aggregate:
++                    before_resolved = self.get_source_expressions()[index]
++                    name = before_resolved.name if hasattr(before_resolved, 'name') else repr(before_resolved)
++                    raise FieldError("Cannot compute %s('%s'): '%s' is an aggregate" % (c.name, name, name))
++        return c
++
++    @property
++    def default_alias(self):
++        expressions = self.get_source_expressions()
++        if len(expressions) == 1 and hasattr(expressions[0], 'name'):
++            return '%s__%s' % (expressions[0].name, self.name.lower())
++        raise TypeError("Complex expressions require an alias")
++
++    def get_group_by_cols(self):
++        return []
++
++    def as_sql(self, compiler, connection, **extra_context):
++        extra_context['distinct'] = 'DISTINCT' if self.distinct else ''
++        if self.filter:
++            if connection.features.supports_aggregate_filter_clause:
++                filter_sql, filter_params = self.filter.as_sql(compiler, connection)
++                template = self.filter_template % extra_context.get('template', self.template)
++                sql, params = super().as_sql(
++                    compiler, connection, template=template, filter=filter_sql,
++                    **extra_context
++                )
++                return sql, params + filter_params
++            else:
++                copy = self.copy()
++                copy.filter = None
++                source_expressions = copy.get_source_expressions()
++                condition = When(self.filter, then=source_expressions[0])
++                copy.set_source_expressions([Case(condition)] + source_expressions[1:])
++                return super(Aggregate, copy).as_sql(compiler, connection, **extra_context)
++        return super().as_sql(compiler, connection, **extra_context)
++
++    def _get_repr_options(self):
++        options = super()._get_repr_options()
++        if self.distinct:
++            options['distinct'] = self.distinct
++        if self.filter:
++            options['filter'] = self.filter
++        return options
++
++
++class Avg(FixDurationInputMixin, NumericOutputFieldMixin, Aggregate):
++    function = 'AVG'
++    name = 'Avg'
++
++
++class Count(Aggregate):
++    function = 'COUNT'
++    name = 'Count'
++    output_field = IntegerField()
++    allow_distinct = True
++
++    def __init__(self, expression, filter=None, **extra):
++        if expression == '*':
++            expression = Star()
++        if isinstance(expression, Star) and filter is not None:
++            raise ValueError('Star cannot be used with filter. Please specify a field.')
++        super().__init__(expression, filter=filter, **extra)
++
++    def convert_value(self, value, expression, connection):
++        return 0 if value is None else value
++
++
++class Max(Aggregate):
++    function = 'MAX'
++    name = 'Max'
++
++
++class Min(Aggregate):
++    function = 'MIN'
++    name = 'Min'
++
++
++class StdDev(NumericOutputFieldMixin, Aggregate):
++    name = 'StdDev'
++
++    def __init__(self, expression, sample=False, **extra):
++        self.function = 'STDDEV_SAMP' if sample else 'STDDEV_POP'
++        super().__init__(expression, **extra)
++
++    def _get_repr_options(self):
++        return {**super()._get_repr_options(), 'sample': self.function == 'STDDEV_SAMP'}
++
++
++class Sum(FixDurationInputMixin, Aggregate):
++    function = 'SUM'
++    name = 'Sum'
++
++
++class Variance(NumericOutputFieldMixin, Aggregate):
++    name = 'Variance'
++
++    def __init__(self, expression, sample=False, **extra):
++        self.function = 'VAR_SAMP' if sample else 'VAR_POP'
++        super().__init__(expression, **extra)
++
++    def _get_repr_options(self):
++        return {**super()._get_repr_options(), 'sample': self.function == 'VAR_SAMP'}
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..2a0c4f5684
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,70 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Count, Case, When, IntegerField
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create a test model
++class TestModel(models.Model):
++    category = models.CharField(max_length=50)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(category='A', value=1)
++TestModel.objects.create(category='A', value=2)
++TestModel.objects.create(category='B', value=3)
++TestModel.objects.create(category='B', value=4)
++
++# Test the exact case from the PR description
++print("Testing the exact case from PR description...")
++print("Count annotation containing both a Case condition and a distinct=True param")
++
++try:
++    result = TestModel.objects.annotate(
++        test_count=Count(
++            Case(
++                When(category='A', then=models.F('value')),
++            ),
++            distinct=True
++        )
++    )
++    
++    print("Query created successfully")
++    print(f"SQL: {result.query}")
++    
++    # Try to execute it
++    result_list = list(result)
++    print("Query executed successfully")
++    print(f"Result: {len(result_list)} rows returned")
++    print("✓ FIX SUCCESSFUL - No syntax error!")
++    
++except Exception as e:
++    print(f"✗ FAILED: {e}")
++    print(f"SQL: {result.query if 'result' in locals() else 'N/A'}")
++
+diff --git a/test_detailed.py b/test_detailed.py
+new file mode 100644
+index 0000000000..a82a279def
+--- /dev/null
++++ b/test_detailed.py
+@@ -0,0 +1,82 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Count, Case, When, IntegerField
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create a test model
++class TestModel(models.Model):
++    category = models.CharField(max_length=50)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(category='A', value=1)
++TestModel.objects.create(category='A', value=2)
++TestModel.objects.create(category='B', value=3)
++TestModel.objects.create(category='B', value=4)
++
++# Test various scenarios
++test_cases = [
++    ("Count with Case and distinct=True", 
++     TestModel.objects.annotate(
++         test_count=Count(
++             Case(
++                 When(category='A', then=models.F('value')),
++             ),
++             distinct=True
++         )
++     )),
++    ("Count with Case and distinct=False", 
++     TestModel.objects.annotate(
++         test_count=Count(
++             Case(
++                 When(category='A', then=models.F('value')),
++             ),
++             distinct=False
++         )
++     )),
++    ("Count without Case and distinct=True", 
++     TestModel.objects.annotate(
++         test_count=Count('value', distinct=True)
++     )),
++    ("Count without Case and distinct=False", 
++     TestModel.objects.annotate(
++         test_count=Count('value', distinct=False)
++     )),
++]
++
++for description, query in test_cases:
++    print(f"\n=== {description} ===")
++    try:
++        print(f"SQL: {query.query}")
++        result = list(query)
++        print(f"Success: {len(result)} rows returned")
++    except Exception as e:
++        print(f"Error: {e}")
++
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..f2c10d442e
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,84 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Count, Case, When, IntegerField, Sum, Avg, Q
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create a test model
++class TestModel(models.Model):
++    category = models.CharField(max_length=50)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(category='A', value=1)
++TestModel.objects.create(category='A', value=2)
++TestModel.objects.create(category='B', value=3)
++TestModel.objects.create(category='B', value=4)
++
++# Test edge cases
++edge_cases = [
++    ("Multiple When clauses with distinct",
++     TestModel.objects.annotate(
++         test_count=Count(
++             Case(
++                 When(category='A', then=models.F('value')),
++                 When(category='B', then=models.F('value')),
++             ),
++             distinct=True
++         )
++     )),
++    ("Count with filter and distinct",
++     TestModel.objects.annotate(
++         test_count=Count(
++             Case(
++                 When(category='A', then=models.F('value')),
++             ),
++             filter=models.Q(value__gt=1),
++             distinct=True
++         )
++     )),
++    ("Count with star and distinct",
++     TestModel.objects.annotate(
++         test_count=Count('*', distinct=True)
++     )),
++    ("Count with regular field and distinct",
++     TestModel.objects.annotate(
++         test_count=Count('category', distinct=True)
++     )),
++]
++
++for description, query in edge_cases:
++    print(f"\n=== {description} ===")
++    try:
++        print(f"SQL: {query.query}")
++        result = list(query)
++        print(f"Success: {len(result)} rows returned")
++    except Exception as e:
++        print(f"Error: {e}")
++
+diff --git a/test_issue.py b/test_issue.py
+new file mode 100644
+index 0000000000..6d9846016c
+--- /dev/null
++++ b/test_issue.py
+@@ -0,0 +1,67 @@
++import os
++import django
++from django.conf import settings
++from django.db import models
++from django.db.models import Count, Case, When, IntegerField
++
++# Configure Django settings
++settings.configure(
++    DEBUG=True,
++    DATABASES={
++        'default': {
++            'ENGINE': 'django.db.backends.sqlite3',
++            'NAME': ':memory:',
++        }
++    },
++    INSTALLED_APPS=[
++        'django.contrib.contenttypes',
++        'django.contrib.auth',
++    ],
++    USE_TZ=True,
++)
++
++django.setup()
++
++# Create a test model
++class TestModel(models.Model):
++    category = models.CharField(max_length=50)
++    value = models.IntegerField()
++    
++    class Meta:
++        app_label = 'test'
++
++# Create the table
++from django.db import connection
++with connection.schema_editor() as schema_editor:
++    schema_editor.create_model(TestModel)
++
++# Add some test data
++TestModel.objects.create(category='A', value=1)
++TestModel.objects.create(category='A', value=2)
++TestModel.objects.create(category='B', value=3)
++TestModel.objects.create(category='B', value=4)
++
++# Test the problematic query
++print("Testing Count with Case condition and distinct=True...")
++
++try:
++    result = TestModel.objects.annotate(
++        test_count=Count(
++            Case(
++                When(category='A', then=models.F('value')),
++            ),
++            distinct=True
++        )
++    )
++    
++    print("Query created successfully")
++    print(f"SQL: {result.query}")
++    
++    # Try to execute it
++    list(result)
++    print("Query executed successfully")
++    
++except Exception as e:
++    print(f"Error: {e}")
++    print(f"SQL: {result.query if 'result' in locals() else 'N/A'}")
++

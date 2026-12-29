@@ -1,0 +1,367 @@
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..1f2d9f6ea8
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,65 @@
++from sympy import *
++
++print("=== FINAL COMPREHENSIVE TEST ===")
++
++# Test the exact scenario from the PR description
++n = Symbol('n')
++print("1. Testing PR scenario: Eq(n*cos(n) - 3*sin(n), 0).as_set()")
++try:
++    result = Eq(n*cos(n) - 3*sin(n), 0).as_set()
++    print(f"   ✓ SUCCESS: {result}")
++    print(f"   ✓ Type: {type(result).__name__}")
++    
++    from sympy.sets import ConditionSet
++    assert isinstance(result, ConditionSet), f"Expected ConditionSet, got {type(result)}"
++    assert result.sym == n, f"Expected symbol n, got {result.sym}"
++    assert result.condition == Eq(n*cos(n) - 3*sin(n), 0), "Condition mismatch"
++    assert result.base_set == S.Reals, f"Expected Reals, got {result.base_set}"
++    print("   ✓ All assertions passed")
++    
++except Exception as e:
++    print(f"   ✗ FAILED: {type(e).__name__}: {e}")
++    exit(1)
++
++# Test that solvable equations still work
++x = Symbol('x')
++print("\n2. Testing solvable equations still work:")
++test_cases = [
++    ("Linear", Eq(x + 2, 0), "FiniteSet"),
++    ("Quadratic", Eq(x**2 - 4, 0), "FiniteSet"),
++    ("Factored", Eq((x-1)*(x-2), 0), "FiniteSet"),
++]
++
++for name, eq, expected_type in test_cases:
++    try:
++        result = eq.as_set()
++        print(f"   {name}: {result} ({type(result).__name__})")
++        assert type(result).__name__ == expected_type, f"Expected {expected_type}, got {type(result).__name__}"
++        print(f"   ✓ SUCCESS")
++    except Exception as e:
++        print(f"   ✗ FAILED: {type(e).__name__}: {e}")
++        exit(1)
++
++# Test other unsolvable equations return ConditionSet
++print("\n3. Testing other unsolvable equations return ConditionSet:")
++unsolvable_cases = [
++    Eq(x*exp(x) + sin(x), 0),
++    Eq(x + log(x), 1),
++]
++
++for eq in unsolvable_cases:
++    try:
++        result = eq.as_set()
++        print(f"   {eq}: {result} ({type(result).__name__})")
++        from sympy.sets import ConditionSet
++        assert isinstance(result, ConditionSet), f"Expected ConditionSet, got {type(result)}"
++        print(f"   ✓ SUCCESS")
++    except Exception as e:
++        print(f"   ✗ FAILED: {type(e).__name__}: {e}")
++        exit(1)
++
++print("\n=== ALL TESTS PASSED! ===")
++print("The fix successfully:")
++print("- Returns ConditionSet for unsolvable equations instead of raising NotImplementedError")
++print("- Preserves existing functionality for solvable equations")
++print("- Matches the expected behavior from the PR description")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..1f7d19b5ff
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,10 @@
++from sympy import *
++n = Symbol('n')
++print("Testing: Eq(n*cos(n) - 3*sin(n), 0).as_set()")
++try:
++    result = Eq(n*cos(n) - 3*sin(n), 0).as_set()
++    print(f"Result: {result}")
++except NotImplementedError as e:
++    print(f"NotImplementedError raised: {e}")
++except Exception as e:
++    print(f"Other exception: {type(e).__name__}: {e}")
+diff --git a/sympy/core/relational.py b/sympy/core/relational.py
+index f581bfa3c4..692fe87cab 100644
+--- a/sympy/core/relational.py
++++ b/sympy/core/relational.py
+@@ -389,15 +389,21 @@ def __nonzero__(self):
+     def _eval_as_set(self):
+         # self is univariate and periodicity(self, x) in (0, None)
+         from sympy.solvers.inequalities import solve_univariate_inequality
++        from sympy.sets import ConditionSet
+         syms = self.free_symbols
+         assert len(syms) == 1
+         x = syms.pop()
+-        return solve_univariate_inequality(self, x, relational=False)
++        try:
++            return solve_univariate_inequality(self, x, relational=False)
++        except NotImplementedError:
++            # If the equation cannot be solved, return a ConditionSet instead
++            return ConditionSet(x, self, S.Reals)
+ 
+     @property
+     def binary_symbols(self):
+         # override where necessary
+         return set()
++        return set()
+ 
+ 
+ Rel = Relational
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..00befd0295
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,40 @@
++from sympy import *
++
++# Define symbols
++x = Symbol('x')
++n = Symbol('n')
++
++# Test various types of equations
++test_cases = [
++    ("Trigonometric", Eq(n*cos(n) - 3*sin(n), 0)),
++    ("Polynomial", Eq(x**2 - 4, 0)),
++    ("Linear", Eq(x + 2, 0)),
++    ("Exponential", Eq(exp(x) - 1, 0)),
++    ("Logarithmic", Eq(log(x) - 1, 0)),
++]
++
++for name, eq in test_cases:
++    print(f"\nTesting {name}: {eq}")
++    try:
++        result = eq.as_set()
++        print(f"  Result: {result}")
++        print(f"  Type: {type(result).__name__}")
++    except Exception as e:
++        print(f"  Exception: {type(e).__name__}: {e}")
++
++# Test with inequalities too
++print("\n" + "="*50)
++print("Testing inequalities:")
++inequality_cases = [
++    ("Simple inequality", x**2 >= 4),
++    ("Trigonometric inequality", sin(x) > 0),
++]
++
++for name, ineq in inequality_cases:
++    print(f"\nTesting {name}: {ineq}")
++    try:
++        result = ineq.as_set()
++        print(f"  Result: {result}")
++        print(f"  Type: {type(result).__name__}")
++    except Exception as e:
++        print(f"  Exception: {type(e).__name__}: {e}")
+diff --git a/test_edge_cases_comprehensive.py b/test_edge_cases_comprehensive.py
+new file mode 100644
+index 0000000000..56fee2990a
+--- /dev/null
++++ b/test_edge_cases_comprehensive.py
+@@ -0,0 +1,58 @@
++from sympy import *
++
++print("=== Testing edge cases ===")
++
++# Test various types of unsolvable equations that should return ConditionSet
++x = Symbol('x')
++n = Symbol('n')
++
++unsolvable_cases = [
++    ("Complex trig", Eq(n*cos(n) - 3*sin(n), 0)),
++    ("Mixed functions", Eq(x*exp(x) + sin(x), 0)),
++    ("Transcendental", Eq(x + log(x), 1)),
++    ("High degree polynomial", Eq(x**5 + x**3 + x + 1, 0)),
++]
++
++print("\n--- Testing unsolvable equations (should return ConditionSet) ---")
++for name, eq in unsolvable_cases:
++    print(f"\n{name}: {eq}")
++    try:
++        result = eq.as_set()
++        print(f"  Result: {result}")
++        print(f"  Type: {type(result).__name__}")
++        
++        from sympy.sets import ConditionSet
++        if isinstance(result, ConditionSet):
++            print("  ✓ SUCCESS: Returns ConditionSet")
++        else:
++            print(f"  ? Note: Got {type(result).__name__} instead of ConditionSet")
++    except NotImplementedError as e:
++        print(f"  ✗ FAIL: NotImplementedError still raised")
++    except Exception as e:
++        print(f"  ✗ FAIL: {type(e).__name__}: {e}")
++
++# Test solvable equations to ensure they still work
++solvable_cases = [
++    ("Linear", Eq(x + 2, 0)),
++    ("Quadratic", Eq(x**2 - 4, 0)),
++    ("Factored", Eq((x-1)*(x-2), 0)),
++    ("Simple exponential", Eq(exp(x) - 1, 0)),
++]
++
++print("\n--- Testing solvable equations (should return FiniteSet) ---")
++for name, eq in solvable_cases:
++    print(f"\n{name}: {eq}")
++    try:
++        result = eq.as_set()
++        print(f"  Result: {result}")
++        print(f"  Type: {type(result).__name__}")
++        
++        from sympy.sets import FiniteSet
++        if isinstance(result, FiniteSet):
++            print("  ✓ SUCCESS: Returns FiniteSet")
++        else:
++            print(f"  ? Note: Got {type(result).__name__} instead of FiniteSet")
++    except Exception as e:
++        print(f"  ✗ FAIL: {type(e).__name__}: {e}")
++
++print("\n=== Edge case testing completed ===")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..48c57bc7ab
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,21 @@
++from sympy import *
++n = Symbol('n')
++print("Testing: Eq(n*cos(n) - 3*sin(n), 0).as_set()")
++try:
++    result = Eq(n*cos(n) - 3*sin(n), 0).as_set()
++    print(f"Result: {result}")
++    print(f"Type: {type(result)}")
++except NotImplementedError as e:
++    print(f"NotImplementedError raised: {e}")
++except Exception as e:
++    print(f"Other exception: {type(e).__name__}: {e}")
++
++# Test with another equation to ensure we don't break existing functionality
++print("\nTesting: x**2 - 4, 0).as_set()")
++x = Symbol('x')
++try:
++    result = Eq(x**2 - 4, 0).as_set()
++    print(f"Result: {result}")
++    print(f"Type: {type(result)}")
++except Exception as e:
++    print(f"Exception: {type(e).__name__}: {e}")
+diff --git a/test_main_issue.py b/test_main_issue.py
+new file mode 100644
+index 0000000000..787509affa
+--- /dev/null
++++ b/test_main_issue.py
+@@ -0,0 +1,38 @@
++from sympy import *
++
++# Test the main issue from the PR description
++n = Symbol('n')
++print("Testing main issue: Eq(n*cos(n) - 3*sin(n), 0).as_set()")
++try:
++    result = Eq(n*cos(n) - 3*sin(n), 0).as_set()
++    print(f"Result: {result}")
++    print(f"Type: {type(result).__name__}")
++    
++    # Verify it's a ConditionSet as expected
++    from sympy.sets import ConditionSet
++    if isinstance(result, ConditionSet):
++        print("✓ Correctly returns ConditionSet")
++    else:
++        print("✗ Expected ConditionSet but got", type(result).__name__)
++        
++except NotImplementedError as e:
++    print(f"✗ NotImplementedError still raised: {e}")
++except Exception as e:
++    print(f"✗ Other exception: {type(e).__name__}: {e}")
++
++# Test that solvable equations still work
++x = Symbol('x')
++print("\nTesting solvable equation: Eq(x**2 - 4, 0).as_set()")
++try:
++    result = Eq(x**2 - 4, 0).as_set()
++    print(f"Result: {result}")
++    print(f"Type: {type(result).__name__}")
++    
++    from sympy.sets import FiniteSet
++    if isinstance(result, FiniteSet):
++        print("✓ Correctly returns FiniteSet for solvable equation")
++    else:
++        print("? Expected FiniteSet but got", type(result).__name__)
++        
++except Exception as e:
++    print(f"✗ Exception: {type(e).__name__}: {e}")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..374a1e127c
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,66 @@
++from sympy import *
++
++print("=== Testing the exact scenario from PR description ===")
++
++# Test the exact example from the PR
++n = Symbol('n')
++eq = Eq(n*cos(n) - 3*sin(n), 0)
++
++print(f"Original equation: {eq}")
++print(f"Calling as_set()...")
++
++try:
++    result = eq.as_set()
++    print(f"Result: {result}")
++    print(f"Type: {type(result).__name__}")
++    
++    # Check if it's a ConditionSet as expected
++    from sympy.sets import ConditionSet
++    if isinstance(result, ConditionSet):
++        print("✓ SUCCESS: Returns ConditionSet as expected")
++        
++        # Check the components
++        print(f"  Symbol: {result.sym}")
++        print(f"  Condition: {result.condition}")
++        print(f"  Base set: {result.base_set}")
++        
++        # Verify the condition matches the original equation
++        if result.condition == eq:
++            print("✓ SUCCESS: Condition matches original equation")
++        else:
++            print(f"✗ WARNING: Condition doesn't match. Expected {eq}, got {result.condition}")
++            
++        # Check if it's using Reals as the domain
++        if result.base_set == S.Reals:
++            print("✓ SUCCESS: Uses Reals as base set")
++        else:
++            print(f"? Note: Base set is {result.base_set}, not Reals")
++    else:
++        print(f"✗ FAIL: Expected ConditionSet but got {type(result).__name__}")
++        
++except NotImplementedError as e:
++    print(f"✗ FAIL: NotImplementedError still raised: {e}")
++except Exception as e:
++    print(f"✗ FAIL: Unexpected exception: {type(e).__name__}: {e}")
++
++print("\n=== Testing that solvable equations still work correctly ===")
++
++# Test that normal solvable equations still work
++x = Symbol('x')
++test_cases = [
++    ("Linear", Eq(x + 2, 0)),
++    ("Quadratic", Eq(x**2 - 4, 0)),
++    ("Simple trig", Eq(sin(x), 0)),
++]
++
++for name, eq in test_cases:
++    print(f"\n{name}: {eq}")
++    try:
++        result = eq.as_set()
++        print(f"  Result: {result}")
++        print(f"  Type: {type(result).__name__}")
++        print("  ✓ SUCCESS")
++    except Exception as e:
++        print(f"  ✗ FAIL: {type(e).__name__}: {e}")
++
++print("\n=== All tests completed ===")

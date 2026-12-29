@@ -1,0 +1,662 @@
+diff --git a/debug_fit_predict.py b/debug_fit_predict.py
+new file mode 100644
+index 000000000..30b5b6254
+--- /dev/null
++++ b/debug_fit_predict.py
+@@ -0,0 +1,31 @@
++import numpy as np
++from sklearn.mixture import GaussianMixture
++
++# Set a fixed seed for reproducibility
++np.random.seed(42)
++X = np.random.randn(100, 5)
++
++# Test case 1: n_init=1 (should work correctly)
++print("=== Testing n_init=1 ===")
++gm1 = GaussianMixture(n_components=3, n_init=1, random_state=42)
++c1_fit_predict = gm1.fit_predict(X)
++c1_predict = gm1.predict(X)
++print(f"fit_predict and predict are equal: {np.array_equal(c1_fit_predict, c1_predict)}")
++
++# Test case 2: n_init=3 (should fail)
++print("\n=== Testing n_init=3 ===")
++gm2 = GaussianMixture(n_components=3, n_init=3, random_state=42)
++c2_fit_predict = gm2.fit_predict(X)
++c2_predict = gm2.predict(X)
++print(f"fit_predict and predict are equal: {np.array_equal(c2_fit_predict, c2_predict)}")
++
++# Let's also check what happens if we manually inspect the process
++print(f"\nModel parameters after fit_predict:")
++print(f"means_ shape: {gm2.means_.shape}")
++print(f"weights_ shape: {gm2.weights_.shape}")
++print(f"precisions_cholesky_ shape: {gm2.precisions_cholesky_.shape}")
++
++# Let's manually call predict to see the difference
++manual_pred = gm2._estimate_weighted_log_prob(X).argmax(axis=1)
++print(f"manual predict equals fit_predict: {np.array_equal(manual_pred, c2_fit_predict)}")
++print(f"manual predict equals predict: {np.array_equal(manual_pred, c2_predict)}")
+diff --git a/debug_fit_predict2.py b/debug_fit_predict2.py
+new file mode 100644
+index 000000000..380cbd413
+--- /dev/null
++++ b/debug_fit_predict2.py
+@@ -0,0 +1,90 @@
++import numpy as np
++from sklearn.mixture import GaussianMixture
++
++# Set a fixed seed for reproducibility
++np.random.seed(42)
++X = np.random.randn(100, 5)
++
++# Test case with n_init=3 (should fail)
++print("=== Testing n_init=3 ===")
++gm = GaussianMonkeyPatch(n_components=3, n_init=3, random_state=42)
++
++# Let's monkey patch the fit_predict method to add debugging
++original_fit_predict = GaussianMixture.fit_predict
++
++def debug_fit_predict(self, X, y=None):
++    X = self._check_X(X, self.n_components, ensure_min_samples=2)
++    self._check_initial_parameters(X)
++
++    # if we enable warm_start, we will have a unique initialisation
++    do_init = not(self.warm_start and hasattr(self, 'converged_'))
++    n_init = self.n_init if do_init else 1
++
++    max_lower_bound = -np.infty
++    self.converged_ = False
++
++    random_state = self.check_random_state(self.random_state)
++
++    n_samples, _ = X.shape
++    for init in range(n_init):
++        self._print_verbose_msg_init_beg(init)
++
++        if do_init:
++            self._initialize_parameters(X, random_state)
++
++        lower_bound = (-np.infty if do_init else self.lower_bound_)
++
++        for n_iter in range(1, self.max_iter + 1):
++            prev_lower_bound = lower_bound
++
++            log_prob_norm, log_resp = self._e_step(X)
++            self._m_step(X, log_resp)
++            lower_bound = self._compute_lower_bound(
++                log_resp, log_prob_norm)
++
++            change = lower_bound - prev_lower_bound
++            self._print_verbose_msg_iter_end(n_iter, change)
++
++            if abs(change) < self.tol:
++                self.converged_ = True
++                break
++
++        self._print_verbose_msg_init_end(lower_bound)
++
++        if lower_bound > max_lower_bound:
++            max_lower_bound = lower_bound
++            best_params = self._get_parameters()
++            best_n_iter = n_iter
++            print(f"New best params found at init {init}, lower_bound: {lower_bound}")
++
++    # Always do a final e-step to guarantee that the labels returned by
++    # fit_predict(X) are always consistent with fit(X).predict(X)
++    # for any value of max_iter and tol (and any random_state).
++    _, log_resp = self._e_step(X)
++
++    if not self.converged_:
++        warnings.warn('Initialization %d did not converge. '
++                      'Try different init parameters, '
++                      'or increase max_iter, tol '
++                      'or check for degenerate data.'
++                      % (init + 1), ConvergenceWarning)
++
++    print(f"About to set parameters: best_lower_bound = {max_lower_bound}")
++    self._set_parameters(best_params)
++    self.n_iter_ = best_n_iter
++    self.lower_bound_ = max_lower_bound
++
++    print(f"After setting parameters, returning labels based on current log_resp")
++    return log_resp.argmax(axis=1)
++
++GaussianMixture.fit_predict = debug_fit_predict
++
++c_fit_predict = gm.fit_predict(X)
++c_predict = gm.predict(X)
++
++print(f"fit_predict and predict are equal: {np.array_equal(c_fit_predict, c_predict)}")
++
++# Let's also check the manual computation
++manual_pred = gm._estimate_weighted_log_prob(X).argmax(axis=1)
++print(f"manual predict equals fit_predict: {np.array_equal(manual_pred, c_fit_predict)}")
++print(f"manual predict equals predict: {np.array_equal(manual_pred, c_predict)}")
+diff --git a/debug_fit_predict3.py b/debug_fit_predict3.py
+new file mode 100644
+index 000000000..d4d23845a
+--- /dev/null
++++ b/debug_fit_predict3.py
+@@ -0,0 +1,83 @@
++import numpy as np
++from sklearn.mixture import GaussianMixture
++
++# Set a fixed seed for reproducibility
++np.random.seed(42)
++X = np.random.randn(100, 5)
++
++# Test case with n_init=3 (should fail)
++print("=== Testing n_init=3 ===")
++gm = GaussianMixture(n_components=3, n_init=3, random_state=42)
++
++# Let's manually trace through what happens
++X_checked = gm._check_X(X, gm.n_components, ensure_min_samples=2)
++gm._check_initial_parameters(X_checked)
++
++# Check initial parameters
++do_init = not(gm.warm_start and hasattr(gm, 'converged_'))
++n_init = gm.n_init if do_init else 1
++print(f"n_init: {n_init}, do_init: {do_init}")
++
++max_lower_bound = -np.infty
++gm.converged_ = False
++
++random_state = gm.check_random_state(gm.random_state)
++n_samples, _ = X_checked.shape
++
++best_params = None
++best_n_iter = None
++
++for init in range(n_init):
++    print(f"\n--- Init {init} ---")
++    
++    if do_init:
++        gm._initialize_parameters(X_checked, random_state)
++    
++    lower_bound = (-np.infty if do_init else gm.lower_bound_)
++    
++    for n_iter in range(1, gm.max_iter + 1):
++        prev_lower_bound = lower_bound
++        
++        log_prob_norm, log_resp = gm._e_step(X_checked)
++        gm._m_step(X_checked, log_resp)
++        lower_bound = gm._compute_lower_bound(log_resp, log_prob_norm)
++        
++        change = lower_bound - prev_lower_bound
++        
++        if abs(change) < gm.tol:
++            gm.converged_ = True
++            break
++    
++    print(f"Init {init} final lower_bound: {lower_bound}")
++    
++    if lower_bound > max_lower_bound:
++        max_lower_bound = lower_bound
++        best_params = gm._get_parameters()
++        best_n_iter = n_iter
++        print(f"New best params found at init {init}")
++
++print(f"\nBest lower_bound: {max_lower_bound}")
++print(f"Best n_iter: {best_n_iter}")
++
++# Now do the final e-step
++print("\n--- Final e-step ---")
++_, log_resp = gm._e_step(X_checked)
++fit_predict_labels = log_resp.argmax(axis=1)
++
++# Set the best parameters
++gm._set_parameters(best_params)
++gm.n_iter_ = best_n_iter
++gm.lower_bound_ = max_lower_bound
++
++print(f"fit_predict_labels computed: {fit_predict_labels[:10]}")
++
++# Now test predict
++predict_labels = gm.predict(X)
++print(f"predict_labels computed: {predict_labels[:10]}")
++
++print(f"fit_predict and predict are equal: {np.array_equal(fit_predict_labels, predict_labels)}")
++
++# Let's also check the manual computation
++manual_pred = gm._estimate_weighted_log_prob(X).argmax(axis=1)
++print(f"manual predict equals fit_predict: {np.array_equal(manual_pred, fit_predict_labels)}")
++print(f"manual predict equals predict: {np.array_equal(manual_pred, predict_labels)}")
+diff --git a/debug_fit_predict4.py b/debug_fit_predict4.py
+new file mode 100644
+index 000000000..8dd85fd6a
+--- /dev/null
++++ b/debug_fit_predict4.py
+@@ -0,0 +1,87 @@
++import numpy as np
++from sklearn.mixture import GaussianMixture
++
++# Set a fixed seed for reproducibility
++np.random.seed(42)
++X = np.random.randn(100, 5)
++
++# Test case with n_init=3 (should fail)
++print("=== Testing n_init=3 ===")
++gm = GaussianMixture(n_components=3, n_init=3, random_state=42)
++
++# Let's manually trace through what happens
++from sklearn.mixture.base import _check_X
++
++X_checked = _check_X(X, gm.n_components, ensure_min_samples=2)
++gm._check_initial_parameters(X_checked)
++
++# Check initial parameters
++do_init = not(gm.warm_start and hasattr(gm, 'converged_'))
++n_init = gm.n_init if do_init else 1
++print(f"n_init: {n_init}, do_init: {do_init}")
++
++max_lower_bound = -np.infty
++gm.converged_ = False
++
++random_state = gm.check_random_state(gm.random_state)
++n_samples, _ = X_checked.shape
++
++best_params = None
++best_n_iter = None
++
++for init in range(n_init):
++    print(f"\n--- Init {init} ---")
++    
++    if do_init:
++        gm._initialize_parameters(X_checked, random_state)
++    
++    lower_bound = (-np.infty if do_init else gm.lower_bound_)
++    
++    for n_iter in range(1, gm.max_iter + 1):
++        prev_lower_bound = lower_bound
++        
++        log_prob_norm, log_resp = gm._e_step(X_checked)
++        gm._m_step(X_checked, log_resp)
++        lower_bound = gm._compute_lower_bound(log_resp, log_prob_norm)
++        
++        change = lower_bound - prev_lower_bound
++        
++        if abs(change) < gm.tol:
++            gm.converged_ = True
++            break
++    
++    print(f"Init {init} final lower_bound: {lower_bound}")
++    
++    if lower_bound > max_lower_bound:
++        max_lower_bound = lower_bound
++        best_params = gm._get_parameters()
++        best_n_iter = n_iter
++        print(f"New best params found at init {init}")
++
++print(f"\nBest lower_bound: {max_lower_bound}")
++print(f"Best n_iter: {best_n_iter}")
++
++# Now do the final e-step BEFORE setting best parameters (this is the bug!)
++print("\n--- Final e-step BEFORE setting best params ---")
++_, log_resp_before = gm._e_step(X_checked)
++fit_predict_labels_before = log_resp_before.argmax(axis=1)
++
++# Set the best parameters
++gm._set_parameters(best_params)
++gm.n_iter_ = best_n_iter
++gm.lower_bound_ = max_lower_bound
++
++print(f"fit_predict_labels (current buggy behavior): {fit_predict_labels_before[:10]}")
++
++# Now test predict
++predict_labels = gm.predict(X)
++print(f"predict_labels: {predict_labels[:10]}")
++
++print(f"fit_predict and predict are equal: {np.array_equal(fit_predict_labels_before, predict_labels)}")
++
++# Let's also check what happens if we do e-step AFTER setting best params
++print("\n--- Final e-step AFTER setting best params ---")
++_, log_resp_after = gm._e_step(X_checked)
++correct_labels = log_resp_after.argmax(axis=1)
++print(f"correct_labels: {correct_labels[:10]}")
++print(f"correct_labels equals predict: {np.array_equal(correct_labels, predict_labels)}")
+diff --git a/debug_fit_predict5.py b/debug_fit_predict5.py
+new file mode 100644
+index 000000000..124ca15f7
+--- /dev/null
++++ b/debug_fit_predict5.py
+@@ -0,0 +1,88 @@
++import numpy as np
++from sklearn.mixture import GaussianMixture
++from sklearn.utils import check_random_state
++
++# Set a fixed seed for reproducibility
++np.random.seed(42)
++X = np.random.randn(100, 5)
++
++# Test case with n_init=3 (should fail)
++print("=== Testing n_init=3 ===")
++gm = GaussianMixture(n_components=3, n_init=3, random_state=42)
++
++# Let's manually trace through what happens
++from sklearn.mixture.base import _check_X
++
++X_checked = _check_X(X, gm.n_components, ensure_min_samples=2)
++gm._check_initial_parameters(X_checked)
++
++# Check initial parameters
++do_init = not(gm.warm_start and hasattr(gm, 'converged_'))
++n_init = gm.n_init if do_init else 1
++print(f"n_init: {n_init}, do_init: {do_init}")
++
++max_lower_bound = -np.infty
++gm.converged_ = False
++
++random_state = check_random_state(gm.random_state)
++n_samples, _ = X_checked.shape
++
++best_params = None
++best_n_iter = None
++
++for init in range(n_init):
++    print(f"\n--- Init {init} ---")
++    
++    if do_init:
++        gm._initialize_parameters(X_checked, random_state)
++    
++    lower_bound = (-np.infty if do_init else gm.lower_bound_)
++    
++    for n_iter in range(1, gm.max_iter + 1):
++        prev_lower_bound = lower_bound
++        
++        log_prob_norm, log_resp = gm._e_step(X_checked)
++        gm._m_step(X_checked, log_resp)
++        lower_bound = gm._compute_lower_bound(log_resp, log_prob_norm)
++        
++        change = lower_bound - prev_lower_bound
++        
++        if abs(change) < gm.tol:
++            gm.converged_ = True
++            break
++    
++    print(f"Init {init} final lower_bound: {lower_bound}")
++    
++    if lower_bound > max_lower_bound:
++        max_lower_bound = lower_bound
++        best_params = gm._get_parameters()
++        best_n_iter = n_iter
++        print(f"New best params found at init {init}")
++
++print(f"\nBest lower_bound: {max_lower_bound}")
++print(f"Best n_iter: {best_n_iter}")
++
++# Now do the final e-step BEFORE setting best parameters (this is the bug!)
++print("\n--- Final e-step BEFORE setting best params ---")
++_, log_resp_before = gm._e_step(X_checked)
++fit_predict_labels_before = log_resp_before.argmax(axis=1)
++
++# Set the best parameters
++gm._set_parameters(best_params)
++gm.n_iter_ = best_n_iter
++gm.lower_bound_ = max_lower_bound
++
++print(f"fit_predict_labels (current buggy behavior): {fit_predict_labels_before[:10]}")
++
++# Now test predict
++predict_labels = gm.predict(X)
++print(f"predict_labels: {predict_labels[:10]}")
++
++print(f"fit_predict and predict are equal: {np.array_equal(fit_predict_labels_before, predict_labels)}")
++
++# Let's also check what happens if we do e-step AFTER setting best params
++print("\n--- Final e-step AFTER setting best params ---")
++_, log_resp_after = gm._e_step(X_checked)
++correct_labels = log_resp_after.argmax(axis=1)
++print(f"correct_labels: {correct_labels[:10]}")
++print(f"correct_labels equals predict: {np.array_equal(correct_labels, predict_labels)}")
+diff --git a/fix_base.py b/fix_base.py
+new file mode 100644
+index 000000000..ff3db39c7
+--- /dev/null
++++ b/fix_base.py
+@@ -0,0 +1,53 @@
++#!/usr/bin/env python
++
++import re
++
++# Read the file
++with open('/testbed/sklearn/mixture/base.py', 'r') as f:
++    content = f.read()
++
++# Find and replace the problematic section
++old_pattern = r'''        # Always do a final e-step to guarantee that the labels returned by
++        # fit_predict\(X\) are always consistent with fit\(X\)\.predict\(X\)
++        # for any value of max_iter and tol \(and any random_state\)\.
++        _, log_resp = self\._e_step\(X\)
++
++        if not self\.converged_:
++            warnings\.warn\('Initialization %d did not converge\. '
++                          'Try different init parameters, '
++                          'or increase max_iter, tol '
++                          'or check for degenerate data\.'
++                          % \(init \+ 1\), ConvergenceWarning\)
++
++        self\._set_parameters\(best_params\)
++        self\.n_iter_ = best_n_iter
++        self\.lower_bound_ = max_lower_bound
++
++        return log_resp\.argmax\(axis=1\)'''
++
++new_pattern = '''        if not self.converged_:
++            warnings.warn('Initialization %d did not converge. '
++                          'Try different init parameters, '
++                          'or increase max_iter, tol '
++                          'or check for degenerate data.'
++                          % (init + 1), ConvergenceWarning)
++
++        self._set_parameters(best_params)
++        self.n_iter_ = best_n_iter
++        self.lower_bound_ = max_lower_bound
++
++        # Always do a final e-step to guarantee that the labels returned by
++        # fit_predict(X) are always consistent with fit(X).predict(X)
++        # for any value of max_iter and tol (and any random_state).
++        _, log_resp = self._e_step(X)
++
++        return log_resp.argmax(axis=1)'''
++
++# Replace the pattern
++new_content = re.sub(old_pattern, new_pattern, content, flags=re.MULTILINE)
++
++# Write the file back
++with open('/testbed/sklearn/mixture/base.py', 'w') as f:
++    f.write(new_content)
++
++print("File updated successfully")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 000000000..6a4030104
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,26 @@
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++import numpy
++
++print("Setting up test data...")
++X = numpy.random.randn(1000, 5)
++
++print('Testing no n_init')
++gm = GaussianMixture(n_components=5)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++print(f"fit_predict and predict are equal: {numpy.array_equal(c1, c2)}")
++
++print('Testing n_init=5')
++gm = GaussianMixture(n_components=5, n_init=5)
++c1 = gm.fit_predict(X)
++c2 = gm.predict(X)
++print(f"fit_predict and predict are equal: {numpy.array_equal(c1, c2)}")
++
++# Let's also check if they differ
++try:
++    assert_array_equal(c1, c2)
++    print("SUCCESS: fit_predict and predict are equal")
++except AssertionError as e:
++    print(f"FAILURE: fit_predict and predict differ")
++    print(f"Differences found in {numpy.sum(c1 != c2)} out of {len(c1)} samples")
+diff --git a/sklearn/mixture/base.py b/sklearn/mixture/base.py
+index bd34333c0..8920bef18 100644
+--- a/sklearn/mixture/base.py
++++ b/sklearn/mixture/base.py
+@@ -257,11 +257,6 @@ class BaseMixture(DensityMixin, BaseEstimator, metaclass=ABCMeta):
+                 best_params = self._get_parameters()
+                 best_n_iter = n_iter
+ 
+-        # Always do a final e-step to guarantee that the labels returned by
+-        # fit_predict(X) are always consistent with fit(X).predict(X)
+-        # for any value of max_iter and tol (and any random_state).
+-        _, log_resp = self._e_step(X)
+-
+         if not self.converged_:
+             warnings.warn('Initialization %d did not converge. '
+                           'Try different init parameters, '
+@@ -273,6 +268,11 @@ class BaseMixture(DensityMixin, BaseEstimator, metaclass=ABCMeta):
+         self.n_iter_ = best_n_iter
+         self.lower_bound_ = max_lower_bound
+ 
++        # Always do a final e-step to guarantee that the labels returned by
++        # fit_predict(X) are always consistent with fit(X).predict(X)
++        # for any value of max_iter and tol (and any random_state).
++        _, log_resp = self._e_step(X)
++
+         return log_resp.argmax(axis=1)
+ 
+     def _e_step(self, X):
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 000000000..bf12780b6
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,51 @@
++import numpy as np
++from sklearn.mixture import GaussianMixture, BayesianGaussianMixture
++
++def test_consistency(n_components, n_init, covariance_type, model_type, random_state):
++    """Test that fit_predict and predict are consistent."""
++    np.random.seed(random_state)
++    X = np.random.randn(200, 5)
++    
++    if model_type == 'gaussian':
++        model = GaussianMixture(n_components=n_components, n_init=n_init, 
++                               covariance_type=covariance_type, random_state=random_state)
++    else:
++        model = BayesianGaussianMixture(n_components=n_components, n_init=n_init, 
++                                       covariance_type=covariance_type, random_state=random_state)
++    
++    c_fit_predict = model.fit_predict(X)
++    c_predict = model.predict(X)
++    
++    return np.array_equal(c_fit_predict, c_predict)
++
++# Test various combinations
++test_cases = [
++    # (n_components, n_init, covariance_type, model_type, random_state)
++    (2, 1, 'full', 'gaussian', 42),
++    (2, 3, 'full', 'gaussian', 42),
++    (2, 5, 'full', 'gaussian', 42),
++    (3, 1, 'full', 'gaussian', 42),
++    (3, 3, 'full', 'gaussian', 42),
++    (3, 5, 'full', 'gaussian', 42),
++    (5, 1, 'full', 'gaussian', 42),
++    (5, 3, 'full', 'gaussian', 42),
++    (5, 5, 'full', 'gaussian', 42),
++    (3, 3, 'tied', 'gaussian', 42),
++    (3, 3, 'diag', 'gaussian', 42),
++    (3, 3, 'spherical', 'gaussian', 42),
++    (3, 3, 'full', 'bayesian', 42),
++    (3, 5, 'full', 'bayesian', 42),
++]
++
++print("Testing consistency of fit_predict vs predict...")
++all_passed = True
++
++for i, (n_components, n_init, covariance_type, model_type, random_state) in enumerate(test_cases):
++    passed = test_consistency(n_components, n_init, covariance_type, model_type, random_state)
++    status = "PASS" if passed else "FAIL"
++    print(f"Test {i+1:2d}: {model_type:9s} n_comp={n_components} n_init={n_init} cov={covariance_type:10s} - {status}")
++    
++    if not passed:
++        all_passed = False
++
++print(f"\nOverall result: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 000000000..7513303ea
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,25 @@
++import numpy as np
++from sklearn.mixture import GaussianMixture
++
++# Set a fixed seed for reproducibility
++np.random.seed(42)
++X = np.random.randn(100, 5)
++
++# Test case with n_init=3 (should now work correctly)
++print("=== Testing n_init=3 ===")
++gm = GaussianMixture(n_components=3, n_init=3, random_state=42)
++
++c_fit_predict = gm.fit_predict(X)
++c_predict = gm.predict(X)
++
++print(f"fit_predict and predict are equal: {np.array_equal(c_fit_predict, c_predict)}")
++
++# Let's also check the manual computation
++manual_pred = gm._estimate_weighted_log_prob(X).argmax(axis=1)
++print(f"manual predict equals fit_predict: {np.array_equal(manual_pred, c_fit_predict)}")
++print(f"manual predict equals predict: {np.array_equal(manual_pred, c_predict)}")
++
++print("\nFirst 10 predictions:")
++print(f"fit_predict: {c_fit_predict[:10]}")
++print(f"predict:     {c_predict[:10]}")
++print(f"manual:      {manual_pred[:10]}")
+diff --git a/test_n_init_issue.py b/test_n_init_issue.py
+new file mode 100644
+index 000000000..f49962c0a
+--- /dev/null
++++ b/test_n_init_issue.py
+@@ -0,0 +1,40 @@
++"""
++Test case specifically for the n_init > 1 issue.
++This test would have failed before the fix but should pass now.
++"""
++import numpy as np
++from sklearn.mixture import GaussianMixture
++from sklearn.utils.testing import assert_array_equal
++
++def test_gaussian_mixture_fit_predict_consistency_with_n_init():
++    """Test that fit_predict and predict are consistent when n_init > 1."""
++    np.random.seed(42)
++    X = np.random.randn(1000, 5)
++    
++    # Test case that would fail before the fix
++    gm = GaussianMixture(n_components=5, n_init=5, random_state=42)
++    c1 = gm.fit_predict(X)
++    c2 = gm.predict(X)
++    
++    # This should not raise an AssertionError
++    assert_array_equal(c1, c2)
++    
++    print("SUCCESS: fit_predict and predict are consistent with n_init=5")
++
++def test_gaussian_mixture_fit_predict_consistency_multiple_n_init():
++    """Test consistency for multiple values of n_init."""
++    np.random.seed(42)
++    X = np.random.randn(500, 5)
++    
++    for n_init in [1, 2, 3, 5, 10]:
++        gm = GaussianMixture(n_components=3, n_init=n_init, random_state=42)
++        c1 = gm.fit_predict(X)
++        c2 = gm.predict(X)
++        
++        assert_array_equal(c1, c2)
++        print(f"SUCCESS: n_init={n_init} - fit_predict and predict are consistent")
++
++if __name__ == "__main__":
++    test_gaussian_mixture_fit_predict_consistency_with_n_init()
++    test_gaussian_mixture_fit_predict_consistency_multiple_n_init()
++    print("\nAll tests passed! The n_init issue has been fixed.")

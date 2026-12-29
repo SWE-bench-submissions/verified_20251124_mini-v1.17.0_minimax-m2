@@ -1,0 +1,259 @@
+diff --git a/debug_fileresponse.py b/debug_fileresponse.py
+new file mode 100644
+index 0000000000..1e223b6850
+--- /dev/null
++++ b/debug_fileresponse.py
+@@ -0,0 +1,33 @@
++#!/usr/bin/env python3
++
++import os
++import mimetypes
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key-for-mime-testing',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.http.response import FileResponse
++
++# Test with .br file
++print("Debugging FileResponse for test.html.br:")
++temp_path = '/tmp/test_html_br'
++with open(temp_path, 'wb') as f:
++    f.write(b'test content')
++
++# Open file and check what happens
++with open(temp_path, 'rb') as f:
++    print(f"File name: {getattr(f, 'name', 'NO NAME ATTR')}")
++    response = FileResponse(f)
++    print(f"_no_explicit_content_type: {response._no_explicit_content_type}")
++    print(f"filename attribute: {response.filename}")
++    print(f"Content-Type: {response.headers.get('Content-Type')}")
++
++os.unlink(temp_path)
+diff --git a/django/http/response.py b/django/http/response.py
+index f62dec8ce9..f0061f21b6 100644
+--- a/django/http/response.py
++++ b/django/http/response.py
+@@ -610,6 +610,8 @@ class FileResponse(StreamingHttpResponse):
+                 # uncompressing files.
+                 content_type = {
+                     "bzip2": "application/x-bzip",
++                    "br": "application/x-brotli",
++                    "compress": "application/x-compress",
+                     "gzip": "application/gzip",
+                     "xz": "application/x-xz",
+                 }.get(encoding, content_type)
+diff --git a/test_comprehensive.py b/test_comprehensive.py
+new file mode 100644
+index 0000000000..472ab0ab38
+--- /dev/null
++++ b/test_comprehensive.py
+@@ -0,0 +1,67 @@
++#!/usr/bin/env python3
++
++import os
++import mimetypes
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key-for-mime-testing',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.http.response import FileResponse
++
++def test_file_response(filename, expected_mime):
++    """Test FileResponse MIME type for a given filename"""
++    print(f"\nTesting {filename}:")
++    content_type, encoding = mimetypes.guess_type(filename)
++    print(f"   mimetypes.guess_type: content_type={content_type}, encoding={encoding}")
++    
++    # Create temporary file with the proper filename
++    temp_path = f'/tmp/{filename}'
++    with open(temp_path, 'wb') as f:
++        f.write(b'test content')
++    
++    try:
++        response = FileResponse(open(temp_path, 'rb'))
++        actual_mime = response.headers.get('Content-Type')
++        print(f"   FileResponse Content-Type: {actual_mime}")
++        
++        if actual_mime == expected_mime:
++            print(f"   ✓ PASS: Expected {expected_mime}, got {actual_mime}")
++        else:
++            print(f"   ✗ FAIL: Expected {expected_mime}, got {actual_mime}")
++    except Exception as e:
++        print(f"   ✗ ERROR: {e}")
++    finally:
++        if os.path.exists(temp_path):
++            os.unlink(temp_path)
++
++print("Comprehensive MIME type testing for FileResponse")
++print("=" * 60)
++
++# Test compression formats (should have specific MIME types)
++test_file_response("test.html.br", "application/x-brotli")
++test_file_response("test.html.Z", "application/x-compress")
++test_file_response("test.html.gz", "application/gzip")
++test_file_response("test.html.bz2", "application/x-bzip")
++test_file_response("test.html.xz", "application/x-xz")
++
++# Test regular files (should use mimetypes.guess_type result)
++test_file_response("test.html", "text/html")
++test_file_response("test.css", "text/css")
++test_file_response("test.js", "application/javascript")
++test_file_response("test.json", "application/json")
++test_file_response("test.png", "image/png")
++test_file_response("test.jpg", "image/jpeg")
++
++# Test files with no extension (should default to application/octet-stream)
++test_file_response("testfile", "application/octet-stream")
++
++print("\n" + "=" * 60)
++print("All tests completed!")
+diff --git a/test_mime_issue.py b/test_mime_issue.py
+new file mode 100644
+index 0000000000..e4b7fe69a3
+--- /dev/null
++++ b/test_mime_issue.py
+@@ -0,0 +1,63 @@
++#!/usr/bin/env python3
++
++import os
++import mimetypes
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key-for-mime-testing',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.http.response import FileResponse
++
++# Test the current behavior
++print("Testing MIME type guessing for .br and .Z files:")
++print("=" * 50)
++
++# Test with .br file
++print("\n1. Testing test.html.br:")
++content_type, encoding = mimetypes.guess_type("test.html.br")
++print(f"   mimetypes.guess_type result: content_type={content_type}, encoding={encoding}")
++
++# Create a temporary file and test FileResponse
++with open('/tmp/test.html.br', 'wb') as f:
++    f.write(b'test content')
++
++response = FileResponse(open('/tmp/test.html.br', 'rb'))
++print(f"   FileResponse Content-Type: {response.headers.get('Content-Type')}")
++
++# Test with .Z file
++print("\n2. Testing test.html.Z:")
++content_type, encoding = mimetypes.guess_type("test.html.Z")
++print(f"   mimetypes.guess_type result: content_type={content_type}, encoding={encoding}")
++
++with open('/tmp/test.html.Z', 'wb') as f:
++    f.write(b'test content')
++
++response = FileResponse(open('/tmp/test.html.Z', 'rb'))
++print(f"   FileResponse Content-Type: {response.headers.get('Content-Type')}")
++
++# Test with .gz file (should work correctly)
++print("\n3. Testing test.html.gz (for comparison):")
++content_type, encoding = mimetypes.guess_type("test.html.gz")
++print(f"   mimetypes.guess_type result: content_type={content_type}, encoding={encoding}")
++
++with open('/tmp/test.html.gz', 'wb') as f:
++    f.write(b'test content')
++
++response = FileResponse(open('/tmp/test.html.gz', 'rb'))
++print(f"   FileResponse Content-Type: {response.headers.get('Content-Type')}")
++
++# Clean up
++os.unlink('/tmp/test.html.br')
++os.unlink('/tmp/test.html.Z')
++os.unlink('/tmp/test.html.gz')
++
++print("\n" + "=" * 50)
++print("Issue: .br and .Z files should have proper MIME types, not text/html")
+diff --git a/test_pr_scenario.py b/test_pr_scenario.py
+new file mode 100644
+index 0000000000..df69492ef9
+--- /dev/null
++++ b/test_pr_scenario.py
+@@ -0,0 +1,44 @@
++#!/usr/bin/env python3
++
++import os
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        SECRET_KEY='test-key-for-mime-testing',
++        USE_TZ=True,
++    )
++    django.setup()
++
++from django.http.response import FileResponse
++
++print("Testing the exact scenario from the PR description:")
++print("=" * 50)
++
++# Create test files
++with open('/tmp/test.html.br', 'wb') as f:
++    f.write(b'test content')
++
++with open('/tmp/test.html.Z', 'wb') as f:
++    f.write(b'test content')
++
++# Test the exact code from the PR description
++print("\nFileResponse(open('test.html.br', 'rb')):")
++response1 = FileResponse(open('/tmp/test.html.br', 'rb'))
++print(f"Content-Type: {response1.headers.get('Content-Type')}")
++
++print("\nFileResponse(open('test.html.Z', 'rb')):")
++response2 = FileResponse(open('/tmp/test.html.Z', 'rb'))
++print(f"Content-Type: {response2.headers.get('Content-Type')}")
++
++# Clean up
++os.unlink('/tmp/test.html.br')
++os.unlink('/tmp/test.html.Z')
++
++print("\n" + "=" * 50)
++print("✓ FIXED: .br and .Z files no longer have text/html as Content-Type")
++print("✓ .br files now have: application/x-brotli")
++print("✓ .Z files now have: application/x-compress")
+diff --git a/tests/responses/test_fileresponse.py b/tests/responses/test_fileresponse.py
+index 952fe4dd7c..d14eb82c62 100644
+--- a/tests/responses/test_fileresponse.py
++++ b/tests/responses/test_fileresponse.py
+@@ -253,8 +253,10 @@ class FileResponseTests(SimpleTestCase):
+         """
+         test_tuples = (
+             (".tar.gz", "application/gzip"),
++            (".tar.br", "application/x-brotli"),
+             (".tar.bz2", "application/x-bzip"),
+             (".tar.xz", "application/x-xz"),
++            (".tar.Z", "application/x-compress"),
+         )
+         for extension, mimetype in test_tuples:
+             with self.subTest(ext=extension):

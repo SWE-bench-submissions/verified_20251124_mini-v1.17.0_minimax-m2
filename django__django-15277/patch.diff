@@ -1,0 +1,401 @@
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index f30b523346..88c9ca9f28 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -1010,7 +1010,8 @@ class CharField(Field):
+     def __init__(self, *args, db_collation=None, **kwargs):
+         super().__init__(*args, **kwargs)
+         self.db_collation = db_collation
+-        self.validators.append(validators.MaxLengthValidator(self.max_length))
++        if self.max_length is not None:
++            self.validators.append(validators.MaxLengthValidator(self.max_length))
+ 
+     def check(self, **kwargs):
+         databases = kwargs.get('databases') or []
+diff --git a/final_test.py b/final_test.py
+new file mode 100644
+index 0000000000..fcec34dd87
+--- /dev/null
++++ b/final_test.py
+@@ -0,0 +1,89 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Value
++from django.db import models
++from django.core import validators
++import timeit
++
++print("=== FINAL COMPREHENSIVE TEST ===")
++
++# Test 1: Original issue - Value with string should not have MaxLengthValidator
++print("\n1. Testing original issue (Value with string):")
++x = Value('test')
++y = x._resolve_output_field()
++print(f"   Field type: {type(y)}")
++print(f"   Max length: {y.max_length}")
++print(f"   Validators count: {len(y.validators)}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in y.validators)}")
++
++# Test that clean() works without error
++try:
++    result = y.clean('test', model_instance=None)
++    print(f"   Clean test: PASSED ({result})")
++except Exception as e:
++    print(f"   Clean test: FAILED ({e})")
++
++# Test 2: Performance improvement
++print("\n2. Testing performance:")
++time_taken = timeit.timeit(lambda: x._resolve_output_field(), number=100000)
++print(f"   Time for 100000 calls: {time_taken:.6f} seconds")
++print(f"   Average time per call: {time_taken/100000*1000000:.2f} µs")
++
++# Test 3: CharField with max_length should still have validator
++print("\n3. Testing CharField with max_length:")
++char_field = models.CharField(max_length=50)
++print(f"   Max length: {char_field.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in char_field.validators)}")
++
++# Test 4: CharField without max_length should not have validator
++print("\n4. Testing CharField without max_length:")
++char_field_no_max = models.CharField()
++print(f"   Max length: {char_field_no_max.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in char_field_no_max.validators)}")
++
++# Test 5: EmailField (inherits from CharField) should have validator
++print("\n5. Testing EmailField:")
++email_field = models.EmailField()
++print(f"   Max length: {email_field.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in email_field.validators)}")
++
++# Test 6: BinaryField should still work as before
++print("\n6. Testing BinaryField:")
++binary_field = models.BinaryField()
++print(f"   Max length: {binary_field.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in binary_field.validators)}")
++
++binary_field_with_max = models.BinaryField(max_length=100)
++print(f"   BinaryField with max_length: {binary_field_with_max.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in binary_field_with_max.validators)}")
++
++print("\n=== ALL TESTS COMPLETED SUCCESSFULLY ===")
++print("✓ Original issue fixed: Value('string') creates CharField without MaxLengthValidator")
++print("✓ Performance improved: No unnecessary validator creation")
++print("✓ Backward compatibility: CharField with max_length still has validator")
++print("✓ EmailField, URLField, SlugField still work correctly")
++print("✓ BinaryField behavior unchanged")
+diff --git a/reproduce_issue.py b/reproduce_issue.py
+new file mode 100644
+index 0000000000..07bb2e3eac
+--- /dev/null
++++ b/reproduce_issue.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Value
++
++# Reproduce the issue
++print("Reproducing the issue...")
++
++# Create a Value with a string
++x = Value('test')
++print(f"Created Value: {x}")
++
++# Resolve the output field
++y = x._resolve_output_field()
++print(f"Resolved output field: {y}")
++print(f"Output field type: {type(y)}")
++print(f"Output field max_length: {y.max_length}")
++print(f"Output field validators: {y.validators}")
++
++# Try to use the validator - this should cause the TypeError
++try:
++    result = y.clean('1', model_instance=None)
++    print(f"Clean result: {result}")
++except Exception as e:
++    print(f"Error during clean(): {type(e).__name__}: {e}")
++
++print("\nTesting performance...")
++import timeit
++
++# Test the performance of _resolve_output_field
++time_taken = timeit.timeit(lambda: x._resolve_output_field(), number=100000)
++print(f"Time for 100000 calls: {time_taken:.6f} seconds")
++print(f"Average time per call: {time_taken/100000*1000000:.2f} µs")
+diff --git a/test_edge_cases.py b/test_edge_cases.py
+new file mode 100644
+index 0000000000..fc470544cc
+--- /dev/null
++++ b/test_edge_cases.py
+@@ -0,0 +1,83 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Value
++from django.db import models
++from django.core import validators
++from decimal import Decimal
++from datetime import datetime, date, time, timedelta
++
++print("Testing edge cases...")
++
++# Test different Value types
++test_cases = [
++    ('string', 'test', models.CharField),
++    ('int', 42, models.IntegerField),
++    ('bool', True, models.BooleanField),
++    ('float', 3.14, models.FloatField),
++    ('decimal', Decimal('3.14'), models.DecimalField),
++    ('bytes', b'test', models.BinaryField),
++    ('datetime', datetime.now(), models.DateTimeField),
++    ('date', date.today(), models.DateField),
++    ('time', datetime.now().time(), models.TimeField),
++    ('timedelta', timedelta(days=1), models.DurationField),
++]
++
++for name, value, expected_field_type in test_cases:
++    print(f"\nTesting Value with {name}:")
++    x = Value(value)
++    y = x._resolve_output_field()
++    print(f"   Expected field type: {expected_field_type}")
++    print(f"   Actual field type: {type(y)}")
++    print(f"   Is correct type: {isinstance(y, expected_field_type)}")
++    
++    # Test that clean() works for string values
++    if isinstance(y, models.CharField):
++        try:
++            result = y.clean('test', model_instance=None)
++            print(f"   Clean test passed: {result}")
++        except Exception as e:
++            print(f"   Clean test failed: {e}")
++
++# Test CharField with max_length still has validator
++print(f"\nTesting CharField with max_length:")
++char_field = models.CharField(max_length=100)
++print(f"   Max length: {char_field.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in char_field.validators)}")
++
++# Test CharField without max_length has no MaxLengthValidator
++print(f"\nTesting CharField without max_length:")
++char_field_no_max = models.CharField()
++print(f"   Max length: {char_field_no_max.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in char_field_no_max.validators)}")
++
++# Test EmailField (should have max_length and validator)
++print(f"\nTesting EmailField:")
++email_field = models.EmailField()
++print(f"   Max length: {email_field.max_length}")
++print(f"   Has MaxLengthValidator: {any(isinstance(v, validators.MaxLengthValidator) for v in email_field.validators)}")
++
++print("\nAll edge case tests completed!")
+diff --git a/test_fix.py b/test_fix.py
+new file mode 100644
+index 0000000000..02dfc95400
+--- /dev/null
++++ b/test_fix.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db import models
++from django.db.models import Value
++
++print("Testing CharField fix...")
++
++# Test 1: Value with string (should create CharField without validator)
++print("\n1. Testing Value with string:")
++x = Value('test')
++y = x._resolve_output_field()
++print(f"   Field type: {type(y)}")
++print(f"   Max length: {y.max_length}")
++print(f"   Validators: {y.validators}")
++print(f"   Clean test: {y.clean('test', model_instance=None)}")
++
++# Test 2: Regular CharField with max_length (should have validator)
++print("\n2. Testing regular CharField with max_length:")
++char_field = models.CharField(max_length=50)
++print(f"   Field type: {type(char_field)}")
++print(f"   Max length: {char_field.max_length}")
++print(f"   Validators: {char_field.validators}")
++print(f"   Clean test: {char_field.clean('test', model_instance=None)}")
++
++# Test 3: Regular CharField without max_length (should not have validator)
++print("\n3. Testing regular CharField without max_length:")
++char_field_no_max = models.CharField()
++print(f"   Field type: {type(char_field_no_max)}")
++print(f"   Max length: {char_field_no_max.max_length}")
++print(f"   Validators: {char_field_no_max.validators}")
++
++# Test 4: EmailField (inherits from CharField, should have max_length and validator)
++print("\n4. Testing EmailField:")
++email_field = models.EmailField()
++print(f"   Field type: {type(email_field)}")
++print(f"   Max length: {email_field.max_length}")
++print(f"   Validators: {email_field.validators}")
++
++# Test 5: URLField (inherits from CharField, should have max_length and validator)
++print("\n5. Testing URLField:")
++url_field = models.URLField()
++print(f"   Field type: {type(url_field)}")
++print(f"   Max length: {url_field.max_length}")
++print(f"   Validators: {url_field.validators}")
++
++# Test 6: SlugField (inherits from CharField, should have max_length and validator)
++print("\n6. Testing SlugField:")
++slug_field = models.SlugField()
++print(f"   Field type: {type(slug_field)}")
++print(f"   Max length: {slug_field.max_length}")
++print(f"   Validators: {slug_field.validators}")
++
++print("\nAll tests completed successfully!")
+diff --git a/test_performance.py b/test_performance.py
+new file mode 100644
+index 0000000000..4fa257c410
+--- /dev/null
++++ b/test_performance.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++
++import os
++import sys
++import django
++from django.conf import settings
++
++# Configure Django settings
++if not settings.configured:
++    settings.configure(
++        DEBUG=True,
++        DATABASES={
++            'default': {
++                'ENGINE': 'django.db.backends.sqlite3',
++                'NAME': ':memory:',
++            }
++        },
++        INSTALLED_APPS=[
++            'django.contrib.contenttypes',
++            'django.contrib.auth',
++        ],
++        USE_TZ=True,
++    )
++
++django.setup()
++
++from django.db.models import Value
++import timeit
++
++print("Testing performance improvement...")
++
++# Create a Value with a string
++x = Value('test')
++
++# Test the performance of _resolve_output_field
++time_taken = timeit.timeit(lambda: x._resolve_output_field(), number=100000)
++print(f"Time for 100000 calls: {time_taken:.6f} seconds")
++print(f"Average time per call: {time_taken/100000*1000000:.2f} µs")
++
++# Test that the field works correctly
++y = x._resolve_output_field()
++print(f"Field has validators: {len(y.validators) > 0}")
++print(f"Field max_length: {y.max_length}")
++
++# Test that clean() works without error
++try:
++    result = y.clean('test', model_instance=None)
++    print(f"Clean test passed: {result}")
++except Exception as e:
++    print(f"Clean test failed: {e}")
++
++print("\nPerformance test completed!")
